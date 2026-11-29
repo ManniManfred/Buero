@@ -171,9 +171,10 @@ pub fn log_file(cache_dir: &Path) -> PathBuf {
     cache_dir.join("sync.log")
 }
 
-/// So oft sieht das Laufwerk ohne Zugriffe am Server nach
+/// So oft prüft das Laufwerk, ob der Stand vom Server neu zu laden ist
+/// (bei Zugriffen nach 5 Sekunden, sonst alle 30 Sekunden)
 #[cfg(target_os = "linux")]
-const DRIVE_POLL: std::time::Duration = std::time::Duration::from_secs(20);
+const DRIVE_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Wird das Einbinden auf diesem System unterstützt?
 pub const SUPPORTED: bool = cfg!(any(target_os = "linux", windows));
@@ -262,13 +263,13 @@ pub fn mount(o: Options) -> Result<Drive, String> {
         let vfs = Arc::new(vfs.with_log(log.clone()));
         vfs.refresh(true).map_err(|e| format!("Laden fehlgeschlagen: {e:?}"))?;
         let mount = fuse::mount(vfs.clone(), &o.mount_point)?;
-        // Auch ohne Zugriffe regelmäßig nachsehen, was sich am Server geändert
-        // hat (für das Aktivitätsfenster); endet mit dem Aushängen
+        // Stand vom Server im Hintergrund aktuell halten (Zugriffe warten
+        // nicht darauf); endet mit dem Aushängen
         let weak = Arc::downgrade(&vfs);
         std::thread::spawn(move || loop {
             std::thread::sleep(DRIVE_POLL);
             let Some(vfs) = weak.upgrade() else { break };
-            let _ = vfs.refresh(false);
+            vfs.poll();
         });
         Ok(Drive { mode: o.mode, collection: None, mount_point: o.mount_point, inner: Inner::Vfs { vfs, mount, log } })
     }

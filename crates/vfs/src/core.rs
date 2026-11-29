@@ -38,10 +38,13 @@ pub type Ino = u64;
 pub const ROOT_INO: Ino = 1;
 /// Name des Ordners für Dokumente ohne Sammlung
 pub const INBOX_NAME: &str = "Eingang";
-/// So lange gilt der geladene Stand, bevor er neu geholt wird
+/// So lange gilt der geladene Stand, bevor er (im Hintergrund) neu geholt wird
 const REFRESH_AFTER: Duration = Duration::from_secs(5);
+/// Ohne Zugriffe seit `IDLE_AFTER` wird nur so oft nachgesehen
+const REFRESH_IDLE: Duration = Duration::from_secs(30);
+const IDLE_AFTER: Duration = Duration::from_secs(60);
 /// So lange gilt eine Änderung am Server als eigene (nicht als „vom Server“)
-const OWN_FOR: Duration = Duration::from_secs(60);
+const OWN_FOR: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Dir {
@@ -235,7 +238,7 @@ fn ts(secs: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64)
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Entry {
     Dir(Dir),
     Doc(i64),
@@ -247,6 +250,10 @@ pub(crate) struct Snapshot {
     pub(crate) colls: HashMap<i64, Collection>,
     pub(crate) docs: HashMap<i64, DocumentSummary>,
     pub(crate) entries: HashMap<Dir, Vec<(String, Entry)>>,
+    /// Index: Name (klein geschrieben) → Stelle in `entries[dir]`
+    names: HashMap<Dir, HashMap<String, usize>>,
+    /// Index: Eintrag in einem Ordner → Stelle in `entries[dir]`
+    pos: HashMap<(Dir, Entry), usize>,
 }
 
 impl Snapshot {
@@ -288,7 +295,30 @@ impl Snapshot {
                 entries.entry(dir).or_default().push((n, Entry::Doc(d.id)));
             }
         }
-        Snapshot { colls, docs: docs.into_iter().map(|d| (d.id, d)).collect(), entries }
+        let mut names: HashMap<Dir, HashMap<String, usize>> = HashMap::new();
+        let mut pos = HashMap::new();
+        for (dir, list) in &entries {
+            let n = names.entry(*dir).or_default();
+            n.reserve(list.len());
+            for (i, (name, e)) in list.iter().enumerate() {
+                n.insert(name.to_lowercase(), i);
+                pos.insert((*dir, *e), i);
+            }
+        }
+        Snapshot { colls, docs: docs.into_iter().map(|d| (d.id, d)).collect(), entries, names, pos }
+    }
+
+    /// Eintrag mit diesem Namen (ohne Rücksicht auf Groß-/Kleinschreibung;
+    /// die Namen eines Ordners unterscheiden sich auch so)
+    pub(crate) fn lookup(&self, dir: Dir, name: &str) -> Option<&(String, Entry)> {
+        let i = *self.names.get(&dir)?.get(&name.to_lowercase())?;
+        self.entries.get(&dir)?.get(i)
+    }
+
+    /// Name eines Eintrags in einem Ordner
+    pub(crate) fn name_of(&self, dir: Dir, e: Entry) -> Option<&str> {
+        let i = *self.pos.get(&(dir, e))?;
+        self.entries.get(&dir)?.get(i).map(|(n, _)| n.as_str())
     }
 }
 
@@ -306,8 +336,8 @@ impl Snapshot {
                     _ => Dir::Root,
                 },
             };
-            match self.entries.get(&parent).and_then(|l| l.iter().find(|(_, e)| *e == Entry::Dir(cur))) {
-                Some((n, _)) => parts.push(n.clone()),
+            match self.name_of(parent, Entry::Dir(cur)) {
+                Some(n) => parts.push(n.to_string()),
                 None => break,
             }
             cur = parent;
@@ -324,15 +354,9 @@ impl Snapshot {
 
     /// Pfad eines Dokuments (im ersten Ordner, in dem es liegt)
     pub(crate) fn doc_path(&self, id: i64) -> Option<String> {
-        self.entries
-            .iter()
-            .filter_map(|(dir, l)| l.iter().find(|(_, e)| *e == Entry::Doc(id)).map(|(n, _)| (*dir, n)))
-            .min_by_key(|(dir, _)| match dir {
-                Dir::Root => -2,
-                Dir::Inbox => -1,
-                Dir::Coll(c) => *c,
-            })
-            .map(|(dir, n)| self.path_in(dir, n))
+        let d = self.docs.get(&id)?;
+        let dir = d.collection_ids.iter().filter(|c| self.colls.contains_key(c)).min().map_or(Dir::Inbox, |c| Dir::Coll(*c));
+        self.name_of(dir, Entry::Doc(id)).map(|n| self.path_in(dir, n))
     }
 }
 
@@ -462,6 +486,8 @@ struct State {
     next_ino: Ino,
     handles: HashMap<u64, Handle>,
     next_fh: u64,
+    /// Fassung, die der Kernel von einer Datei zuletzt zwischengespeichert hat
+    page_cache: HashMap<Ino, i64>,
 }
 
 impl State {
@@ -510,7 +536,10 @@ pub struct Vfs {
     started: SystemTime,
     state: Mutex<State>,
     refreshing: Mutex<()>,
-    downloading: Mutex<()>,
+    /// Laufende Downloads je Dokument (verschiedene Dokumente laden parallel)
+    downloading: Mutex<HashMap<i64, Arc<Mutex<()>>>>,
+    /// Letzter Zugriff über das Dateisystem
+    last_access: Mutex<Instant>,
     last_error: Mutex<Option<String>>,
     /// Aktivitätsprotokoll (für das Fenster „Synchronisierung“)
     log: Option<SharedLog>,
@@ -538,6 +567,7 @@ impl Vfs {
             next_ino: ROOT_INO,
             handles: HashMap::new(),
             next_fh: 1,
+            page_cache: HashMap::new(),
         };
         let root = st.ino(Key::Dir(Dir::Root));
         debug_assert_eq!(root, ROOT_INO);
@@ -548,7 +578,8 @@ impl Vfs {
             started: SystemTime::now(),
             state: Mutex::new(st),
             refreshing: Mutex::new(()),
-            downloading: Mutex::new(()),
+            downloading: Mutex::new(HashMap::new()),
+            last_access: Mutex::new(Instant::now()),
             last_error: Mutex::new(None),
             log: None,
             own: Mutex::new(HashMap::new()),
@@ -664,20 +695,65 @@ impl Vfs {
         }
     }
 
+    /// Vor Zugriffen über das Dateisystem: Nur beim allerersten Mal wird auf
+    /// den Server gewartet, sonst gilt der vorhandene Stand – aktuell hält
+    /// ihn [`Vfs::poll`] im Hintergrund. So hängt der Dateimanager nicht,
+    /// während die (womöglich lange) Dokumentliste geladen wird.
+    fn ensure_loaded(&self) -> Result<()> {
+        *self.last_access.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        if self.lock().loaded.is_some() {
+            return Ok(());
+        }
+        self.refresh(false)
+    }
+
+    /// Eigene Änderung in den Stand übernehmen, ohne alles neu zu laden (das
+    /// macht [`Vfs::poll`] wenig später). Dauert bei vielen Dokumenten ein
+    /// paar Millisekunden statt mehrerer Anfragen an den Server.
+    fn apply(&self, f: impl FnOnce(&mut HashMap<i64, Collection>, &mut HashMap<i64, DocumentSummary>)) {
+        // Ein laufendes Neuladen hat womöglich den Stand von vor der Änderung
+        // geholt: erst danach nachtragen
+        let _r = self.refreshing.lock().unwrap_or_else(|e| e.into_inner());
+        let snap = self.lock().snap.clone();
+        let (mut colls, mut docs) = (snap.colls.clone(), snap.docs.clone());
+        f(&mut colls, &mut docs);
+        let snap = Snapshot::build(colls.into_values().collect(), docs.into_values().collect());
+        self.lock().snap = Arc::new(snap);
+    }
+
+    fn apply_doc(&self, d: &DocumentSummary) {
+        self.apply(|_, docs| {
+            docs.insert(d.id, d.clone());
+        });
+    }
+
+    /// Im Hintergrund regelmäßig aufrufen: lädt den Stand neu, wenn er zu alt
+    /// ist (bei Zugriffen nach wenigen Sekunden, sonst seltener).
+    pub fn poll(&self) {
+        let idle = self.last_access.lock().unwrap_or_else(|e| e.into_inner()).elapsed() > IDLE_AFTER;
+        let max_age = if idle { REFRESH_IDLE } else { REFRESH_AFTER };
+        let due = self.lock().loaded.is_none_or(|t| t.elapsed() >= max_age);
+        if due {
+            let _ = self.refresh(true);
+        }
+    }
+
     fn find(&self, st: &State, dir: Dir, name: &str) -> Option<Found> {
         if let Some((id, _)) = st.locals.iter().find(|(_, l)| l.dir == dir && self.same(&l.name, name)) {
             return Some(Found::Local(*id));
         }
-        let list = st.snap.entries.get(&dir)?;
-        list.iter().find(|(n, e)| self.same(n, name) && !matches!(e, Entry::Doc(d) if st.hidden.contains(&(dir, *d))))
-            .map(|(_, e)| match e {
-                Entry::Dir(d) => Found::Dir(*d),
-                Entry::Doc(id) => Found::Doc(*id),
-            })
+        let (n, e) = st.snap.lookup(dir, name)?;
+        if !self.same(n, name) || matches!(e, Entry::Doc(d) if st.hidden.contains(&(dir, *d))) {
+            return None;
+        }
+        Some(match e {
+            Entry::Dir(d) => Found::Dir(*d),
+            Entry::Doc(id) => Found::Doc(*id),
+        })
     }
 
     fn name_of_doc(&self, st: &State, dir: Dir, id: i64) -> Option<String> {
-        st.snap.entries.get(&dir)?.iter().find(|(_, e)| *e == Entry::Doc(id)).map(|(n, _)| n.clone())
+        st.snap.name_of(dir, Entry::Doc(id)).map(str::to_string)
     }
 
     fn found_key(dir: Dir, f: Found) -> Key {
@@ -741,14 +817,14 @@ impl Vfs {
     // -----------------------------------------------------------------------
 
     pub fn getattr(&self, ino: Ino) -> Result<Attr> {
-        let _ = self.refresh(false);
+        let _ = self.ensure_loaded();
         let st = self.lock();
         let key = st.key(ino)?;
         self.attr(&st, ino, &key)
     }
 
     pub fn lookup(&self, parent: Ino, name: &str) -> Result<Attr> {
-        self.refresh(false)?;
+        self.ensure_loaded()?;
         let mut st = self.lock();
         let dir = st.dir(parent)?;
         let f = self.find(&st, dir, name).ok_or(Error::NotFound)?;
@@ -758,7 +834,7 @@ impl Vfs {
     }
 
     pub fn readdir(&self, ino: Ino) -> Result<Vec<(String, Attr)>> {
-        self.refresh(false)?;
+        self.ensure_loaded()?;
         let mut st = self.lock();
         let dir = st.dir(ino)?;
         if !st.dir_exists(dir) {
@@ -819,9 +895,20 @@ impl Vfs {
         if path.exists() {
             return Ok(path);
         }
-        let _d = self.downloading.lock().unwrap_or_else(|e| e.into_inner());
+        let lock = self.downloading.lock().unwrap_or_else(|e| e.into_inner()).entry(id).or_default().clone();
+        let res = self.download_once(&lock, id, &path);
+        let mut map = self.downloading.lock().unwrap_or_else(|e| e.into_inner());
+        // Nur noch hier und in der Liste: niemand wartet mehr darauf
+        if Arc::strong_count(&lock) == 2 {
+            map.remove(&id);
+        }
+        res
+    }
+
+    fn download_once(&self, lock: &Mutex<()>, id: i64, path: &Path) -> Result<PathBuf> {
+        let _d = lock.lock().unwrap_or_else(|e| e.into_inner());
         if path.exists() {
-            return Ok(path);
+            return Ok(path.to_path_buf());
         }
         // Ältere Fassungen desselben Dokuments wegräumen
         if let Ok(rd) = std::fs::read_dir(self.cache.join("docs")) {
@@ -832,8 +919,8 @@ impl Vfs {
                 }
             }
         }
-        self.client.download(id, &path)?;
-        Ok(path)
+        self.client.download(id, path)?;
+        Ok(path.to_path_buf())
     }
 
     fn add_handle(&self, st: &mut State, h: Handle) -> u64 {
@@ -849,7 +936,17 @@ impl Vfs {
     }
 
     pub fn open(&self, ino: Ino, write: bool, truncate: bool) -> Result<u64> {
+        self.open_file(ino, write, truncate).map(|(fh, _)| fh)
+    }
+
+    /// Wie [`Vfs::open`]; dazu, ob der Kernel seinen Zwischenspeicher der
+    /// Datei behalten darf (nur lesend und Fassung seit dem letzten Öffnen
+    /// unverändert)
+    pub fn open_file(&self, ino: Ino, write: bool, truncate: bool) -> Result<(u64, bool)> {
         let key = self.lock().key(ino)?;
+        if write || !matches!(key, Key::Doc(..)) {
+            self.lock().page_cache.remove(&ino);
+        }
         match key {
             Key::Dir(_) => Err(Error::IsDir),
             Key::Doc(_, id) => {
@@ -859,8 +956,9 @@ impl Vfs {
                 if !write {
                     let path = cached.ok_or(Error::Invalid)?;
                     let file = Arc::new(File::open(&path)?);
+                    let keep = st.page_cache.insert(ino, version) == Some(version);
                     let h = Handle { key, file, path, write, dirty: false, base_version: Some(version), work_copy: false };
-                    return Ok(self.add_handle(&mut st, h));
+                    return Ok((self.add_handle(&mut st, h), keep));
                 }
                 let work = self.work_path(&mut st);
                 drop(st);
@@ -883,7 +981,7 @@ impl Vfs {
                     base_version: Some(version),
                     work_copy: true,
                 };
-                Ok(self.add_handle(&mut st, h))
+                Ok((self.add_handle(&mut st, h), false))
             }
             Key::Local(l) => {
                 let (path, shadow) = {
@@ -916,13 +1014,13 @@ impl Vfs {
                     base_version: None,
                     work_copy: false,
                 };
-                Ok(self.add_handle(&mut st, h))
+                Ok((self.add_handle(&mut st, h), false))
             }
         }
     }
 
     pub fn create(&self, parent: Ino, name: &str) -> Result<(Attr, u64)> {
-        self.refresh(false)?;
+        self.ensure_loaded()?;
         let mut st = self.lock();
         let dir = st.dir(parent)?;
         if !st.dir_exists(dir) {
@@ -1153,9 +1251,17 @@ impl Vfs {
             }
             r => r,
         };
-        let res = res.map_err(|e| self.failed("Hochladen", &shown, e));
-        let _ = self.refresh(true);
-        res
+        match res {
+            Ok(d) => {
+                self.apply_doc(&d);
+                Ok(d)
+            }
+            Err(e) => {
+                let e = self.failed("Hochladen", &shown, e);
+                let _ = self.refresh(true);
+                Err(e)
+            }
+        }
     }
 
     /// Lokale Datei hochladen und zum Dokument machen (gleiche Inode)
@@ -1174,7 +1280,7 @@ impl Vfs {
                 let d = self.client.upload(&path, &name, stem(&name), &colls).map_err(|e| self.failed("Hochladen", &shown, e))?;
                 self.mine(Own::Doc(d.id));
                 self.act(ActKind::Upload, shown, "Hochgeladen");
-                let _ = self.refresh(true);
+                self.apply_doc(&d);
                 d
             }
         };
@@ -1202,7 +1308,7 @@ impl Vfs {
     // -----------------------------------------------------------------------
 
     pub fn unlink(&self, parent: Ino, name: &str) -> Result<()> {
-        self.refresh(false)?;
+        self.ensure_loaded()?;
         let (dir, found) = {
             let st = self.lock();
             let dir = st.dir(parent)?;
@@ -1241,24 +1347,29 @@ impl Vfs {
         let text = match dir {
             Dir::Coll(c) => {
                 let ids: Vec<i64> = doc.collection_ids.iter().copied().filter(|x| *x != c).collect();
-                self.client
+                let d = self
+                    .client
                     .update_document(id, &DocumentUpdate { collection_ids: Some(ids), ..Default::default() })
                     .map_err(|e| self.failed("Entfernen", &shown, e))?;
+                self.apply_doc(&d);
                 "Aus der Sammlung entfernt"
             }
             Dir::Inbox => {
                 self.client.delete_document(id).map_err(|e| self.failed("Löschen", &shown, e))?;
+                self.apply(|_, docs| {
+                    docs.remove(&id);
+                });
                 "Am Server gelöscht"
             }
             Dir::Root => return Err(Error::Perm),
         };
         self.mine(Own::Doc(id));
         self.act(ActKind::Remove, shown, text);
-        self.refresh(true)
+        Ok(())
     }
 
     pub fn mkdir(&self, parent: Ino, name: &str) -> Result<Attr> {
-        self.refresh(false)?;
+        self.ensure_loaded()?;
         let dir = {
             let st = self.lock();
             let dir = st.dir(parent)?;
@@ -1277,7 +1388,9 @@ impl Vfs {
         let c = self.client.create_collection(name, dir.collection()).map_err(|e| self.failed("Ordner anlegen", &shown, e))?;
         self.mine(Own::Coll(c.id));
         self.act(ActKind::Upload, shown, "Als Sammlung angelegt");
-        self.refresh(true)?;
+        self.apply(|colls, _| {
+            colls.insert(c.id, c.clone());
+        });
         let mut st = self.lock();
         let key = Key::Dir(Dir::Coll(c.id));
         let ino = st.ino(key.clone());
@@ -1285,7 +1398,7 @@ impl Vfs {
     }
 
     pub fn rmdir(&self, parent: Ino, name: &str) -> Result<()> {
-        self.refresh(false)?;
+        self.ensure_loaded()?;
         let c = {
             let st = self.lock();
             let dir = st.dir(parent)?;
@@ -1306,11 +1419,17 @@ impl Vfs {
         self.client.delete_collection(c).map_err(|e| self.failed("Ordner löschen", &shown, e))?;
         self.mine(Own::Coll(c));
         self.act(ActKind::Remove, shown, "Sammlung gelöscht");
-        self.refresh(true)
+        self.apply(|colls, docs| {
+            colls.remove(&c);
+            for d in docs.values_mut() {
+                d.collection_ids.retain(|x| *x != c);
+            }
+        });
+        Ok(())
     }
 
     pub fn rename(&self, parent: Ino, name: &str, newparent: Ino, newname: &str, replace: bool) -> Result<()> {
-        self.refresh(false)?;
+        self.ensure_loaded()?;
         let (dir, newdir, src, dst) = {
             let st = self.lock();
             let dir = st.dir(parent)?;
@@ -1366,10 +1485,13 @@ impl Vfs {
             let st = self.lock();
             (st.snap.dir_path(d), st.snap.path_in(newdir, newname))
         };
-        self.client.update_collection(c, &input).map_err(|e| self.failed("Umbenennen", &before, e))?;
+        let updated = self.client.update_collection(c, &input).map_err(|e| self.failed("Umbenennen", &before, e))?;
         self.mine(Own::Coll(c));
         self.act(ActKind::Change, after, format!("Sammlung umbenannt bzw. verschoben (vorher „{before}“)"));
-        self.refresh(true)
+        self.apply(|colls, _| {
+            colls.insert(c, updated);
+        });
+        Ok(())
     }
 
     fn rename_doc(&self, dir: Dir, id: i64, newdir: Dir, newname: &str, dst: Option<Found>) -> Result<()> {
@@ -1441,12 +1563,12 @@ impl Vfs {
             (true, false) => Some("Umbenannt"),
             (false, true) => Some("Verschoben"),
         };
-        self.client.update_document(id, &u).map_err(|e| self.failed("Umbenennen", &before, e))?;
+        let updated = self.client.update_document(id, &u).map_err(|e| self.failed("Umbenennen", &before, e))?;
         if let Some(what) = what {
             self.mine(Own::Doc(id));
             self.act(ActKind::Change, after, format!("{what} (vorher „{before}“)"));
         }
-        self.refresh(true)?;
+        self.apply_doc(&updated);
         let mut st = self.lock();
         if let Some(ino) = st.inodes.remove(&Key::Doc(dir, id)) {
             st.inodes.insert(Key::Doc(newdir, id), ino);

@@ -3,25 +3,35 @@
 
 //! Linux: Einbinden über FUSE (ohne libfuse, über `fusermount3`).
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fuser::{
-    Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner, MountOption,
-    OpenFlags, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen,
-    ReplyStatfs, ReplyWrite, Request, TimeOrNow, WriteFlags,
+    Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, InitFlags, KernelConfig,
+    LockOwner, MountOption, OpenFlags, RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory,
+    ReplyDirectoryPlus, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs, ReplyWrite, Request, TimeOrNow, WriteFlags,
 };
 
 use crate::core::{Attr, Error, Kind, Vfs};
 
 const TTL: Duration = Duration::from_secs(1);
 
+/// Inhalt eines geöffneten Ordners: `.`, `..` und die Einträge
+type Listing = Arc<Vec<(String, Attr)>>;
+
 struct Fs {
     vfs: Arc<Vfs>,
     uid: u32,
     gid: u32,
+    /// Ordnerinhalt je `opendir`: Der Kernel liest große Ordner in vielen
+    /// Stücken – ohne diesen Zwischenstand würde jedes Stück die ganze Liste
+    /// neu aufbauen (quadratisch)
+    dirs: Mutex<HashMap<u64, Listing>>,
+    next_dir: AtomicU64,
 }
 
 fn errno(e: Error) -> Errno {
@@ -45,6 +55,27 @@ fn name(n: &OsStr) -> Result<&str, Errno> {
 }
 
 impl Fs {
+    /// Ordnerinhalt für `readdir`; bei Offset 0 (Beginn bzw. `rewinddir`) neu
+    fn listing(&self, ino: u64, fh: u64, offset: u64) -> Result<Listing, Errno> {
+        if offset > 0 {
+            if let Some(l) = self.dirs.lock().unwrap_or_else(|e| e.into_inner()).get(&fh) {
+                return Ok(l.clone());
+            }
+        }
+        let entries = self.vfs.readdir(ino).map_err(errno)?;
+        let me = self.vfs.getattr(ino).map_err(errno)?;
+        let parent = self.vfs.getattr(self.vfs.parent(ino)).unwrap_or_else(|_| me.clone());
+        let mut all = Vec::with_capacity(entries.len() + 2);
+        all.push((".".to_string(), me));
+        all.push(("..".to_string(), parent));
+        all.extend(entries);
+        let all = Arc::new(all);
+        if fh != 0 {
+            self.dirs.lock().unwrap_or_else(|e| e.into_inner()).insert(fh, all.clone());
+        }
+        Ok(all)
+    }
+
     fn attr(&self, a: &Attr) -> FileAttr {
         let dir = a.kind == Kind::Dir;
         FileAttr {
@@ -68,6 +99,13 @@ impl Fs {
 }
 
 impl Filesystem for Fs {
+    fn init(&mut self, _req: &Request, config: &mut KernelConfig) -> std::io::Result<()> {
+        // `ls -l` und Dateimanager: Einträge samt Attributen in einem Rutsch
+        // statt je Datei ein eigenes `lookup`
+        let _ = config.add_capabilities(InitFlags::FUSE_DO_READDIRPLUS | InitFlags::FUSE_READDIRPLUS_AUTO);
+        Ok(())
+    }
+
     fn lookup(&self, _req: &Request, parent: INodeNo, n: &OsStr, reply: ReplyEntry) {
         let res = name(n).and_then(|n| self.vfs.lookup(parent.0, n).map_err(errno));
         match res {
@@ -176,8 +214,11 @@ impl Filesystem for Fs {
         let acc = flags.0 & libc::O_ACCMODE;
         let write = acc == libc::O_WRONLY || acc == libc::O_RDWR;
         let truncate = write && flags.0 & libc::O_TRUNC != 0;
-        match self.vfs.open(ino.0, write, truncate) {
-            Ok(fh) => reply.opened(FileHandle(fh), FopenFlags::empty()),
+        match self.vfs.open_file(ino.0, write, truncate) {
+            // Unveränderte Datei: Kernel darf seinen Zwischenspeicher behalten
+            // (erneutes Lesen, z. B. für Vorschaubilder, geht dann nicht über FUSE)
+            Ok((fh, true)) => reply.opened(FileHandle(fh), FopenFlags::FOPEN_KEEP_CACHE),
+            Ok((fh, false)) => reply.opened(FileHandle(fh), FopenFlags::empty()),
             Err(e) => reply.error(errno(e)),
         }
     }
@@ -250,28 +291,44 @@ impl Filesystem for Fs {
 
     fn opendir(&self, _req: &Request, ino: INodeNo, _flags: OpenFlags, reply: ReplyOpen) {
         match self.vfs.getattr(ino.0) {
-            Ok(a) if a.kind == Kind::Dir => reply.opened(FileHandle(0), FopenFlags::empty()),
+            Ok(a) if a.kind == Kind::Dir => {
+                let fh = self.next_dir.fetch_add(1, Ordering::Relaxed);
+                reply.opened(FileHandle(fh), FopenFlags::empty())
+            }
             Ok(_) => reply.error(Errno::ENOTDIR),
             Err(e) => reply.error(errno(e)),
         }
     }
 
-    fn readdir(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, offset: u64, mut reply: ReplyDirectory) {
-        let entries = match self.vfs.readdir(ino.0) {
-            Ok(e) => e,
-            Err(e) => return reply.error(errno(e)),
+    fn readdir(&self, _req: &Request, ino: INodeNo, fh: FileHandle, offset: u64, mut reply: ReplyDirectory) {
+        let all = match self.listing(ino.0, fh.0, offset) {
+            Ok(l) => l,
+            Err(e) => return reply.error(e),
         };
-        let parent = self.vfs.parent(ino.0);
-        let all = [(ino.0, FileType::Directory, ".".to_string()), (parent, FileType::Directory, "..".to_string())]
-            .into_iter()
-            .chain(entries.into_iter().map(|(n, a)| {
-                (a.ino, if a.kind == Kind::Dir { FileType::Directory } else { FileType::RegularFile }, n)
-            }));
-        for (i, (ino, kind, n)) in all.enumerate().skip(offset as usize) {
-            if reply.add(INodeNo(ino), (i + 1) as u64, kind, n) {
+        for (i, (n, a)) in all.iter().enumerate().skip(offset as usize) {
+            let kind = if a.kind == Kind::Dir { FileType::Directory } else { FileType::RegularFile };
+            if reply.add(INodeNo(a.ino), (i + 1) as u64, kind, n) {
                 break;
             }
         }
+        reply.ok()
+    }
+
+    fn readdirplus(&self, _req: &Request, ino: INodeNo, fh: FileHandle, offset: u64, mut reply: ReplyDirectoryPlus) {
+        let all = match self.listing(ino.0, fh.0, offset) {
+            Ok(l) => l,
+            Err(e) => return reply.error(e),
+        };
+        for (i, (n, a)) in all.iter().enumerate().skip(offset as usize) {
+            if reply.add(INodeNo(a.ino), (i + 1) as u64, n, &TTL, &self.attr(a), Generation(0)) {
+                break;
+            }
+        }
+        reply.ok()
+    }
+
+    fn releasedir(&self, _req: &Request, _ino: INodeNo, fh: FileHandle, _flags: OpenFlags, reply: ReplyEmpty) {
+        self.dirs.lock().unwrap_or_else(|e| e.into_inner()).remove(&fh.0);
         reply.ok()
     }
 
@@ -328,10 +385,13 @@ pub fn mount(vfs: Arc<Vfs>, mount_point: &Path) -> Result<Mount, String> {
         MountOption::NoExec,
         MountOption::NoAtime,
     ];
-    cfg.n_threads = Some(4);
+    // Ein Thread wartet z. B. auf einen Download; die anderen sollen derweil
+    // weiter Ordner zeigen und andere Dateien laden können
+    cfg.n_threads = Some(16);
+    cfg.clone_fd = true;
     // SAFETY: getuid/getgid haben keine Vorbedingungen
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-    let fs = Fs { vfs, uid, gid };
+    let fs = Fs { vfs, uid, gid, dirs: Mutex::new(HashMap::new()), next_dir: AtomicU64::new(1) };
     let session = fuser::spawn_mount(fs, mount_point, &cfg).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             "FUSE ist nicht verfügbar (Paket „fuse3“ installieren)".to_string()

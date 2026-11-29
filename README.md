@@ -383,7 +383,8 @@ wieder trennt bzw. aushängt.
   Ordner unangetastet und die Einstellungen melden das.
 - **Linux:** als Laufwerk in einem Ordner, standardmäßig `~/Büro` (FUSE).
   Dateien werden beim Öffnen geladen und beim Schließen hochgeladen; den
-  Stand am Server holt das Laufwerk bei Zugriffen, sonst alle 20 Sekunden.
+  Stand am Server holt das Laufwerk im Hintergrund (während es benutzt wird
+  alle 5 Sekunden, sonst alle 30), Zugriffe warten nicht darauf.
 
 Abgeglichen wird, solange Büro läuft. Ist ein Sync-Ordner oder Laufwerk
 verbunden, schließt „Schließen“ nur das Fenster; Büro bleibt im Infobereich
