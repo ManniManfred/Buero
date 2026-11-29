@@ -7,7 +7,7 @@
 //! die eigentlichen Daten (inkl. Text für Snippets) liegen in SQLite.
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 
 use anyhow::Result;
 use tantivy::collector::{Count, TopDocs};
@@ -54,6 +54,19 @@ pub struct SearchIndex {
     reader: IndexReader,
     writer: Mutex<IndexWriter>,
     f: Fields,
+    commits: Mutex<Commits>,
+    commit_done: Condvar,
+}
+
+/// Stand der Gruppen-Commits (siehe [`SearchIndex::commit`])
+#[derive(Default)]
+struct Commits {
+    /// Bisher angeforderte Commits (fortlaufend nummeriert)
+    requested: u64,
+    /// Bis zu dieser Nummer ist alles festgeschrieben
+    done: u64,
+    /// Gerade läuft ein Commit
+    running: bool,
 }
 
 /// Alles, was über ein Dokument in den Index wandert.
@@ -176,7 +189,8 @@ impl SearchIndex {
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
             .try_into()?;
-        Ok((SearchIndex { index, reader, writer: Mutex::new(writer), f }, fresh))
+        let commits = Mutex::new(Commits::default());
+        Ok((SearchIndex { index, reader, writer: Mutex::new(writer), f, commits, commit_done: Condvar::new() }, fresh))
     }
 
     fn build_doc(&self, d: &IndexDoc) -> TantivyDocument {
@@ -235,7 +249,42 @@ impl SearchIndex {
         Ok(())
     }
 
+    /// Bisherige Änderungen festschreiben und für die Suche sichtbar machen.
+    ///
+    /// Ein Commit dauert (fsync) gut 100 ms. Wollen mehrere gleichzeitig
+    /// committen (Uploads, parallel arbeitende Verarbeitung), schließen sich
+    /// die Späteren dem nächsten Commit an, statt einzeln nacheinander zu
+    /// warten. Wer zurückkehrt, dessen Änderungen sind festgeschrieben.
     pub fn commit(&self) -> Result<()> {
+        let mut c = self.commits.lock().unwrap();
+        c.requested += 1;
+        let mine = c.requested;
+        loop {
+            if c.done >= mine {
+                return Ok(());
+            }
+            if c.running {
+                c = self.commit_done.wait(c).unwrap();
+                continue;
+            }
+            // Dieser Commit erfasst alle bis jetzt Angemeldeten: deren
+            // Änderungen sind schon an den Writer übergeben
+            let upto = c.requested;
+            c.running = true;
+            drop(c);
+            let res = self.commit_now();
+            c = self.commits.lock().unwrap();
+            c.running = false;
+            if res.is_ok() {
+                c.done = c.done.max(upto);
+            }
+            self.commit_done.notify_all();
+            // Fehlgeschlagen: Wartende versuchen es selbst noch einmal
+            res?;
+        }
+    }
+
+    fn commit_now(&self) -> Result<()> {
         self.writer.lock().unwrap().commit()?;
         self.reader.reload()?;
         Ok(())
@@ -822,4 +871,49 @@ mod tests {
         assert_eq!(find("flaech"), [1, 2]);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn group_commit() {
+        let dir = std::env::temp_dir().join(format!("buero-search-{}", rand::random::<u64>()));
+        let (idx, _) = SearchIndex::open(&dir).unwrap();
+        // Viele gleichzeitig: jeder fügt ein und committet; danach muss sein
+        // Dokument gefunden werden
+        std::thread::scope(|s| {
+            for t in 0..16 {
+                let idx = &idx;
+                s.spawn(move || {
+                    for i in 0..5 {
+                        let id = t * 100 + i;
+                        idx.upsert(&[doc(id, "Gruppe")]).unwrap();
+                        idx.commit().unwrap();
+                        let found = idx
+                            .search(&Query_ {
+                                text: String::new(),
+                                collections: vec![],
+                                direct: false,
+                                hide_children: false,
+                                tags: vec![],
+                                kind: String::new(),
+                                unfiled: false,
+                                exclude_collections: vec![],
+                                sort: String::new(),
+                                offset: 0,
+                                limit: 1000,
+                            })
+                            .unwrap()
+                            .ids
+                            .iter()
+                            .any(|(x, _)| *x == id);
+                        assert!(found, "Dokument {id} nach commit nicht sichtbar");
+                    }
+                });
+            }
+        });
+        let c = idx.commits.lock().unwrap();
+        assert_eq!(c.requested, 80);
+        assert_eq!(c.done, 80);
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }
