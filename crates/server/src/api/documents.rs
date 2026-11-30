@@ -36,6 +36,7 @@ pub async fn list(
         kind: p.kind.clone(),
         unfiled: p.unfiled,
         exclude_collections: Vec::new(),
+        any_collections: Vec::new(),
         sort: p.sort.clone(),
         offset: p.offset,
         limit: if p.limit == 0 { 50 } else { p.limit },

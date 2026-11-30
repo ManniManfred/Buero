@@ -103,6 +103,11 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft
 .token-list { list-style: none; padding: 0; margin: 8px 0; }
 .token-list li { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
 .modal .token-list label.token-perm { flex-direction: row; align-items: center; gap: 4px; cursor: pointer; }
+.token-list li.token-row { flex-wrap: wrap; }
+.token-list button.token-scope { display: inline-flex; align-items: center; gap: 4px; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.token-scope-edit { flex-basis: 100%; background: var(--bg-alt, rgba(127,127,127,.08)); border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+.token-scope-tree { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow: auto; margin-left: 22px; }
+.token-scope-actions { display: flex; gap: 8px; margin-top: 6px; }
 .token-new { background: var(--bg-alt, rgba(127,127,127,.08)); border-radius: 6px; padding: 8px 10px; margin: 8px 0; }
 .token-new code { display: block; white-space: pre-wrap; word-break: break-all; user-select: all; margin: 4px 0; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }

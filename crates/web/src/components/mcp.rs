@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Manfred Roßkamp
 
-//! Einstellungen für den KI-Zugang (MCP): Zugangsschlüssel verwalten.
+//! Einstellungen für den KI-Zugang (MCP): Zugangsschlüssel verwalten und auf
+//! Sammlungen einschränken.
+
+use std::collections::HashSet;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::{ApiToken, ApiTokenCreated, ApiTokenInput, ApiTokenUpdate};
+use shared::{ApiToken, ApiTokenCreated, ApiTokenInput, ApiTokenScope, ApiTokenUpdate, Collection};
 
 use crate::state::ctx;
 use crate::util::format_ts;
@@ -46,7 +49,7 @@ pub fn McpSection() -> impl IntoView {
                 return;
             };
             let (name, can_upload) = (a.value.trim().to_string(), a.checked);
-            match c.api.send::<_, ApiTokenCreated>("POST", "/api/mcp/tokens", &ApiTokenInput { name, can_upload }).await {
+            match c.api.send::<_, ApiTokenCreated>("POST", "/api/mcp/tokens", &ApiTokenInput { name, can_upload, collections: None }).await {
                 Ok(t) => {
                     created.set(Some(t));
                     load();
@@ -91,6 +94,35 @@ pub fn McpSection() -> impl IntoView {
         });
     };
 
+    // Sammlungsauswahl eines Schlüssels: (Schlüssel, `None` = alle, sonst die gewählten)
+    let editing = RwSignal::new(None::<(i64, Option<HashSet<i64>>)>);
+    let save_scope = move |id: i64, sel: Option<HashSet<i64>>| {
+        spawn_local(async move {
+            let body = ApiTokenScope {
+                collections: sel.map(|s| {
+                    let mut v: Vec<i64> = s.into_iter().collect();
+                    v.sort_unstable();
+                    v
+                }),
+            };
+            match c.api.send_empty("PUT", &format!("/api/mcp/tokens/{id}/collections"), Some(&body)).await {
+                Ok(()) => {
+                    editing.set(None);
+                    load();
+                }
+                Err(e) => c.notify(e, true),
+            }
+        });
+    };
+    let scope_label = move |t: &ApiToken| match &t.collections {
+        None => "Alle Sammlungen".to_string(),
+        Some(v) if v.is_empty() => "Keine Sammlung".to_string(),
+        Some(v) => c.collections.with(|cs| {
+            let names: Vec<String> = v.iter().map(|id| crate::state::collection_path(cs, *id)).collect();
+            names.join(", ")
+        }),
+    };
+
     let command = move |token: &str| {
         format!("claude mcp add --transport http buero {} --header \"Authorization: Bearer {token}\"", endpoint())
     };
@@ -101,7 +133,9 @@ pub fn McpSection() -> impl IntoView {
             "KI-Assistenten wie Claude können über "<code>{endpoint}</code>" Dokumente suchen und den erkannten Text lesen – "
             "nur mit einem Zugangsschlüssel von hier, normalerweise nur lesend. Schlüssel mit „Hochladen“ dürfen zusätzlich "
             "Dokumente hochladen, Tags vergeben, in Sammlungen einordnen und ein fehlendes Datum eintragen, aber nie löschen oder ändern. Gelesene Inhalte gehen an den Anbieter des Assistenten. "
-            "Sammlungen lassen sich über „Bearbeiten“ sperren; ihre Dokumente (samt Untersammlungen) liefert der Zugang nie aus."
+            "Sammlungen lassen sich über „Bearbeiten“ sperren; ihre Dokumente (samt Untersammlungen) liefert der Zugang nie aus. "
+            "Jeden Schlüssel kann man außerdem auf ausgewählte Sammlungen (samt Untersammlungen) beschränken – "
+            "er sieht dann nur deren Dokumente, nicht den Eingang, und lädt nur dorthin hoch."
         </p>
         <p class="small">
             {move || {
@@ -131,8 +165,8 @@ pub fn McpSection() -> impl IntoView {
             })}
         </Show>
         <ul class="token-list small">
-            <For each=move || tokens.get() key=|t| (t.id, t.can_upload) let:t>
-                <li>
+            <For each=move || tokens.get() key=|t| (t.id, t.can_upload, t.collections.clone()) let:t>
+                <li class="token-row">
                     <crate::icons::Icon name="lock" class="sm" />
                     <span class="grow">{t.name.clone()}</span>
                     <label class="muted token-perm" title="Darf Dokumente hochladen, Tags vergeben und in Sammlungen einordnen">
@@ -142,6 +176,23 @@ pub fn McpSection() -> impl IntoView {
                         } />
                         "Hochladen"
                     </label>
+                    <button class="link token-scope" title="Auf welche Sammlungen dieser Schlüssel zugreifen darf" on:click={
+                        let t = t.clone();
+                        move |_| {
+                            let open = editing.with_untracked(|e| e.as_ref().is_some_and(|(id, _)| *id == t.id));
+                            editing.set(if open {
+                                None
+                            } else {
+                                Some((t.id, t.collections.as_ref().map(|v| v.iter().copied().collect())))
+                            });
+                        }
+                    }>
+                        <crate::icons::Icon name="folder" class="sm" />
+                        {
+                            let t = t.clone();
+                            move || scope_label(&t)
+                        }
+                    </button>
                     <span class="muted">
                         {match t.last_used_at {
                             Some(ts) => format!("zuletzt {}", format_ts(ts)),
@@ -152,9 +203,133 @@ pub fn McpSection() -> impl IntoView {
                         let t = t.clone();
                         move |_| revoke(t.clone())
                     }><crate::icons::Icon name="trash" class="sm" /></button>
+                    {
+                        let id = t.id;
+                        move || editing.with(|e| e.as_ref().is_some_and(|(e, _)| *e == id)).then(|| view! {
+                            <ScopeEditor editing=editing on_save=move |sel| save_scope(id, sel) />
+                        })
+                    }
                 </li>
             </For>
         </ul>
         <button on:click=create><crate::icons::Icon name="plus" />"Zugangsschlüssel anlegen"</button>
+    }
+}
+
+/// Sammlungen in Baumreihenfolge mit Tiefe
+fn tree_order(cs: &[Collection]) -> Vec<(Collection, usize)> {
+    fn walk(cs: &[Collection], parent: Option<i64>, depth: usize, out: &mut Vec<(Collection, usize)>) {
+        if depth > 32 {
+            return;
+        }
+        let mut kids: Vec<&Collection> = cs.iter().filter(|c| c.parent_id == parent).collect();
+        kids.sort_by_key(|c| c.name.to_lowercase());
+        for k in kids {
+            out.push((k.clone(), depth));
+            walk(cs, Some(k.id), depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(cs, None, 0, &mut out);
+    out
+}
+
+/// Auswahl der Sammlungen eines Schlüssels. Eine gewählte Sammlung gibt ihre
+/// Untersammlungen mit frei; gesperrte bleiben trotzdem unsichtbar.
+#[component]
+fn ScopeEditor(
+    editing: RwSignal<Option<(i64, Option<HashSet<i64>>)>>,
+    #[prop(into)] on_save: Callback<Option<HashSet<i64>>>,
+) -> impl IntoView {
+    let c = ctx();
+    let sel = move || editing.with(|e| e.as_ref().and_then(|(_, s)| s.clone()));
+    let all = move || editing.with(|e| e.as_ref().is_some_and(|(_, s)| s.is_none()));
+    let set_all = move |v: bool| {
+        editing.update(|e| {
+            if let Some((_, s)) = e {
+                *s = if v { None } else { Some(s.take().unwrap_or_default()) };
+            }
+        })
+    };
+    let toggle = move |id: i64, on: bool| {
+        editing.update(|e| {
+            if let Some((_, Some(s))) = e {
+                if on {
+                    s.insert(id);
+                } else {
+                    s.remove(&id);
+                }
+            }
+        })
+    };
+    // Ist eine Sammlung über einen Vorfahren schon freigegeben bzw. gesperrt?
+    let ancestor = move |cs: &[Collection], id: i64, f: &dyn Fn(&Collection) -> bool| {
+        let mut cur = cs.iter().find(|x| x.id == id).and_then(|x| x.parent_id);
+        let mut guard = 0;
+        while let Some(p) = cur {
+            let Some(x) = cs.iter().find(|x| x.id == p) else { break };
+            if f(x) {
+                return true;
+            }
+            cur = x.parent_id;
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+        }
+        false
+    };
+
+    view! {
+        <div class="token-scope-edit">
+            <label class="token-perm">
+                <input type="radio" prop:checked=all on:change=move |_| set_all(true) />
+                "Alle Sammlungen (außer gesperrten), auch Dokumente ohne Sammlung"
+            </label>
+            <label class="token-perm">
+                <input type="radio" prop:checked=move || !all() on:change=move |_| set_all(false) />
+                "Nur ausgewählte Sammlungen (samt Untersammlungen):"
+            </label>
+            <Show when=move || !all()>
+                <div class="token-scope-tree">
+                    {move || {
+                        let s = sel().unwrap_or_default();
+                        c.collections.with(|cs| {
+                            if cs.is_empty() {
+                                return view! { <p class="muted">"Noch keine Sammlungen"</p> }.into_any();
+                            }
+                            tree_order(cs)
+                                .into_iter()
+                                .map(|(col, depth)| {
+                                    let id = col.id;
+                                    let locked = col.ai_locked || ancestor(cs, id, &|x| x.ai_locked);
+                                    let inherited = !locked && ancestor(cs, id, &|x| s.contains(&x.id));
+                                    let checked = !locked && (inherited || s.contains(&id));
+                                    let style = format!("padding-left: {}px", depth * 18);
+                                    view! {
+                                        <label class="token-perm" style=style class:muted=locked || inherited
+                                               title=if locked { "Für den KI-Zugang gesperrt" } else if inherited { "Über die übergeordnete Sammlung freigegeben" } else { "" }>
+                                            <input type="checkbox" prop:checked=checked disabled=locked || inherited
+                                                   on:change=move |ev| toggle(id, event_target_checked(&ev)) />
+                                            {col.name.clone()}
+                                            {locked.then(|| view! { <crate::icons::Icon name="lock" class="sm" /> })}
+                                        </label>
+                                    }
+                                })
+                                .collect_view()
+                                .into_any()
+                        })
+                    }}
+                </div>
+            </Show>
+            <div class="token-scope-actions">
+                <button class="primary" on:click=move |_| {
+                    if let Some((_, s)) = editing.get_untracked() {
+                        on_save.run(s);
+                    }
+                }>"Speichern"</button>
+                <button on:click=move |_| editing.set(None)>"Abbrechen"</button>
+            </div>
+        </div>
     }
 }

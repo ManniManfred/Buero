@@ -520,6 +520,9 @@ pub struct ApiToken {
     /// Darf zusätzlich Dokumente hochladen und taggen
     #[serde(default)]
     pub can_upload: bool,
+    /// Nur diese Sammlungen (samt Untersammlungen); `None` = alle nicht gesperrten
+    #[serde(default)]
+    pub collections: Option<Vec<i64>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -527,12 +530,22 @@ pub struct ApiTokenInput {
     pub name: String,
     #[serde(default)]
     pub can_upload: bool,
+    /// Nur diese Sammlungen (samt Untersammlungen); `None` = alle
+    #[serde(default)]
+    pub collections: Option<Vec<i64>>,
 }
 
 /// Berechtigung eines bestehenden Zugangsschlüssels ändern
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ApiTokenUpdate {
     pub can_upload: bool,
+}
+
+/// Sammlungen eines bestehenden Zugangsschlüssels festlegen; `None` = alle
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ApiTokenScope {
+    #[serde(default)]
+    pub collections: Option<Vec<i64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

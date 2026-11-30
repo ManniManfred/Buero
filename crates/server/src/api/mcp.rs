@@ -15,6 +15,10 @@
 //! - Dokumente aus gesperrten Sammlungen (samt Untersammlungen) werden nie
 //!   ausgeliefert, auch nicht als Suchtreffer; gesperrte Sammlungen selbst
 //!   tauchen nicht auf.
+//! - Ein Schlüssel kann auf ausgewählte Sammlungen (samt Untersammlungen)
+//!   eingeschränkt sein: dann sieht er nur deren Dokumente und Sammlungen,
+//!   lädt nur dorthin hoch und legt neue Sammlungen nur darunter an. Die
+//!   Sperre geht auch hier vor.
 
 use std::collections::HashSet;
 
@@ -25,7 +29,7 @@ use axum::Json;
 use rand::RngCore;
 use serde_json::{json, Value};
 
-use shared::{ApiToken, ApiTokenCreated, ApiTokenInput, ApiTokenUpdate};
+use shared::{ApiToken, ApiTokenCreated, ApiTokenInput, ApiTokenScope, ApiTokenUpdate};
 
 use crate::auth::{hash_token, token_from_request};
 use crate::db;
@@ -42,13 +46,26 @@ const TOKEN_PREFIX: &str = "bmcp_";
 // ---------------------------------------------------------------------------
 
 pub async fn list_tokens(State(st): State<AppState>) -> AppResult<Json<Vec<ApiToken>>> {
-    let rows: Vec<(i64, String, i64, Option<i64>, bool)> =
-        sqlx::query_as("SELECT id, name, created_at, last_used_at, can_upload <> 0 FROM api_tokens ORDER BY id")
+    let rows: Vec<(i64, String, i64, Option<i64>, bool, bool)> = sqlx::query_as(
+        "SELECT id, name, created_at, last_used_at, can_upload <> 0, scoped <> 0 FROM api_tokens ORDER BY id",
+    )
+    .fetch_all(&st.pool)
+    .await?;
+    let links: Vec<(i64, i64)> =
+        sqlx::query_as("SELECT token_id, collection_id FROM api_token_collections ORDER BY collection_id")
             .fetch_all(&st.pool)
             .await?;
     Ok(Json(
         rows.into_iter()
-            .map(|(id, name, created_at, last_used_at, can_upload)| ApiToken { id, name, created_at, last_used_at, can_upload })
+            .map(|(id, name, created_at, last_used_at, can_upload, scoped)| ApiToken {
+                id,
+                name,
+                created_at,
+                last_used_at,
+                can_upload,
+                collections: scoped
+                    .then(|| links.iter().filter(|(t, _)| *t == id).map(|(_, c)| *c).collect()),
+            })
             .collect(),
     ))
 }
@@ -70,6 +87,55 @@ pub async fn update_token(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Freigegebene Sammlungen eines Schlüssels setzen (`None` = alle)
+async fn store_scope(
+    tx: &mut sqlx::SqliteConnection,
+    id: i64,
+    collections: &Option<Vec<i64>>,
+) -> AppResult<Option<Vec<i64>>> {
+    sqlx::query("DELETE FROM api_token_collections WHERE token_id = ?").bind(id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE api_tokens SET scoped = ? WHERE id = ?")
+        .bind(collections.is_some())
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let Some(cs) = collections else { return Ok(None) };
+    let mut out = Vec::new();
+    for c in cs.iter().take(1000) {
+        // Unbekannte Sammlungen stillschweigend auslassen
+        let n = sqlx::query(
+            "INSERT OR IGNORE INTO api_token_collections (token_id, collection_id) \
+             SELECT ?, id FROM collections WHERE id = ?",
+        )
+        .bind(id)
+        .bind(c)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if n > 0 {
+            out.push(*c);
+        }
+    }
+    out.sort_unstable();
+    Ok(Some(out))
+}
+
+pub async fn set_token_collections(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Json(i): Json<ApiTokenScope>,
+) -> AppResult<StatusCode> {
+    let mut tx = st.pool.begin().await?;
+    let exists: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM api_tokens WHERE id = ?").bind(id).fetch_optional(&mut *tx).await?;
+    if exists.is_none() {
+        return Err(AppError::not_found());
+    }
+    store_scope(&mut tx, id, &i.collections).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn create_token(
     State(st): State<AppState>,
     Json(i): Json<ApiTokenInput>,
@@ -80,6 +146,7 @@ pub async fn create_token(
     rand::thread_rng().fill_bytes(&mut bytes);
     let token = format!("{TOKEN_PREFIX}{}", hex::encode(bytes));
     let ts = now();
+    let mut tx = st.pool.begin().await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO api_tokens (name, token_hash, created_at, can_upload) VALUES (?, ?, ?, ?) RETURNING id",
     )
@@ -87,10 +154,12 @@ pub async fn create_token(
     .bind(hash_token(&token))
     .bind(ts)
     .bind(i.can_upload)
-    .fetch_one(&st.pool)
+    .fetch_one(&mut *tx)
     .await?;
+    let collections = store_scope(&mut tx, id, &i.collections).await?;
+    tx.commit().await?;
     Ok(Json(ApiTokenCreated {
-        info: ApiToken { id, name, created_at: ts, last_used_at: None, can_upload: i.can_upload },
+        info: ApiToken { id, name, created_at: ts, last_used_at: None, can_upload: i.can_upload, collections },
         token,
     }))
 }
@@ -112,21 +181,25 @@ fn bearer(req: &Request) -> Option<String> {
 /// Was ein gültiger Schlüssel darf
 #[derive(Clone, Copy)]
 struct Perm {
+    id: i64,
     can_upload: bool,
+    /// Nur auf freigegebene Sammlungen beschränkt
+    scoped: bool,
 }
 
 async fn check_token(st: &AppState, token: Option<String>) -> AppResult<Perm> {
     let token = token.ok_or_else(AppError::unauthorized)?;
-    let row: Option<(i64, bool)> = sqlx::query_as("SELECT id, can_upload <> 0 FROM api_tokens WHERE token_hash = ?")
-        .bind(hash_token(&token))
-        .fetch_optional(&st.pool)
-        .await?;
-    let Some((id, can_upload)) = row else {
+    let row: Option<(i64, bool, bool)> =
+        sqlx::query_as("SELECT id, can_upload <> 0, scoped <> 0 FROM api_tokens WHERE token_hash = ?")
+            .bind(hash_token(&token))
+            .fetch_optional(&st.pool)
+            .await?;
+    let Some((id, can_upload, scoped)) = row else {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         return Err(AppError::unauthorized());
     };
     sqlx::query("UPDATE api_tokens SET last_used_at = ? WHERE id = ?").bind(now()).bind(id).execute(&st.pool).await?;
-    Ok(Perm { can_upload })
+    Ok(Perm { id, can_upload, scoped })
 }
 
 fn unauthorized(e: AppError) -> Response {
@@ -136,33 +209,67 @@ fn unauthorized(e: AppError) -> Response {
 }
 
 // ---------------------------------------------------------------------------
-// Sperre
+// Sperre und Freigabe
 // ---------------------------------------------------------------------------
 
-struct Lock {
+/// Welche Sammlungen ein Schlüssel sieht: alle außer den gesperrten (samt
+/// Untersammlungen) und, bei eingeschränktem Schlüssel, nur die
+/// freigegebenen (samt Untersammlungen). Die Sperre geht immer vor.
+struct Access {
     /// Gesperrte Sammlungen samt Untersammlungen
-    all: HashSet<i64>,
+    locked: HashSet<i64>,
     /// Nur die direkt gesperrten (der Suchindex kennt die Vorfahren jedes Dokuments)
-    roots: Vec<i64>,
+    locked_roots: Vec<i64>,
+    /// Bei eingeschränktem Schlüssel: freigegebene Sammlungen samt Untersammlungen
+    scope: Option<HashSet<i64>>,
+    /// Die direkt freigegebenen
+    scope_roots: Vec<i64>,
 }
 
-impl Lock {
-    async fn load(st: &AppState) -> AppResult<Lock> {
-        let roots: Vec<i64> = sqlx::query_scalar("SELECT id FROM collections WHERE ai_locked <> 0")
+impl Access {
+    async fn load(st: &AppState, perm: Perm) -> AppResult<Access> {
+        let locked_roots: Vec<i64> = sqlx::query_scalar("SELECT id FROM collections WHERE ai_locked <> 0")
             .fetch_all(&st.pool)
             .await?;
-        let mut all = HashSet::new();
-        if !roots.is_empty() {
+        let scope_roots: Vec<i64> = if perm.scoped {
+            sqlx::query_scalar("SELECT collection_id FROM api_token_collections WHERE token_id = ?")
+                .bind(perm.id)
+                .fetch_all(&st.pool)
+                .await?
+        } else {
+            Vec::new()
+        };
+        let mut locked = HashSet::new();
+        let mut scope = perm.scoped.then(HashSet::new);
+        if !locked_roots.is_empty() || !scope_roots.is_empty() {
             let tree = db::collection_tree(&st.pool).await?;
-            for r in &roots {
-                all.extend(db::descendants(&tree, *r));
+            for r in &locked_roots {
+                locked.extend(db::descendants(&tree, *r));
+            }
+            if let Some(s) = scope.as_mut() {
+                for r in &scope_roots {
+                    s.extend(db::descendants(&tree, *r));
+                }
             }
         }
-        Ok(Lock { all, roots })
+        Ok(Access { locked, locked_roots, scope, scope_roots })
     }
 
+    /// Sammlung sichtbar (und beschreibbar)
+    fn sees(&self, collection: i64) -> bool {
+        !self.locked.contains(&collection) && self.scope.as_ref().is_none_or(|s| s.contains(&collection))
+    }
+
+    /// Dokument mit diesen Sammlungen unsichtbar: in einer gesperrten oder,
+    /// bei eingeschränktem Schlüssel, in keiner freigegebenen Sammlung
     fn blocks(&self, collection_ids: &[i64]) -> bool {
-        collection_ids.iter().any(|c| self.all.contains(c))
+        collection_ids.iter().any(|c| self.locked.contains(c))
+            || self.scope.as_ref().is_some_and(|s| !collection_ids.iter().any(|c| s.contains(c)))
+    }
+
+    /// Eingeschränkt, aber keine Sammlung freigegeben: sieht nichts
+    fn sees_nothing(&self) -> bool {
+        self.scope.as_ref().is_some_and(|s| s.iter().all(|c| self.locked.contains(c)))
     }
 }
 
@@ -251,7 +358,16 @@ fn instructions(perm: Perm) -> String {
          den erkannten Text eines Dokuments lesen. Den Volltext nur abrufen, wenn er für die \
          Frage nötig ist. Manche Sammlungen sind für diesen Zugang gesperrt und unsichtbar.",
     );
+    if perm.scoped {
+        s.push_str(
+            " Dieser Zugang ist auf bestimmte Sammlungen (samt Untersammlungen) beschränkt; \
+             list_collections zeigt sie. Dokumente ohne Sammlung und alle übrigen Sammlungen sind unsichtbar.",
+        );
+    }
     if perm.can_upload {
+        if perm.scoped {
+            s.push_str(" Beim Hochladen immer eine sichtbare Sammlung angeben (collection_id).");
+        }
         s.push_str(
             " Dieser Zugang darf außerdem Dokumente hochladen (upload_document, Datei als Base64; \
              größere Dateien per multipart an POST /mcp/upload mit demselben Schlüssel), \
@@ -311,7 +427,7 @@ fn tool_defs(perm: Perm) -> Value {
         {
             "name": "list_collections",
             "title": "Sammlungen",
-            "description": "Alle (nicht gesperrten) Sammlungen mit Pfad, ID und Anzahl Dokumente.",
+            "description": "Alle für diesen Zugang sichtbaren Sammlungen mit Pfad, ID und Anzahl Dokumente.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": ro
         },
@@ -405,7 +521,7 @@ fn tool_defs(perm: Perm) -> Value {
 }
 
 async fn call_tool(st: &AppState, name: &str, args: &Value, perm: Perm) -> Result<String, String> {
-    let lock = Lock::load(st).await.map_err(|e| e.message)?;
+    let lock = Access::load(st, perm).await.map_err(|e| e.message)?;
     let r = match name {
         "upload_document" | "add_tags" | "add_to_collection" | "set_document_dates" if !perm.can_upload => {
             return Err("Dieser Zugangsschlüssel darf nicht hochladen".into())
@@ -481,11 +597,11 @@ fn plain_snippet(html: &str) -> String {
     out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
 }
 
-async fn search(st: &AppState, lock: &Lock, args: &Value) -> Result<Value, String> {
+async fn search(st: &AppState, lock: &Access, args: &Value) -> Result<Value, String> {
     let text: String = string(args, "query").chars().take(500).collect();
     let collection = int(args, "collection_id");
     if let Some(c) = collection {
-        if lock.all.contains(&c) {
+        if !lock.sees(c) {
             return Err("Sammlung nicht gefunden".into());
         }
     }
@@ -499,11 +615,15 @@ async fn search(st: &AppState, lock: &Lock, args: &Value) -> Result<Value, Strin
         tags: int(args, "tag_id").into_iter().collect(),
         kind: string(args, "kind"),
         unfiled: args.get("unfiled").and_then(Value::as_bool).unwrap_or(false),
-        exclude_collections: lock.roots.clone(),
+        exclude_collections: lock.locked_roots.clone(),
+        any_collections: lock.scope_roots.clone(),
         sort: string(args, "sort"),
         offset: q_offset,
         limit,
     };
+    if lock.sees_nothing() {
+        return Ok(json!({ "total": 0, "offset": q_offset, "fuzzy": false, "results": [] }));
+    }
     let st2 = st.clone();
     let hits = tokio::task::spawn_blocking(move || st2.search.search(&q)).await.map_err(err)?.map_err(err)?;
     let ids: Vec<i64> = hits.ids.iter().map(|(id, _)| *id).collect();
@@ -552,7 +672,7 @@ async fn search(st: &AppState, lock: &Lock, args: &Value) -> Result<Value, Strin
     }))
 }
 
-async fn get_document(st: &AppState, lock: &Lock, args: &Value) -> Result<Value, String> {
+async fn get_document(st: &AppState, lock: &Access, args: &Value) -> Result<Value, String> {
     let id = int(args, "id").ok_or("Parameter id fehlt")?;
     let not_found = || format!("Dokument {id} nicht gefunden");
     let row = db::get_doc(&st.pool, id).await.map_err(err)?.ok_or_else(not_found)?;
@@ -593,7 +713,7 @@ async fn get_document(st: &AppState, lock: &Lock, args: &Value) -> Result<Value,
     }))
 }
 
-async fn list_collections(st: &AppState, lock: &Lock) -> Result<Value, String> {
+async fn list_collections(st: &AppState, lock: &Access) -> Result<Value, String> {
     // Mitgliedschaften zählen, ohne Dokumente, die (auch) in gesperrten Sammlungen liegen –
     // sonst verriete die Anzahl, dass es sie gibt
     let members: Vec<(i64, i64)> = sqlx::query_as("SELECT document_id, collection_id FROM document_collections")
@@ -601,7 +721,7 @@ async fn list_collections(st: &AppState, lock: &Lock) -> Result<Value, String> {
         .await
         .map_err(err)?;
     let blocked: HashSet<i64> =
-        members.iter().filter(|(_, c)| lock.all.contains(c)).map(|(d, _)| *d).collect();
+        members.iter().filter(|(_, c)| lock.locked.contains(c)).map(|(d, _)| *d).collect();
     let mut counts: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
     for (d, c) in &members {
         if !blocked.contains(d) {
@@ -612,7 +732,7 @@ async fn list_collections(st: &AppState, lock: &Lock) -> Result<Value, String> {
     let mut out: Vec<(String, Value)> = tree
         .keys()
         .copied()
-        .filter(|id| !lock.all.contains(id))
+        .filter(|id| lock.sees(*id))
         .map(|id| (id, counts.get(&id).copied().unwrap_or(0)))
         .map(|(id, n)| {
             let path = paths(&tree, &[id]).remove(0);
@@ -667,18 +787,25 @@ fn string_list(args: &Value, key: &str) -> Vec<String> {
     }
 }
 
-/// Hochgeladene (gestagte) Dateien speichern. Sammlungen müssen frei sein;
-/// Duplikate von Dokumenten in gesperrten Sammlungen werden nicht angefasst
-/// und nicht beschrieben.
-async fn store(st: &AppState, lock: &Lock, mut form: super::documents::UploadForm) -> Result<Vec<Value>, String> {
+/// Hochgeladene (gestagte) Dateien speichern. Sammlungen müssen sichtbar sein
+/// (bei eingeschränktem Schlüssel ist eine Pflicht); Duplikate unsichtbarer
+/// Dokumente werden nicht angefasst und nicht beschrieben.
+async fn store(st: &AppState, lock: &Access, mut form: super::documents::UploadForm) -> Result<Vec<Value>, String> {
     let discard_all = |st: AppState, ups: Vec<super::documents::Upload>| async move {
         for u in &ups {
             st.storage.discard(&u.staged).await;
         }
     };
-    if form.collections.iter().any(|c| lock.all.contains(c)) {
+    if form.collections.iter().any(|c| !lock.sees(*c)) {
         discard_all(st.clone(), std::mem::take(&mut form.uploads)).await;
         return Err("Sammlung nicht gefunden".into());
+    }
+    if lock.scope.is_some() && form.collections.is_empty() {
+        // Sonst landete das Dokument im Eingang, den dieser Schlüssel nicht sieht
+        discard_all(st.clone(), std::mem::take(&mut form.uploads)).await;
+        return Err("Dieser Zugangsschlüssel darf nur in seine freigegebenen Sammlungen hochladen – \
+                    collection_id angeben (siehe list_collections)"
+            .into());
     }
     let names = std::mem::take(&mut form.tag_names);
     form.tags = match resolve_tags(st, &names).await {
@@ -706,7 +833,7 @@ async fn store(st: &AppState, lock: &Lock, mut form: super::documents::UploadFor
         if blocked {
             st.storage.discard(&u.staged).await;
             skipped.push(json!({ "filename": u.filename, "skipped": true,
-                                 "reason": "Gleiche Datei liegt bereits in einer gesperrten Sammlung" }));
+                                 "reason": "Gleiche Datei liegt bereits in einer Sammlung, die dieser Zugang nicht sieht" }));
         } else {
             keep.push(u);
         }
@@ -730,7 +857,7 @@ async fn store(st: &AppState, lock: &Lock, mut form: super::documents::UploadFor
     Ok(out)
 }
 
-async fn upload_document(st: &AppState, lock: &Lock, args: &Value) -> Result<Value, String> {
+async fn upload_document(st: &AppState, lock: &Access, args: &Value) -> Result<Value, String> {
     use base64::Engine;
     let filename = super::documents::sanitize_filename(&string(args, "filename"));
     let data = string(args, "content_base64");
@@ -758,7 +885,7 @@ async fn upload_document(st: &AppState, lock: &Lock, args: &Value) -> Result<Val
     Ok(r.pop().unwrap_or(Value::Null))
 }
 
-async fn add_tags(st: &AppState, lock: &Lock, args: &Value) -> Result<Value, String> {
+async fn add_tags(st: &AppState, lock: &Access, args: &Value) -> Result<Value, String> {
     let ids: Vec<i64> = match args.get("document_ids") {
         Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_i64()).collect(),
         _ => Vec::new(),
@@ -797,38 +924,63 @@ async fn add_tags(st: &AppState, lock: &Lock, args: &Value) -> Result<Value, Str
     Ok(json!({ "documents": docs.len(), "tags": names }))
 }
 
-/// Sammlung über ihren Pfad finden oder (samt fehlender Elternsammlungen) anlegen
-async fn collection_by_path(st: &AppState, lock: &Lock, path: &[String]) -> Result<i64, String> {
+/// Sammlung über ihren Pfad finden oder (samt fehlender Elternsammlungen)
+/// anlegen. Unterwegs dürfen unsichtbare Vorfahren freigegebener Sammlungen
+/// liegen; angelegt wird nur unter sichtbaren Sammlungen (ohne Einschränkung
+/// auch ganz oben), und das Ziel muss sichtbar sein. Alle Fehler lauten gleich,
+/// damit sich unsichtbare Sammlungen nicht ertasten lassen.
+async fn collection_by_path(st: &AppState, lock: &Access, path: &[String]) -> Result<i64, String> {
+    let hidden = || "Sammlung nicht gefunden".to_string();
+    // Hier angelegt (unter einer sichtbaren Sammlung, also ebenfalls sichtbar)
+    let mut created: HashSet<i64> = HashSet::new();
+    let visible = |id: i64, created: &HashSet<i64>| created.contains(&id) || lock.sees(id);
     let mut parent: Option<i64> = None;
     for seg in path {
         let name: String = seg.trim().chars().take(200).collect();
         if name.is_empty() {
             return Err("Leerer Name im Pfad".into());
         }
-        sqlx::query(
-            "INSERT OR IGNORE INTO collections (parent_id, name, created_at) VALUES (?, ?, ?)",
-        )
-        .bind(parent)
-        .bind(&name)
-        .bind(now())
-        .execute(&st.pool)
-        .await
-        .map_err(err)?;
-        let id: i64 = sqlx::query_scalar("SELECT id FROM collections WHERE IFNULL(parent_id, 0) = ? AND name = ?")
-            .bind(parent.unwrap_or(0))
-            .bind(&name)
-            .fetch_one(&st.pool)
-            .await
-            .map_err(err)?;
-        if lock.all.contains(&id) {
-            return Err("Sammlung nicht gefunden".into());
+        let find = || {
+            sqlx::query_scalar::<_, i64>("SELECT id FROM collections WHERE IFNULL(parent_id, 0) = ? AND name = ?")
+                .bind(parent.unwrap_or(0))
+                .bind(name.clone())
+                .fetch_optional(&st.pool)
+        };
+        let id = match find().await.map_err(err)? {
+            Some(id) => id,
+            None => {
+                let may_create = match parent {
+                    Some(p) => visible(p, &created),
+                    None => lock.scope.is_none(),
+                };
+                if !may_create {
+                    return Err(hidden());
+                }
+                sqlx::query("INSERT OR IGNORE INTO collections (parent_id, name, created_at) VALUES (?, ?, ?)")
+                    .bind(parent)
+                    .bind(&name)
+                    .bind(now())
+                    .execute(&st.pool)
+                    .await
+                    .map_err(err)?;
+                let id = find().await.map_err(err)?.ok_or_else(hidden)?;
+                created.insert(id);
+                id
+            }
+        };
+        if lock.locked.contains(&id) {
+            return Err(hidden());
         }
         parent = Some(id);
     }
-    parent.ok_or_else(|| "Parameter collection_id oder path fehlt".to_string())
+    match parent {
+        Some(id) if visible(id, &created) => Ok(id),
+        Some(_) => Err(hidden()),
+        None => Err("Parameter collection_id oder path fehlt".to_string()),
+    }
 }
 
-async fn add_to_collection(st: &AppState, lock: &Lock, args: &Value) -> Result<Value, String> {
+async fn add_to_collection(st: &AppState, lock: &Access, args: &Value) -> Result<Value, String> {
     let collection = match int(args, "collection_id") {
         Some(c) => {
             let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM collections WHERE id = ?")
@@ -836,7 +988,7 @@ async fn add_to_collection(st: &AppState, lock: &Lock, args: &Value) -> Result<V
                 .fetch_optional(&st.pool)
                 .await
                 .map_err(err)?;
-            if exists.is_none() || lock.all.contains(&c) {
+            if exists.is_none() || !lock.sees(c) {
                 return Err("Sammlung nicht gefunden".into());
             }
             c
@@ -880,7 +1032,7 @@ async fn add_to_collection(st: &AppState, lock: &Lock, args: &Value) -> Result<V
     Ok(json!({ "collection_id": collection, "path": paths(&tree, &[collection]).remove(0), "documents": docs.len() }))
 }
 
-async fn set_document_dates(st: &AppState, lock: &Lock, args: &Value) -> Result<Value, String> {
+async fn set_document_dates(st: &AppState, lock: &Access, args: &Value) -> Result<Value, String> {
     let items: Vec<(i64, String)> = match args.get("items") {
         Some(Value::Array(a)) => a
             .iter()
@@ -928,11 +1080,11 @@ async fn set_document_dates(st: &AppState, lock: &Lock, args: &Value) -> Result<
 /// `/api/documents`: `file` (mehrfach), `tags` als Namen, `collection_ids`,
 /// `title`, `document_date`). Nur mit Upload-Recht.
 pub async fn upload_multipart(State(st): State<AppState>, req: Request) -> Response {
-    match check_token(&st, bearer(&req)).await {
-        Ok(p) if p.can_upload => {}
+    let perm = match check_token(&st, bearer(&req)).await {
+        Ok(p) if p.can_upload => p,
         Ok(_) => return AppError::new(StatusCode::FORBIDDEN, "Dieser Zugangsschlüssel darf nicht hochladen").into_response(),
         Err(e) => return unauthorized(e),
-    }
+    };
     let mut mp = match <Multipart as axum::extract::FromRequest<AppState>>::from_request(req, &st).await {
         Ok(m) => m,
         Err(e) => return e.into_response(),
@@ -941,7 +1093,7 @@ pub async fn upload_multipart(State(st): State<AppState>, req: Request) -> Respo
         Ok(f) => f,
         Err(e) => return e.into_response(),
     };
-    let lock = match Lock::load(&st).await {
+    let lock = match Access::load(&st, perm).await {
         Ok(l) => l,
         Err(e) => return e.into_response(),
     };

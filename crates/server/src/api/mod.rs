@@ -80,6 +80,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/admin/backup-link", post(auth::backup_link))
         .route("/api/mcp/tokens", get(mcp::list_tokens).post(mcp::create_token))
         .route("/api/mcp/tokens/{id}", axum::routing::patch(mcp::update_token).delete(mcp::delete_token))
+        .route("/api/mcp/tokens/{id}/collections", axum::routing::put(mcp::set_token_collections))
         .route_layer(middleware::from_fn_with_state(state.clone(), crate::auth::require_auth));
 
     let public = Router::new()

@@ -108,6 +108,9 @@ pub struct Query_ {
     pub unfiled: bool,
     /// Dokumente aus diesen Sammlungen (samt Untersammlungen) ausschließen
     pub exclude_collections: Vec<i64>,
+    /// Nur Dokumente in mindestens einer dieser Sammlungen (samt
+    /// Untersammlungen); leer = keine Einschränkung
+    pub any_collections: Vec<i64>,
     pub sort: String,
     pub offset: usize,
     pub limit: usize,
@@ -451,6 +454,19 @@ impl SearchIndex {
                 Term::from_field_u64(f.collection, *c as u64),
                 IndexRecordOption::Basic,
             ))));
+        }
+        if !q.any_collections.is_empty() {
+            let any: Vec<(Occur, Box<dyn Query>)> = q
+                .any_collections
+                .iter()
+                .map(|c| -> (Occur, Box<dyn Query>) {
+                    (Occur::Should, Box::new(TermQuery::new(
+                        Term::from_field_u64(f.collection, *c as u64),
+                        IndexRecordOption::Basic,
+                    )))
+                })
+                .collect();
+            clauses.push((Occur::Must, Box::new(BooleanQuery::new(any))));
         }
         if !q.kind.is_empty() {
             clauses.push((Occur::Must, Box::new(TermQuery::new(
@@ -810,6 +826,7 @@ mod tests {
                     kind: String::new(),
                     unfiled: false,
                     exclude_collections: vec![],
+                    any_collections: vec![],
                     sort: String::new(),
                     offset: 0,
                     limit: 10,
@@ -835,6 +852,45 @@ mod tests {
     }
 
     #[test]
+    fn any_collections() {
+        let dir = std::env::temp_dir().join(format!("buero-search-{}", rand::random::<u64>()));
+        let (idx, _) = SearchIndex::open(&dir).unwrap();
+        // 1 in 10; 2 in 21 (unter 20); 3 in 30; 4 ohne Sammlung; 5 in 10 und 30
+        let in_ = |id, colls: Vec<i64>| IndexDoc { collection_ids: colls.clone(), direct_collection_ids: colls, ..doc(id, "Brief") };
+        idx.upsert(&[in_(1, vec![10]), in_(2, vec![21, 20]), in_(3, vec![30]), doc(4, "Brief"), in_(5, vec![10, 30])])
+            .unwrap();
+        idx.commit().unwrap();
+        let find = |any: Vec<i64>, exclude: Vec<i64>| {
+            let mut ids: Vec<i64> = idx
+                .search(&Query_ {
+                    text: "brief".into(),
+                    collections: vec![],
+                    direct: false,
+                    hide_children: false,
+                    tags: vec![],
+                    kind: String::new(),
+                    unfiled: false,
+                    exclude_collections: exclude,
+                    any_collections: any,
+                    sort: String::new(),
+                    offset: 0,
+                    limit: 10,
+                })
+                .unwrap()
+                .ids
+                .into_iter()
+                .map(|x| x.0)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(find(vec![], vec![]), [1, 2, 3, 4, 5]);
+        assert_eq!(find(vec![10, 20], vec![]), [1, 2, 5]);
+        // Sperre geht vor
+        assert_eq!(find(vec![10, 20], vec![30]), [1, 2]);
+    }
+
+    #[test]
     fn compounds_and_umlauts() {
         let dir = std::env::temp_dir().join(format!("buero-search-{}", rand::random::<u64>()));
         let (idx, _) = SearchIndex::open(&dir).unwrap();
@@ -851,6 +907,7 @@ mod tests {
                     kind: String::new(),
                     unfiled: false,
                     exclude_collections: vec![],
+                    any_collections: vec![],
                     sort: String::new(),
                     offset: 0,
                     limit: 10,
@@ -896,6 +953,7 @@ mod tests {
                                 kind: String::new(),
                                 unfiled: false,
                                 exclude_collections: vec![],
+                                any_collections: vec![],
                                 sort: String::new(),
                                 offset: 0,
                                 limit: 1000,
