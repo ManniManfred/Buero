@@ -35,6 +35,7 @@ pub async fn features(State(st): State<AppState>) -> Json<Features> {
     Json(Features {
         office: st.config.office_url.is_some(),
         tupfer: st.config.tupfer_dir.join("index.html").is_file(),
+        notenleser_sounds: st.config.notenleser_sounds_dir.join("0.wav").is_file(),
     })
 }
 

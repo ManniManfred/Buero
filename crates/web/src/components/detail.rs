@@ -226,6 +226,12 @@ fn DetailBody(
     let open_doc = s.clone();
     let ext =shared::extension_of(&s.original_filename).to_ascii_lowercase();
     let tupfer_ext = ext.clone();
+    let noten_btn = crate::components::notenleser::is_score(&s.original_filename).then(|| view! {
+        <button class="primary" title="In der Noten-Ansicht lesen und abspielen (Vollbild, Blättern systemweise)"
+            on:click=move |_| c.noten.set(Some(id))>
+            <Icon name="noten" />"Noten lesen"
+        </button>
+    });
     let office_btn = move || {
         (c.features.get().office && shared::office_document_type(&ext).is_some()).then(|| {
             let edit = shared::office_editable(&ext);
@@ -262,6 +268,7 @@ fn DetailBody(
             <button class="icon" title="Schließen (Esc)" on:click=move |_| c.selected.set(None)><Icon name="x" /></button>
         </div>
         <div class="actions">
+            {noten_btn}
             {office_btn}
             {tupfer_btn}
             {text_btn}

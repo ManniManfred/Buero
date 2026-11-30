@@ -111,6 +111,16 @@ fn FilterBar() -> impl IntoView {
                     </label>
                 })
             }}
+            // Sammlung mit MuseScore-Dateien: als Notenmappe lesen
+            {move || {
+                c.collection.get()?;
+                c.results.with(|r| r.iter().any(|d| crate::components::notenleser::is_score(&d.original_filename))).then(|| view! {
+                    <button class="small" title="Alle MuseScore-Dateien dieser Sammlung in der Noten-Ansicht lesen (nach Titel sortiert)"
+                        on:click=move |_| c.noten.set(Some(0))>
+                        <Icon name="noten" class="sm" />"Noten lesen"
+                    </button>
+                })
+            }}
             {move || c.unfiled.get().then(|| view! {
                 <span class="chip removable" on:click=move |_| c.unfiled.set(false)><Icon name="inbox" class="sm" />"Eingang"<Icon name="x" class="sm" /></span>
             })}

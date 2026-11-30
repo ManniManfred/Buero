@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Manfred Roßkamp
 
-//! Kleine JavaScript-Helfer: Zwischenablage, Euro-Office-Editor und Tupfer Designer.
+//! Kleine JavaScript-Helfer: Zwischenablage, Euro-Office-Editor, Tupfer Designer und Noten-Ansicht.
 
 use wasm_bindgen::prelude::*;
 
@@ -113,6 +113,40 @@ export function tupfer_ask(frameId) {
   return true;
 }
 
+// Noten-Ansicht (crates/web/notenleser/, liegt als eigener Ordner in dist/): wird erst
+// beim ersten Öffnen geladen. Nur eine Ansicht zugleich; notenleser_close baut sie ab.
+let notenleserClose = null;
+let notenleserRequest = 0;
+
+export function notenleser_open(root, filesJson, index, soundBase, version, onFileChange, onClose, onError) {
+  notenleser_close();
+  const request = ++notenleserRequest;
+  import(new URL("notenleser/index.js", document.baseURI).href)
+    .then((m) => {
+      if (request !== notenleserRequest) return;
+      notenleserClose = m.open(root, {
+        files: JSON.parse(filesJson),
+        index,
+        soundBase,
+        version,
+        onFileChange: (id) => onFileChange(id),
+        onClose: () => onClose(),
+      });
+    })
+    .catch((e) => {
+      if (request === notenleserRequest) onError("Noten-Ansicht konnte nicht geladen werden: " + (e && e.message ? e.message : e));
+    });
+}
+
+export function notenleser_close() {
+  notenleserRequest++;
+  if (notenleserClose) {
+    const close = notenleserClose;
+    notenleserClose = null;
+    try { close(); } catch (e) { console.warn(e); }
+  }
+}
+
 export function office_close() {
   if (editor) {
     try { editor.destroyEditor(); } catch (e) {}
@@ -128,6 +162,18 @@ extern "C" {
     pub fn tupfer_listen(frame_id: &str, on_event: &js_sys::Function);
     pub fn tupfer_unlisten();
     pub fn tupfer_ask(frame_id: &str) -> bool;
+    #[allow(clippy::too_many_arguments)]
+    pub fn notenleser_open(
+        root: &web_sys::Element,
+        files_json: &str,
+        index: usize,
+        sound_base: &str,
+        version: &str,
+        on_file_change: &js_sys::Function,
+        on_close: &js_sys::Function,
+        on_error: &js_sys::Function,
+    );
+    pub fn notenleser_close();
 }
 
 /// Text in die Zwischenablage kopieren; `true` bei Erfolg.

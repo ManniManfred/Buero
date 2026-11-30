@@ -54,6 +54,18 @@ RUN tar -xzf /tmp/tupfer.tar.gz -C /tmp \
  && mv /tmp/tupfer/editor /tupfer
 
 # ---------------------------------------------------------------------------
+# Klänge für die Wiedergabe in der Noten-Ansicht (MuseScore-Dateien): aus dem
+# Nextcloud-Paket des NotenLesers (Ordner sounds/, ca. 23 MB). Die Ansicht selbst
+# ist Teil der Weboberfläche (crates/web/notenleser/). Andere Version z. B. mit
+#   --build-arg NOTENLESER_URL=https://github.com/ManniManfred/NotenLeser/releases/download/v0.3.2/notenleser-0.3.2.tar.gz
+FROM ${RUNTIME_IMAGE} AS notenleser
+ARG NOTENLESER_URL=https://github.com/ManniManfred/NotenLeser/releases/download/v0.3.2/notenleser-0.3.2.tar.gz
+ADD ${NOTENLESER_URL} /tmp/notenleser.tar.gz
+RUN tar -xzf /tmp/notenleser.tar.gz -C /tmp \
+ && test -f /tmp/notenleser/sounds/0.wav \
+ && mv /tmp/notenleser/sounds /notenleser-sounds
+
+# ---------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE}
 
 LABEL org.opencontainers.image.title="Büro" \
@@ -74,12 +86,14 @@ RUN chmod 755 /usr/local/bin/docker-entrypoint.sh
 COPY --from=builder /src/target/release/buero-server /usr/local/bin/buero-server
 COPY --from=builder /src/crates/web/dist /app/web
 COPY --from=tupfer /tupfer /app/tupfer
+COPY --from=notenleser /notenleser-sounds /app/notenleser-sounds
 # Installationsdateien des Desktop-Clients (vom Release-Workflow abgelegt, lokal meist leer)
 COPY desktop-dist/ /app/desktop/
 
 ENV BUERO_DATA_DIR=/data \
     BUERO_WEB_DIR=/app/web \
     BUERO_TUPFER_DIR=/app/tupfer \
+    BUERO_NOTENLESER_SOUNDS_DIR=/app/notenleser-sounds \
     BUERO_DESKTOP_DIR=/app/desktop \
     PORT=80 \
     RUST_LOG=info
