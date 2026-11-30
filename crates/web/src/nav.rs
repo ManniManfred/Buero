@@ -8,7 +8,7 @@
 //!
 //! Aufbau der Adresse (Teile in dieser Reihenfolge, alle optional):
 //! `#/uebersicht` · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` ·
-//! `/text/<id>` · `/office/<id>` · `/tupfer/<id>` · `/einstellungen` · `/scannen`,
+//! `/text/<id>` · `/office/<id>` · `/tupfer/<id>` · `/noten/<id>` · `/einstellungen` · `/scannen`,
 //! dahinter `?q=…&tags=1,2&art=pdf&sort=…&unter=1`.
 
 use std::cell::{Cell, RefCell};
@@ -35,6 +35,7 @@ struct Route {
     text: Option<i64>,
     office: Option<i64>,
     tupfer: Option<i64>,
+    noten: Option<i64>,
     settings: bool,
     scan: bool,
 }
@@ -49,6 +50,7 @@ impl Route {
             text: c.text_doc.get(),
             office: c.office_doc.get(),
             tupfer: c.tupfer_doc.get(),
+            noten: c.noten.get(),
             settings: c.show_settings.get(),
             scan: c.scan.get(),
             ..Default::default()
@@ -67,7 +69,7 @@ impl Route {
 
     /// Ohne die Ebenen (Detailansicht, Editoren, Einstellungen, Scanner)
     fn base(&self) -> Self {
-        Route { doc: None, text: None, office: None, tupfer: None, settings: false, scan: false, ..self.clone() }
+        Route { doc: None, text: None, office: None, tupfer: None, noten: None, settings: false, scan: false, ..self.clone() }
     }
 
     /// `self` entsteht aus `old` nur durch Schließen von Ebenen
@@ -81,6 +83,7 @@ impl Route {
             && sub(&self.text, &old.text)
             && sub(&self.office, &old.office)
             && sub(&self.tupfer, &old.tupfer)
+            && sub(&self.noten, &old.noten)
             && (!self.settings || old.settings)
             && (!self.scan || old.scan)
     }
@@ -113,6 +116,7 @@ impl Route {
             ("text", self.text),
             ("office", self.office),
             ("tupfer", self.tupfer),
+            ("noten", self.noten),
         ];
         for (name, id) in ids {
             if let Some(id) = id {
@@ -167,6 +171,7 @@ impl Route {
                 "text" => r.text = id(),
                 "office" => r.office = id(),
                 "tupfer" => r.tupfer = id(),
+                "noten" => r.noten = id(),
                 _ => {}
             }
         }
@@ -201,6 +206,7 @@ impl Route {
             text: self.text,
             office: self.office,
             tupfer: self.tupfer,
+            noten: self.noten,
             settings: self.settings,
             scan: self.scan,
             ..Default::default()
@@ -233,6 +239,7 @@ impl Route {
         set(c.text_doc, &self.text);
         set(c.office_doc, &self.office);
         set(c.tupfer_doc, &self.tupfer);
+        set(c.noten, &self.noten);
         set(c.show_settings, &self.settings);
         set(c.scan, &self.scan);
     }
@@ -324,6 +331,9 @@ pub fn init(c: Ctx) {
         } else if new.with_query("") == old.with_query("") && !old.query.is_empty() {
             // Weitertippen in der Suche: kein Eintrag pro Buchstabe
             replace(&hash);
+        } else if new.switches_song_of(&old) {
+            // Liedwechsel in der Noten-Ansicht: „Zurück“ schließt sie, statt durch die Lieder zu gehen
+            replace(&hash);
         } else {
             push(&hash);
         }
@@ -359,5 +369,10 @@ pub fn init(c: Ctx) {
 impl Route {
     fn with_query(&self, q: &str) -> Self {
         Route { query: q.to_string(), ..self.clone() }
+    }
+
+    /// Nur ein anderes Lied in der offenen Noten-Ansicht
+    fn switches_song_of(&self, old: &Route) -> bool {
+        self.noten.is_some() && old.noten.is_some() && Route { noten: old.noten, ..self.clone() } == *old
     }
 }

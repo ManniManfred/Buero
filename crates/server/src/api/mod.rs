@@ -110,11 +110,14 @@ pub fn router(state: AppState) -> Router {
 
     // Tupfer Designer (WebAssembly) zum Bearbeiten von .tupfer-Projekten; spricht selbst die API an
     let tupfer = ServeDir::new(&state.config.tupfer_dir).precompressed_br().precompressed_gzip();
+    // Klänge der Noten-Ansicht (die Ansicht selbst liegt in der Weboberfläche unter /notenleser/)
+    let sounds = ServeDir::new(&state.config.notenleser_sounds_dir);
 
     Router::new()
         .merge(public)
         .merge(protected)
         .nest_service("/tupfer", tupfer)
+        .nest_service("/notenleser/sounds", sounds)
         .nest_service("/desktop", ServeDir::new(&state.config.desktop_dir))
         .fallback_service(spa)
         .layer(DefaultBodyLimit::max(state.config.max_upload_bytes + 1024 * 1024))

@@ -134,6 +134,15 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Browser bearbeiten ([Tupfer](https://github.com/ManniManfred/Tupfer), liegt dem
   Docker-Image bei). „Speichern“ im Designer legt eine neue Version an; hat
   inzwischen jemand anderes gespeichert, fragt der Designer nach.
+- **Noten lesen** (MuseScore, `.mscz`/`.mscx`): „Noten lesen“ in der
+  Detailansicht oder bei einer Sammlung öffnet die Noten im Vollbild, gesetzt
+  mit der Notenschrift Leland. Geblättert wird **System für System** (auch über
+  Seitengrenzen) per Wischen, Pfeiltasten, Mausrad, Bluetooth-Blätterpedal oder
+  Handbewegung vor der Frontkamera; Wischen nach oben/unten wechselt zum
+  nächsten Lied der Sammlung (nach Titel sortiert). Abspielen mit markiertem
+  Takt und automatischem Weiterblättern, Taktbereiche in Schleife, einzelne
+  Stimmen, eigene Stimme farbig hervorheben. Die Ansicht stammt aus dem
+  [NotenLeser](https://github.com/ManniManfred/NotenLeser) (`crates/web/notenleser/`).
 - Vorschau (PDF, Bilder, Text), Vorschaubilder in der Liste, Dokumentdatum,
   Notizen, Hell/Dunkel-Modus, Tastenkürzel (`/` = Suche, `Esc` = schließen).
 
@@ -221,6 +230,7 @@ Minuten und ca. 2–4 GB RAM).
 | `BUERO_OFFICE_JWT_SECRET` | – | JWT-Schlüssel des Document Servers (dort `JWT_SECRET`) |
 | `BUERO_DESKTOP_DIR` | `/app/desktop` (Docker) | Eigene Installationsdateien des Desktop-Clients (statt GitHub), werden unter `/desktop/` angeboten |
 | `BUERO_DESKTOP_REPO` | `ManniManfred/Buero` | GitHub-Repository, dessen Release zur Server-Version die Desktop-Installer liefert; `off` = aus |
+| `BUERO_NOTENLESER_SOUNDS_DIR` | `/app/notenleser-sounds` (Docker) | Klänge für die Wiedergabe in der Noten-Ansicht, werden unter `/notenleser/sounds/` ausgeliefert. Fehlen sie, klingt die Wiedergabe synthetisch |
 | `BUERO_TUPFER_DIR` | `/app/tupfer` (Docker) | Web-Version des Tupfer Designers, wird unter `/tupfer/` ausgeliefert. Fehlt sie, gibt es kein „Bearbeiten“ für `.tupfer` |
 
 ### Sicherheit
@@ -279,6 +289,25 @@ docker build --build-arg TUPFER_URL=https://github.com/ManniManfred/Tupfer/relea
 
 Ohne Docker: die Web-Version (`dotnet publish Tupfer.Designer.Browser`, Ordner
 `wwwroot`) nach `./tupfer` legen oder `BUERO_TUPFER_DIR` setzen.
+
+### Noten-Ansicht (MuseScore)
+
+Die Noten-Ansicht ist Teil der Weboberfläche (`crates/web/notenleser/`, reines
+JavaScript ohne eigenen Build-Schritt; Trunk kopiert den Ordner nach `dist/`).
+Sie wird erst geladen, wenn man „Noten lesen“ wählt. Woher die Dateien stammen
+und was gegenüber dem NotenLeser geändert ist, steht in
+[`crates/web/notenleser/HERKUNFT.md`](crates/web/notenleser/HERKUNFT.md).
+
+Die Klänge für die Wiedergabe (ca. 23 MB) holt das Docker-Image beim Bauen aus
+dem Nextcloud-Paket des NotenLesers; eine andere Version lässt sich wählen:
+
+```bash
+docker build --build-arg NOTENLESER_URL=https://github.com/ManniManfred/NotenLeser/releases/download/v0.3.2/notenleser-0.3.2.tar.gz .
+```
+
+Ohne Docker: den Ordner `sounds/` aus diesem Paket nach `./notenleser-sounds`
+legen oder `BUERO_NOTENLESER_SOUNDS_DIR` setzen. Der Desktop-Client lädt die
+Klänge vom Server.
 
 ### Datensicherung
 

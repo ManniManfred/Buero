@@ -347,5 +347,9 @@ fn Main() -> impl IntoView {
             view! { <components::tupfer::TupferEditor id=id title=title /> }
         })}
         {move || c.text_doc.get().map(|id| view! { <components::editor::TextEditor id=id /> })}
+        // Nur auf- und abbauen, nicht bei jedem Liedwechsel (die Ansicht wechselt selbst)
+        <Show when=move || c.noten.with(Option::is_some)>
+            <components::notenleser::NotenLeser />
+        </Show>
     }
 }

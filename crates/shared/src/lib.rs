@@ -442,6 +442,10 @@ pub struct Features {
     /// Der Tupfer Designer liegt bei (Bearbeiten von `.tupfer`-Projekten unter `/tupfer/`)
     #[serde(default)]
     pub tupfer: bool,
+    /// Klänge für die Wiedergabe in der Noten-Ansicht liegen bei (`/notenleser/sounds/`);
+    /// ohne sie spielt die Ansicht mit einfachen synthetischen Klängen
+    #[serde(default)]
+    pub notenleser_sounds: bool,
 }
 
 /// Installationsdatei des Desktop-Clients, die der Server zum Herunterladen anbietet

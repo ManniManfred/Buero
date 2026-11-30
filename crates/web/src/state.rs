@@ -70,6 +70,8 @@ pub struct Ctx {
     pub office_doc: RwSignal<Option<i64>>,
     /// Dokument, das gerade im Tupfer Designer geöffnet ist
     pub tupfer_doc: RwSignal<Option<i64>>,
+    /// MuseScore-Dokument in der Noten-Ansicht (0 = erstes Lied der Sammlung)
+    pub noten: RwSignal<Option<i64>>,
     /// Dokument, das gerade im Text-/Markdown-Editor geöffnet ist
     pub text_doc: RwSignal<Option<i64>>,
     /// Titel für Editoren, wenn das Dokument (noch) nicht in der Liste steht
@@ -116,6 +118,7 @@ impl Ctx {
             share_target: RwSignal::new(None),
             office_doc: RwSignal::new(None),
             tupfer_doc: RwSignal::new(None),
+            noten: RwSignal::new(None),
             text_doc: RwSignal::new(None),
             editor_title: RwSignal::new(String::new()),
             scan: RwSignal::new(false),

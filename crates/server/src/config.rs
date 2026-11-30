@@ -29,6 +29,8 @@ pub struct Config {
     pub office_jwt_secret: Option<String>,
     /// Web-Version des Tupfer Designers (Bearbeiten von `.tupfer`-Projekten), wird unter `/tupfer/` ausgeliefert
     pub tupfer_dir: PathBuf,
+    /// Klänge der Noten-Ansicht (aus dem NotenLeser, `<Programm>.wav`), werden unter `/notenleser/sounds/` ausgeliefert
+    pub notenleser_sounds_dir: PathBuf,
     /// Installationsdateien des Desktop-Clients, werden unter `/desktop/` zum Herunterladen angeboten
     pub desktop_dir: PathBuf,
     /// GitHub-Repository (`besitzer/name`), dessen Release zur Server-Version die
@@ -74,6 +76,7 @@ impl Config {
             office_url: env("BUERO_OFFICE_URL").map(|u| u.trim_end_matches('/').to_string()),
             office_jwt_secret: env("BUERO_OFFICE_JWT_SECRET"),
             tupfer_dir: env("BUERO_TUPFER_DIR").unwrap_or_else(|| "./tupfer".into()).into(),
+            notenleser_sounds_dir: env("BUERO_NOTENLESER_SOUNDS_DIR").unwrap_or_else(|| "./notenleser-sounds".into()).into(),
             desktop_dir: env("BUERO_DESKTOP_DIR").unwrap_or_else(|| "./desktop-dist".into()).into(),
             desktop_repo: match env("BUERO_DESKTOP_REPO") {
                 Some(r) if matches!(r.trim(), "0" | "off" | "false") => None,
