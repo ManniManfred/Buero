@@ -3,7 +3,9 @@ name: Release (Desktop-Client, Docker-Image & CapRover-Deploy)
 # Bei einem Versions-Tag (v1.2.3), beides parallel:
 #  - Docker-Image bauen, nach GHCR pushen und – sofern die Secrets
 #    CAPROVER_SERVER, CAPROVER_APP und CAPROVER_APP_TOKEN gesetzt sind – auf
-#    CapRover ausrollen (die Webseite ist so schnell aktuell),
+#    CapRover ausrollen (die Webseite ist so schnell aktuell). Mehrere
+#    Instanzen: je ein GitHub-Environment mit diesen Secrets, aufgezählt in
+#    der Repository-Variable CAPROVER_TARGETS (Standard: ["production"]),
 #  - Desktop-Client für Windows und Linux bauen und als GitHub-Release
 #    veröffentlichen. Der Server verlinkt Downloads und Updates direkt dorthin
 #    (Release passend zu seiner Version); im Image liegen keine Installer.
@@ -126,9 +128,19 @@ jobs:
   deploy:
     needs: image
     runs-on: ubuntu-latest
-    environment: production
+    # Eine CapRover-Instanz je Environment; die Secrets liegen jeweils im
+    # Environment (für production dürfen sie auch Repository-Secrets sein).
+    # Aufzählung statt fester Liste, denn GitHub legt unbekannte Environments
+    # stillschweigend an – ohne eigene Secrets fiele es auf die
+    # Repository-Secrets zurück und rollte erneut auf production aus.
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(vars.CAPROVER_TARGETS || '["production"]') }}
+    name: deploy (${{ matrix.target }})
+    environment: ${{ matrix.target }}
     steps:
-      - name: Auf CapRover ausrollen
+      - name: Auf CapRover ausrollen (${{ matrix.target }})
         env:
           CAPROVER_SERVER: ${{ secrets.CAPROVER_SERVER }}
           CAPROVER_APP: ${{ secrets.CAPROVER_APP }}
@@ -136,7 +148,7 @@ jobs:
           IMAGE: ${{ needs.image.outputs.image }}
         run: |
           if [ -z "$CAPROVER_SERVER" ] || [ -z "$CAPROVER_APP" ] || [ -z "$CAPROVER_APP_TOKEN" ]; then
-            echo "::warning::CapRover-Secrets fehlen – Image gebaut, aber nicht ausgerollt."
+            echo "::warning::CapRover-Secrets für ${{ matrix.target }} fehlen – nicht ausgerollt."
             exit 0
           fi
           echo "Rolle $IMAGE auf $CAPROVER_APP aus …"

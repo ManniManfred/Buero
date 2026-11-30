@@ -213,6 +213,21 @@ Jedes Deployment verwendet das Image mit der Versionsnummer, in CapRover ist
 so unter *Deployment* jede Version nachvollziehbar und per *Revert*
 zurückrollbar. Fehlen die Secrets, wird nur das Image gebaut.
 
+**Weitere CapRover-Instanzen** werden bei jedem Release mit demselben Image
+parallel aktualisiert:
+
+1. Auf der weiteren Instanz die App wie oben einrichten (eigenes
+   `BUERO_PASSWORD`, Persistent Directory `/data`) und ihr App-Token
+   aktivieren. Bei privatem Image dort ebenfalls `ghcr.io` als Registry eintragen.
+2. GitHub → *Settings* → *Environments* → *New environment*, z. B.
+   `zweite-instanz`, und dort die drei Secrets `CAPROVER_SERVER`,
+   `CAPROVER_APP` und `CAPROVER_APP_TOKEN` der weiteren Instanz anlegen.
+3. *Settings* → *Secrets and variables* → *Actions* → Reiter *Variables* →
+   Variable `CAPROVER_TARGETS` mit dem Wert `["production","zweite-instanz"]`.
+
+Ohne diese Variable wird nur `production` ausgerollt. Jede Instanz hat einen
+eigenen Job (`deploy (…)`); schlägt einer fehl, laufen die anderen weiter.
+
 Alternativ ohne GitHub Actions: `caprover deploy` im Projektordner baut über
 `captain-definition` + `Dockerfile` direkt auf dem Server (braucht einige
 Minuten und ca. 2–4 GB RAM).
