@@ -5,10 +5,14 @@
  * Noten-Ansicht für MuseScore-Dateien, übernommen aus dem NotenLeser (siehe HERKUNFT.md).
  * Büro lädt dieses Modul erst beim ersten Öffnen (dynamic import aus crates/web/src/js.rs).
  *
- *   open(root, { files: [{id, name, url}], index, soundBase, version, onFileChange(id), onClose() })
+ *   open(root, { files: [{id, name, url, version}], index, soundBase, version, onFileChange(id), onClose(), onSave })
  *
  * soundBase: Adresse des Ordners mit den Klängen (…/notenleser/sounds/), leer = einfache synthetische Klänge.
- * Gibt eine Funktion zurück, die die Ansicht wieder abbaut.
+ * onSave(id, bytes: Uint8Array, basis): speichert eine bearbeitete Datei als neue Version (basis: Version, auf
+ * der die Bearbeitung beruht, null = trotzdem speichern); liefert ein Promise mit {version, url}. Ohne onSave
+ * gibt es keinen Bearbeitungsmodus.
+ * Gibt { destroy(), requestClose() } zurück: destroy baut die Ansicht ab, requestClose schließt sie wie ✕
+ * (fragt bei ungespeicherten Änderungen nach).
  */
 import { Reader } from './web/reader.js'
 import { LocalSettingsStore } from './web/settings.js'
@@ -24,7 +28,7 @@ function loadStyles() {
 	document.head.append(styles)
 }
 
-export function open(root, { files, index = 0, soundBase = '', version = '', onFileChange, onClose }) {
+export function open(root, { files, index = 0, soundBase = '', version = '', onFileChange, onClose, onSave }) {
 	loadStyles()
 	const reader = new Reader(root, {
 		files,
@@ -35,6 +39,7 @@ export function open(root, { files, index = 0, soundBase = '', version = '', onF
 		version,
 		onFileChange: file => onFileChange && onFileChange(file.id),
 		onClose: () => onClose && onClose(),
+		onSave: onSave ? (file, bytes, basis) => onSave(file.id, bytes, basis) : null,
 	})
-	return () => reader.destroy()
+	return { destroy: () => reader.destroy(), requestClose: () => reader.close() }
 }

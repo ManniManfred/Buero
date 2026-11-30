@@ -1,6 +1,7 @@
 import * as Glyphs from './glyphs.js'
-import { isMuseScoreArchive, museScoreEntry, readMuseScore } from './museScoreReader.js'
+import { isMuseScoreArchive, museScoreEntry, museScoreSource, readMuseScoreSource } from './museScoreReader.js'
 import { unzip } from './unzip.js'
+import { rezip } from './zip.js'
 import { BOLD, CENTER, ITALIC, RIGHT, ScoreEngraver } from './scoreEngraver.js'
 
 export const MUSIC_FONT = 'NotenLeserLeland'
@@ -13,17 +14,40 @@ const TEXT_FONT = 'Georgia, "Times New Roman", serif'
 export class MuseScoreDocument {
 	/** Unpacks an .mscz archive first (asynchronously), then reads the score. */
 	static async open(data, options) {
-		const entries = isMuseScoreArchive(data) ? await unzip(data, museScoreEntry) : null
-		return new MuseScoreDocument(data, options, entries)
+		const names = []
+		const entries = isMuseScoreArchive(data) ? await unzip(data, file => { names.push(file.name); return museScoreEntry(file) }) : null
+		const doc = new MuseScoreDocument(data, options, entries)
+		doc.entryNames = names
+		return doc
 	}
 
 	constructor(data, { parseXml, createCanvas }, entries = null) {
 		this.createCanvas = createCanvas
-		this.score = readMuseScore(data, parseXml, entries)
-		if (this.score.measures.length === 0) throw new Error('Die MuseScore-Datei enthält keine Takte')
-		const measureCanvas = createCanvas(1, 1)
-		this.engraver = new ScoreEngraver(this.score, new CanvasPainter(measureCanvas.getContext('2d'), 1, false))
+		this.parseXml = parseXml
+		// Büro's editor changes source.xml and hands the score read from it to setScore.
+		this.data = data
+		this.archive = isMuseScoreArchive(data)
+		this.source = museScoreSource(data, parseXml, entries)
+		this.measureCanvas = createCanvas(1, 1)
+		this.setScore(readMuseScoreSource(this.source, parseXml))
 		this.kind = 'musescore'
+	}
+
+	/** Engraves a (changed) score. */
+	setScore(score) {
+		if (score.measures.length === 0) throw new Error('Die MuseScore-Datei enthält keine Takte')
+		this.score = score
+		this.engraver = new ScoreEngraver(score, new CanvasPainter(this.measureCanvas.getContext('2d'), 1, false))
+	}
+
+	/**
+	 * The file with the score text replaced: plain .mscx, or the .mscz archive with its other entries kept.
+	 * extra: further archive entries to replace ({ name: Uint8Array }, e.g. the thumbnail).
+	 */
+	async fileWithScore(xmlText, extra = {}) {
+		const bytes = new TextEncoder().encode(xmlText)
+		if (!this.archive) return bytes
+		return rezip(this.data, { ...extra, [this.source.path]: bytes })
 	}
 
 	get pageCount() { return this.engraver.pageCount() }

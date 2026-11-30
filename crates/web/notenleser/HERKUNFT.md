@@ -32,6 +32,24 @@ Bei Fehlerkorrekturen im NotenLeser lassen sich diese Dateien einfach neu kopier
 - `notenleser.css`: ohne Startseite, Dateiauswahl und Zusammenstellungen.
 - `index.js` (neu): Einstieg für Büro.
 
+## Bearbeiten (nur in Büro)
+
+- `core/scoreEditor.js` (neu): ändert das `.mscx`-Dokument direkt (Tonhöhen, Längen,
+  Pausen, Akkordtöne, Haltebögen, Takte, Titel; Rückgängig). Die relativen Bezüge von
+  Halte-/Bindebögen und Gabeln werden nach jeder Änderung neu berechnet. Nur
+  MuseScore 3/4; Längen nicht über Taktgrenzen und nicht in Triolen.
+- `core/scoreHits.js` (neu): welche Note an einer Stelle der Seite liegt, Markierung der Auswahl.
+- `core/zip.js` (neu): schreibt das `.mscz`-Archiv mit geänderter Partitur und neuem
+  Vorschaubild; die übrigen Einträge werden unverändert übernommen.
+- `core/museScoreReader.js`: Partitur kann aus einem bereits geparsten Dokument gelesen
+  werden (`museScoreSource`, `readMuseScoreSource`); Noten und Akkorde merken sich ihr
+  XML-Element, Notenzeilen ihre Transposition.
+- `core/museScoreDocument.js`: behält das Dokument, `setScore` setzt neu, `fileWithScore`
+  erzeugt die Datei zum Speichern.
+- `web/reader.js`, `web/ui.js`, `notenleser.css`: Bearbeitungsleiste, Tastatur, Auswahl,
+  Speichern (über `onSave`, Büro legt eine neue Version an) und Nachfrage bei
+  ungespeicherten Änderungen.
+
 ## Klänge
 
 Die Klänge der Wiedergabe (`sounds/*.wav`, ca. 23 MB, FluidR3Mono GM, MIT) liegen

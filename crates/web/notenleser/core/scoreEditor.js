@@ -1,0 +1,859 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Manfred Roßkamp
+
+import { readMuseScoreSource } from './museScoreReader.js'
+
+/**
+ * Edits a MuseScore score (format 3 and 4) in place: every change goes into the .mscx document itself, so
+ * everything the reader does not understand stays as it was. After each change the score is read again
+ * from the document and engraved anew (doc.setScore).
+ *
+ * Chords and rests are addressed by locators {staff, measure, voice, index, note}: index counts the chords
+ * and rests of that voice in the measure, note the <Note> elements of a chord in file order. Locators stay
+ * valid when the score is read again, also after undo.
+ *
+ * Ties, slurs and hairpins in MuseScore files point to their other end by a relative location (measures and
+ * fractions). Every change pairs these ends beforehand and writes their distance anew afterwards; an end
+ * whose partner is gone is removed.
+ */
+export class EditError extends Error {}
+
+const DURATION_TYPES = [['breve', 0], ['whole', 1], ['half', 2], ['quarter', 4], ['eighth', 8], ['16th', 16], ['32nd', 32], ['64th', 64], ['128th', 128]]
+export const DURATION_NAMES = { 0: 'Brevis', 1: 'Ganze', 2: 'Halbe', 4: 'Viertel', 8: 'Achtel', 16: 'Sechzehntel', 32: 'Zweiunddreißigstel', 64: 'Vierundsechzigstel', 128: '128stel' }
+
+const STEP_PC = [0, 2, 4, 5, 7, 9, 11] // C D E F G A B
+const STEP_TPC = [14, 16, 18, 13, 15, 17, 19]
+const TPC_STEPS = [3, 0, 4, 1, 5, 2, 6] // tpc 13 (F) upwards in fifths
+const SHARP_STEPS = [3, 0, 4, 1, 5, 2, 6], FLAT_STEPS = [6, 2, 5, 1, 4, 0, 3]
+export const STEP_NAMES = ['C', 'D', 'E', 'F', 'G', 'A', 'H']
+const CLEF_MIDDLE = { G: 71, G8va: 83, G15ma: 95, G8vb: 59, F: 50, F8vb: 38, F15mb: 26, F3: 53, C1: 67, C2: 64, C3: 60, C4: 57, PERC: 71 }
+
+const floorMod = (a, b) => ((a % b) + b) % b
+
+// ---- fractions of a whole note ------------------------------------------------------------------------------
+
+const gcd = (a, b) => { a = Math.abs(a); b = Math.abs(b); while (b) [a, b] = [b, a % b]; return a || 1 }
+
+export class Frac {
+	constructor(n, d = 1) {
+		if (d < 0) { n = -n; d = -d }
+		const g = gcd(n, d)
+		this.n = n / g; this.d = d / g
+	}
+	static parse(text) {
+		if (!text) return new Frac(0)
+		const [n, d] = text.trim().split('/')
+		const num = parseInt(n, 10), den = d === undefined ? 1 : parseInt(d, 10)
+		return isNaN(num) || isNaN(den) || den === 0 ? new Frac(0) : new Frac(num, den)
+	}
+	static ticks(ticks, division) { return new Frac(Math.round(ticks), division * 4) }
+	static duration(value, dots) {
+		let base = value === 0 ? new Frac(2) : new Frac(1, value), sum = base
+		for (let i = 0; i < dots; i++) { base = base.mul(new Frac(1, 2)); sum = sum.add(base) }
+		return sum
+	}
+	add(o) { return new Frac(this.n * o.d + o.n * this.d, this.d * o.d) }
+	sub(o) { return new Frac(this.n * o.d - o.n * this.d, this.d * o.d) }
+	mul(o) { return new Frac(this.n * o.n, this.d * o.d) }
+	cmp(o) { return this.n * o.d - o.n * this.d }
+	isZero() { return this.n === 0 }
+	/** Whether this is a whole multiple of o. */
+	multipleOf(o) { return (this.n * o.d) % (this.d * o.n) === 0 }
+	toString() { return this.d === 1 ? String(this.n) : `${this.n}/${this.d}` }
+}
+
+/** Note value and dots for a length, or null when no single note (up to two dots) has it. */
+export function durationFor(length) {
+	for (const [, value] of DURATION_TYPES) {
+		for (let dots = 0; dots <= 2; dots++) if (Frac.duration(value, dots).cmp(length) === 0) return { value, dots }
+	}
+	return null
+}
+
+/** Rests filling a gap that starts at a position of the measure: as long as possible, each starting on its own beat. */
+export function restsFor(start, length) {
+	const result = []
+	let position = start, left = length
+	while (left.cmp(new Frac(1, 128)) >= 0) {
+		let chosen = null
+		for (const [, value] of DURATION_TYPES.slice(1)) {
+			const d = Frac.duration(value, 0)
+			if (d.cmp(left) <= 0 && position.multipleOf(d)) { chosen = value; break }
+		}
+		if (chosen === null) for (const [, value] of DURATION_TYPES.slice(1)) if (Frac.duration(value, 0).cmp(left) <= 0) { chosen = value; break }
+		if (chosen === null) break
+		result.push({ value: chosen, dots: 0 })
+		const d = Frac.duration(chosen, 0)
+		position = position.add(d); left = left.sub(d)
+	}
+	return result
+}
+
+// ---- XML helpers --------------------------------------------------------------------------------------------
+
+const ELEMENT_NODE = 1
+
+function kids(parent, tag) {
+	const result = []
+	if (!parent) return result
+	for (let node = parent.firstChild; node; node = node.nextSibling) {
+		if (node.nodeType === ELEMENT_NODE && (tag === undefined || node.tagName === tag)) result.push(node)
+	}
+	return result
+}
+
+function kid(parent, tag) {
+	if (!parent) return null
+	for (let node = parent.firstChild; node; node = node.nextSibling) if (node.nodeType === ELEMENT_NODE && node.tagName === tag) return node
+	return null
+}
+
+function textOf(parent, tag) { const e = kid(parent, tag); return e ? (e.textContent || '').trim() : '' }
+
+function setChildText(parent, tag, value, before = null) {
+	let e = kid(parent, tag)
+	if (!e) {
+		e = parent.ownerDocument.createElement(tag)
+		const reference = before ? before.map(t => kid(parent, t)).find(Boolean) : null
+		parent.insertBefore(e, reference || null)
+	}
+	e.textContent = String(value)
+	return e
+}
+
+// Plain DOM level 2 calls only, so the editor also runs with @xmldom/xmldom in tests.
+function detach(e) {
+	if (!e || !e.parentNode) return
+	// Also the indentation in front of it, so the file stays tidy.
+	const before = e.previousSibling
+	if (before && before.nodeType === 3 && !before.nodeValue.trim()) e.parentNode.removeChild(before)
+	e.parentNode.removeChild(e)
+}
+function insertAfter(reference, node) { reference.parentNode.insertBefore(node, reference.nextSibling) }
+function replace(old, node) { old.parentNode.replaceChild(node, old) }
+function appendAll(parent, ...nodes) { for (const node of nodes) parent.appendChild(node) }
+
+function removeChild(parent, tag) { for (const e of kids(parent, tag)) detach(e) }
+
+function create(doc, tag, children = []) {
+	const e = doc.createElement(tag)
+	for (const [childTag, value] of children) {
+		const c = doc.createElement(childTag)
+		if (value !== null && value !== undefined) c.textContent = String(value)
+		appendAll(e, c)
+	}
+	return e
+}
+
+const isConnected = e => {
+	for (let node = e; node; node = node.parentNode) if (node.nodeType === 9) return true
+	return false
+}
+
+const GRACE_TAGS = ['acciaccatura', 'appoggiatura', 'grace4', 'grace8after', 'grace16', 'grace16after', 'grace32', 'grace32after']
+const isGrace = e => e.tagName === 'Chord' && GRACE_TAGS.some(tag => kid(e, tag))
+
+function valueOf(element) {
+	const type = textOf(element, 'durationType')
+	const entry = DURATION_TYPES.find(([name]) => name === type)
+	return type === 'long' ? 0 : entry ? entry[1] : 4
+}
+
+function setDurationElements(element, value, dots) {
+	const name = DURATION_TYPES.find(([, v]) => v === value)[0]
+	setChildText(element, 'durationType', name, ['Note', 'Spanner', 'Lyrics'])
+	removeChild(element, 'duration')
+	if (dots > 0) {
+		const typeElement = kid(element, 'durationType')
+		let dotsElement = kid(element, 'dots')
+		if (!dotsElement) { dotsElement = element.ownerDocument.createElement('dots'); element.insertBefore(dotsElement, typeElement) }
+		dotsElement.textContent = String(dots)
+	} else removeChild(element, 'dots')
+}
+
+// ---- the editor ---------------------------------------------------------------------------------------------
+
+export class ScoreEditor {
+	/**
+	 * doc: a MuseScoreDocument (source, score, parseXml, setScore).
+	 * serialize(xmlDocument) -> string; by default the browser's XMLSerializer.
+	 */
+	constructor(doc, serialize = xml => new XMLSerializer().serializeToString(xml)) {
+		this.doc = doc
+		this.serializeXml = serialize
+		this.undoStack = []
+		this.redoStack = []
+		this.saved = this.text()
+		this.newPairs = []
+	}
+
+	get score() { return this.doc.score }
+	get xml() { return this.doc.source.xml }
+
+	/** Why the score cannot be edited, or '' if it can. */
+	blocker() {
+		if (this.score.formatVersion < 3) return 'Ältere MuseScore-Dateien (vor Version 3) lassen sich hier nicht bearbeiten. In MuseScore öffnen und neu speichern hilft.'
+		return ''
+	}
+
+	/** Whether the file has parts (excerpts) that do not follow the edits. */
+	hasParts() {
+		const scoreElement = kid(this.xml.documentElement, 'Score')
+		return kids(scoreElement, 'Score').length > 0 || (this.doc.entryNames || []).some(name => name.startsWith('Excerpts/'))
+	}
+
+	text() {
+		const text = this.serializeXml(this.xml)
+		return text.startsWith('<?xml') ? text : '<?xml version="1.0" encoding="UTF-8"?>\n' + text
+	}
+
+	dirty() { return this.undoStack.length > 0 && this.text() !== this.saved }
+	markSaved() { this.saved = this.text() }
+	canUndo() { return this.undoStack.length > 0 }
+	canRedo() { return this.redoStack.length > 0 }
+
+	/** Runs a change of the document; false when nothing changed. Throws EditError with a message for the user. */
+	change(action) {
+		const before = this.text()
+		this.newPairs = []
+		try {
+			const pairs = this.pairSpanners()
+			if (action() === false) return false
+			this.fixSpanners([...pairs, ...this.newPairs])
+			this.doc.setScore(readMuseScoreSource(this.doc.source, this.doc.parseXml))
+		} catch (e) {
+			this.load(before)
+			throw e
+		}
+		this.undoStack.push(before)
+		if (this.undoStack.length > 200) this.undoStack.shift()
+		this.redoStack = []
+		return true
+	}
+
+	load(text) {
+		this.doc.source.xml = this.doc.parseXml(text)
+		this.doc.setScore(readMuseScoreSource(this.doc.source, this.doc.parseXml))
+	}
+
+	undo() {
+		if (!this.undoStack.length) return false
+		this.redoStack.push(this.text())
+		this.load(this.undoStack.pop())
+		return true
+	}
+
+	redo() {
+		if (!this.redoStack.length) return false
+		this.undoStack.push(this.text())
+		this.load(this.redoStack.pop())
+		return true
+	}
+
+	// ---- locators -----------------------------------------------------------------------------------------
+
+	voiceChords(staff, measure, voice) {
+		const staffMeasure = this.score.measures[measure] && this.score.measures[measure].staves[staff]
+		if (!staffMeasure) return []
+		return staffMeasure.chordRests.filter(cr => cr.voice === voice).sort((a, b) => a.tick - b.tick)
+	}
+
+	locator(chordRest, noteElement = null) {
+		const list = this.voiceChords(chordRest.staff, chordRest.measureIndex, chordRest.voice)
+		const notes = kids(chordRest.element, 'Note')
+		const note = noteElement ? notes.indexOf(noteElement) : -1
+		return { staff: chordRest.staff, measure: chordRest.measureIndex, voice: chordRest.voice, index: list.indexOf(chordRest), note }
+	}
+
+	resolve(locator) {
+		if (!locator) return null
+		const measures = this.score.measures.length
+		const measure = Math.max(0, Math.min(measures - 1, locator.measure))
+		let list = this.voiceChords(locator.staff, measure, locator.voice)
+		if (list.length === 0) list = this.voiceChords(locator.staff, measure, 0)
+		if (list.length === 0) return null
+		return list[Math.max(0, Math.min(list.length - 1, locator.index))]
+	}
+
+	/** The selected note of a chord (model note), or null for the whole chord. */
+	noteOf(chordRest, locator) {
+		if (chordRest.rest || !locator || locator.note < 0) return null
+		const element = kids(chordRest.element, 'Note')[locator.note]
+		return chordRest.notes.find(n => n.element === element) || null
+	}
+
+	/** All chords and rests of a staff and voice in time order. */
+	timeline(staff, voice) {
+		const result = []
+		for (let m = 0; m < this.score.measures.length; m++) result.push(...this.voiceChords(staff, m, voice))
+		return result
+	}
+
+	neighbour(chordRest, direction) {
+		const line = this.timeline(chordRest.staff, chordRest.voice)
+		const i = line.indexOf(chordRest)
+		return i < 0 ? null : line[i + direction] || null
+	}
+
+	// ---- musical context ----------------------------------------------------------------------------------
+
+	keyAt(staff, measure) {
+		let key = 0
+		for (let m = 0; m <= measure; m++) {
+			const k = this.score.measures[m].staves[staff].key
+			if (k !== null) key = k
+		}
+		return key
+	}
+
+	clefAt(staff, measure, tick) {
+		let clef = this.score.staves[staff].clef
+		for (let m = 0; m <= measure; m++) {
+			const measureModel = this.score.measures[m]
+			for (const change of measureModel.staves[staff].clefs) if (m < measure || change.tick <= tick) clef = change.clef
+		}
+		return clef
+	}
+
+	transposition(staff) {
+		return this.score.staves[staff].transposition || { transposed: false, pitch: 0, fifths: 0 }
+	}
+
+	// ---- notes --------------------------------------------------------------------------------------------
+
+	/** Writes a written pitch and spelling into a <Note>; removes ties and stored accidentals that no longer fit. */
+	writeNote(noteElement, staff, pitch, tpc) {
+		const t = this.transposition(staff)
+		const stored = pitch + t.pitch, storedTpc = tpc - t.fifths
+		if (stored < 0 || stored > 127) throw new EditError('Diese Tonhöhe liegt außerhalb des Tonumfangs')
+		if (storedTpc < -1 || storedTpc > 33 || tpc < -1 || tpc > 33) throw new EditError('Diese Schreibweise ist nicht möglich')
+		setChildText(noteElement, 'pitch', stored)
+		setChildText(noteElement, 'tpc', storedTpc)
+		if (t.transposed) setChildText(noteElement, 'tpc2', tpc)
+		else removeChild(noteElement, 'tpc2')
+		removeChild(noteElement, 'Accidental')
+		for (const spanner of kids(noteElement, 'Spanner')) if (spanner.getAttribute('type') === 'Tie') detach(spanner)
+		removeChild(noteElement, 'Tie')
+	}
+
+	newNote(staff, pitch, tpc) {
+		const note = this.xml.createElement('Note')
+		this.writeNote(note, staff, pitch, tpc)
+		return note
+	}
+
+	/**
+	 * Written pitch and spelling of a letter (0 = C … 6 = B) in the key, at most a fourth (in note steps) away
+	 * from the reference note {pitch, tpc}; above: the next such note above it (for adding to a chord).
+	 */
+	letterPitch(step, key, reference, above = false) {
+		let alter = 0
+		for (let i = 0; i < Math.min(7, Math.abs(key)); i++) if ((key > 0 ? SHARP_STEPS[i] : FLAT_STEPS[i]) === step) alter = key > 0 ? 1 : -1
+		const tpc = STEP_TPC[step] + 7 * alter
+		const from = diatonic(reference.pitch, reference.tpc)
+		let target = Math.floor(from / 7) * 7 + step
+		if (above) { while (target <= from) target += 7 } else {
+			if (target - from > 3) target -= 7
+			else if (from - target > 3) target += 7
+		}
+		return { pitch: Math.floor(target / 7) * 12 + STEP_PC[step] + alter, tpc }
+	}
+
+	/** The note new letters are placed near: the top note of the chord or of the chord before, else the staff's middle. */
+	referenceNote(chordRest) {
+		const top = c => c.notes.reduce((a, b) => (b.pitch > a.pitch ? b : a))
+		if (!chordRest.rest && chordRest.notes.length) return top(chordRest)
+		for (let c = this.neighbour(chordRest, -1); c; c = this.neighbour(c, -1)) if (!c.rest && c.notes.length) return top(c)
+		const pitch = CLEF_MIDDLE[this.clefAt(chordRest.staff, chordRest.measureIndex, chordRest.tick)] ?? 71
+		return { pitch, tpc: spell(pitch, 0, true) }
+	}
+
+	/**
+	 * Enters a letter on a chord or rest: a rest becomes a note of the same length, a chord gets this pitch
+	 * (addToChord: the note is added above the chord). Returns the locator of the changed chord.
+	 */
+	enterLetter(locator, step, addToChord = false) {
+		let result = null
+		this.change(() => {
+			let chordRest = this.resolve(locator)
+			if (!chordRest) throw new EditError('Nichts ausgewählt')
+			const key = this.keyAt(chordRest.staff, chordRest.measureIndex)
+			const reference = this.referenceNote(chordRest)
+			const { pitch, tpc } = this.letterPitch(step, key, reference, addToChord && !chordRest.rest)
+			let element = chordRest.element
+			if (chordRest.measureRest) element = this.splitMeasureRest(chordRest)
+			if (element.tagName === 'Rest') {
+				const chord = this.xml.createElement('Chord')
+				for (const tag of ['visible', 'dots', 'durationType', 'staffMove']) {
+					const e = kid(element, tag)
+					if (e) appendAll(chord, e.cloneNode(true))
+				}
+				appendAll(chord, this.newNote(chordRest.staff, pitch, tpc))
+				replace(element, chord)
+				element = chord
+			} else if (addToChord) {
+				const notes = kids(element, 'Note')
+				if (notes.some(n => parseInt(textOf(n, 'pitch'), 10) === pitch + this.transposition(chordRest.staff).pitch)) return false
+				insertAfter(notes[notes.length - 1], this.newNote(chordRest.staff, pitch, tpc))
+			} else {
+				const notes = kids(element, 'Note')
+				notes.slice(1).forEach(n => detach(n))
+				this.writeNote(notes[0], chordRest.staff, pitch, tpc)
+			}
+			result = { element, note: addToChord ? kids(element, 'Note').length - 1 : 0 }
+		})
+		return result ? this.locatorOfElement(locator, result.element, result.note) : locator
+	}
+
+	locatorOfElement(fallback, element, note = -1) {
+		for (const measure of this.score.measures) {
+			for (const staffMeasure of measure.staves) {
+				const found = staffMeasure.chordRests.find(cr => cr.element === element)
+				if (found) return { ...this.locator(found), note }
+			}
+		}
+		return fallback
+	}
+
+	/** Moves the selected note (or all notes of the chord) by semitones; octaves keep the spelling. */
+	transpose(locator, semitones) {
+		this.change(() => {
+			const chordRest = this.resolve(locator)
+			if (!chordRest || chordRest.rest) throw new EditError('Bitte eine Note auswählen')
+			const selected = this.noteOf(chordRest, locator)
+			const key = this.keyAt(chordRest.staff, chordRest.measureIndex)
+			for (const note of selected ? [selected] : chordRest.notes) {
+				const pitch = note.pitch + semitones
+				const tpc = Math.abs(semitones) % 12 === 0 ? note.tpc : spell(pitch, key, semitones > 0)
+				this.writeNote(note.element, chordRest.staff, pitch, tpc)
+			}
+		})
+		return locator
+	}
+
+	/** Spells the selected note (or chord) enharmonically differently, e.g. F♯ ↔ G♭. */
+	respell(locator) {
+		this.change(() => {
+			const chordRest = this.resolve(locator)
+			if (!chordRest || chordRest.rest) throw new EditError('Bitte eine Note auswählen')
+			const selected = this.noteOf(chordRest, locator)
+			let changed = false
+			for (const note of selected ? [selected] : chordRest.notes) {
+				const options = spellings(note.pitch).sort((a, b) => a - b)
+				if (options.length < 2) continue
+				const next = options[(options.indexOf(note.tpc) + 1) % options.length]
+				if (next === note.tpc) continue
+				this.writeNote(note.element, chordRest.staff, note.pitch, next)
+				changed = true
+			}
+			return changed
+		})
+		return locator
+	}
+
+	/** Turns a chord into a rest of the same length; with a single note of a chord selected, removes just that. */
+	remove(locator) {
+		this.change(() => {
+			const chordRest = this.resolve(locator)
+			if (!chordRest || chordRest.rest) return false
+			const notes = kids(chordRest.element, 'Note')
+			if (locator.note >= 0 && notes.length > 1) { detach(notes[locator.note]); return true }
+			this.toRest(chordRest.element)
+		})
+		return { ...locator, note: -1 }
+	}
+
+	toRest(element) {
+		const rest = this.xml.createElement('Rest')
+		for (const tag of ['visible', 'dots', 'durationType', 'staffMove', 'BeamMode']) {
+			const e = kid(element, tag)
+			if (e) appendAll(rest, e.cloneNode(true))
+		}
+		replace(element, rest)
+		return rest
+	}
+
+	// ---- durations ----------------------------------------------------------------------------------------
+
+	/** The chords, rests, gaps and tuplets of a voice with their start and length in the measure. */
+	voiceItems(voiceElement, measureLength) {
+		const items = []
+		let position = new Frac(0)
+		const ratios = []
+		for (const element of kids(voiceElement)) {
+			const item = { element, start: position, length: new Frac(0), tuplet: ratios.length > 0 }
+			switch (element.tagName) {
+			case 'location': item.length = Frac.parse(textOf(element, 'fractions')); break
+			case 'Tuplet':
+				ratios.push(new Frac(parseInt(textOf(element, 'normalNotes'), 10) || 2, parseInt(textOf(element, 'actualNotes'), 10) || 3))
+				break
+			case 'endTuplet': ratios.pop(); break
+			case 'Chord': case 'Rest': {
+				if (isGrace(element)) break
+				if (textOf(element, 'durationType') === 'measure') {
+					const duration = textOf(element, 'duration')
+					item.length = duration ? Frac.parse(duration) : measureLength
+				} else {
+					item.length = Frac.duration(valueOf(element), parseInt(textOf(element, 'dots'), 10) || 0)
+					for (const ratio of ratios) item.length = item.length.mul(ratio)
+				}
+				break
+			}
+			default:
+			}
+			position = position.add(item.length)
+			items.push(item)
+		}
+		return items
+	}
+
+	measureLength(measure) { return Frac.ticks(this.score.measures[measure].ticks, this.score.division) }
+
+	restElement(value, dots) {
+		const rest = this.xml.createElement('Rest')
+		setDurationElements(rest, value, dots)
+		return rest
+	}
+
+	/** Inserts rests for a gap after an element (in order). */
+	insertRests(after, start, length, measureLength) {
+		let reference = after
+		if (start.isZero() && length.cmp(measureLength) === 0) {
+			const rest = create(this.xml, 'Rest', [['durationType', 'measure'], ['duration', measureLength.toString()]])
+			insertAfter(reference, rest)
+			return [rest]
+		}
+		const rests = restsFor(start, length).map(({ value, dots }) => this.restElement(value, dots))
+		for (const rest of rests) { insertAfter(reference, rest); reference = rest }
+		return rests
+	}
+
+	/** Replaces a measure rest by the longest single rest it allows and rests for what is left; returns the first. */
+	splitMeasureRest(chordRest) {
+		const element = chordRest.element
+		const length = this.measureLength(chordRest.measureIndex)
+		const whole = durationFor(length)
+		const first = whole || restsFor(new Frac(0), length)[0]
+		const rest = this.restElement(first.value, first.dots)
+		replace(element, rest)
+		if (!whole) this.insertRests(rest, Frac.duration(first.value, first.dots), length.sub(Frac.duration(first.value, first.dots)), length)
+		return rest
+	}
+
+	/**
+	 * Gives a chord or rest another length inside its measure. Shorter: rests fill the gap. Longer: the
+	 * following chords and rests of the voice make room; what is left of the last one becomes rests.
+	 */
+	setDuration(locator, value, dots) {
+		this.change(() => {
+			const chordRest = this.resolve(locator)
+			if (!chordRest) throw new EditError('Nichts ausgewählt')
+			if (chordRest.tuplet) throw new EditError('Die Länge von Noten in Triolen lässt sich hier nicht ändern')
+			const element = chordRest.element
+			const voiceElement = element.parentNode
+			const measureLength = this.measureLength(chordRest.measureIndex)
+			const items = this.voiceItems(voiceElement, measureLength)
+			const index = items.findIndex(item => item.element === element)
+			const { start, length: oldLength } = items[index]
+			const newLength = Frac.duration(value, dots)
+			if (start.add(newLength).cmp(measureLength) > 0) throw new EditError('Diese Länge passt nicht mehr in den Takt')
+			if (newLength.cmp(oldLength) === 0 && textOf(element, 'durationType') !== 'measure') return false
+			setDurationElements(element, value, dots)
+			const end = start.add(newLength)
+			if (newLength.cmp(oldLength) < 0) {
+				this.insertRests(element, end, oldLength.sub(newLength), measureLength)
+				return true
+			}
+			let covered = start.add(oldLength)
+			const remove = []
+			for (let i = index + 1; i < items.length && covered.cmp(end) < 0; i++) {
+				const item = items[i]
+				const tag = item.element.tagName
+				if (tag === 'Tuplet' || item.tuplet) throw new EditError('Eine Triole steht im Weg')
+				if (tag === 'Chord' && isGrace(item.element)) { remove.push(item.element); continue }
+				if (tag === 'Chord' || tag === 'Rest' || tag === 'location') {
+					remove.push(item.element)
+					covered = covered.add(item.length)
+				}
+			}
+			// Grace notes before the next remaining chord belong to the removed one only if nothing follows.
+			for (const e of remove) {
+				if (isGrace(e)) {
+					let next = e.nextSibling
+					while (next && (next.nodeType !== ELEMENT_NODE || isGrace(next))) next = next.nextSibling
+					if (next && !remove.includes(next)) continue
+				}
+				detach(e)
+			}
+			if (covered.cmp(end) > 0) this.insertRests(element, end, covered.sub(end), measureLength)
+			return true
+		})
+		return locator
+	}
+
+	toggleDot(locator) {
+		const chordRest = this.resolve(locator)
+		if (!chordRest) return locator
+		const value = chordRest.measureRest ? 1 : chordRest.value
+		return this.setDuration(locator, value, chordRest.dots > 0 || value >= 128 ? 0 : 1)
+	}
+
+	// ---- ties ---------------------------------------------------------------------------------------------
+
+	/** Ties the selected note (or all notes of the chord) to the same pitch in the next chord, or removes the ties. */
+	toggleTie(locator) {
+		this.change(() => {
+			const chordRest = this.resolve(locator)
+			if (!chordRest || chordRest.rest) throw new EditError('Bitte eine Note auswählen')
+			const selected = this.noteOf(chordRest, locator)
+			const notes = selected ? [selected] : chordRest.notes
+			const tied = notes.filter(n => n.tieTo || kids(n.element, 'Spanner').some(s => s.getAttribute('type') === 'Tie' && kid(s, 'next')))
+			if (tied.length > 0) {
+				for (const note of tied) {
+					for (const s of kids(note.element, 'Spanner')) if (s.getAttribute('type') === 'Tie' && kid(s, 'next')) detach(s)
+				}
+				return true
+			}
+			const next = this.neighbour(chordRest, 1)
+			if (!next || next.rest || next.tick !== chordRest.tick + chordRest.duration) throw new EditError('Danach folgt keine Note, an die sich binden lässt')
+			let any = false
+			for (const note of notes) {
+				const target = next.notes.find(n => n.pitch === note.pitch)
+				if (!target) continue
+				const start = this.xml.createElement('Spanner')
+				start.setAttribute('type', 'Tie')
+				appendAll(start, this.xml.createElement('Tie'), create(this.xml, 'next', [['location', null]]))
+				const end = this.xml.createElement('Spanner')
+				end.setAttribute('type', 'Tie')
+				appendAll(end, create(this.xml, 'prev', [['location', null]]))
+				note.element.insertBefore(start, note.element.firstChild)
+				target.element.insertBefore(end, target.element.firstChild)
+				this.newPairs.push({ start, end })
+				any = true
+			}
+			if (!any) throw new EditError('Die folgende Note hat nicht dieselbe Tonhöhe')
+		})
+		return locator
+	}
+
+	// ---- measures -----------------------------------------------------------------------------------------
+
+	staffElements() { return kids(kid(this.xml.documentElement, 'Score'), 'Staff') }
+
+	/** Inserts an empty measure after a measure (with the same time signature). */
+	insertMeasure(after) {
+		this.change(() => {
+			const model = this.score.measures[after]
+			const last = after === this.score.measures.length - 1
+			for (const staffElement of this.staffElements()) {
+				const measureElement = kids(staffElement, 'Measure')[after]
+				if (!measureElement) continue
+				const measure = this.xml.createElement('Measure')
+				const voice = this.xml.createElement('voice')
+				appendAll(voice, create(this.xml, 'Rest', [['durationType', 'measure'], ['duration', `${model.timeN}/${model.timeD}`]]))
+				appendAll(measure, voice)
+				insertAfter(measureElement, measure)
+				// A final barline moves to the new end.
+				if (last) {
+					const firstVoice = kid(measureElement, 'voice')
+					const items = kids(firstVoice)
+					const barline = items.length > 0 && items[items.length - 1].tagName === 'BarLine' ? items[items.length - 1] : null
+					if (barline && textOf(barline, 'subtype') === 'end') appendAll(voice, barline)
+				}
+			}
+		})
+	}
+
+	/** Deletes a measure in all staves; signatures and clefs at its start move to the next measure. */
+	deleteMeasure(index) {
+		if (this.score.measures.length < 2) throw new EditError('Der letzte Takt lässt sich nicht löschen')
+		this.change(() => {
+			const last = index === this.score.measures.length - 1
+			for (const staffElement of this.staffElements()) {
+				const measures = kids(staffElement, 'Measure')
+				const measureElement = measures[index]
+				if (!measureElement) continue
+				const firstVoice = kid(measureElement, 'voice')
+				if (!last && firstVoice) {
+					const nextVoice = kid(measures[index + 1], 'voice')
+					const moving = []
+					for (const e of kids(firstVoice)) {
+						if (e.tagName === 'Chord' || e.tagName === 'Rest' || e.tagName === 'location') break
+						if ((e.tagName === 'TimeSig' || e.tagName === 'KeySig' || e.tagName === 'Clef') && !kid(nextVoice, e.tagName)) moving.push(e)
+					}
+					if (nextVoice) for (const e of moving.reverse()) nextVoice.insertBefore(e, nextVoice.firstChild)
+				}
+				if (last && index > 0 && firstVoice) {
+					const items = kids(firstVoice)
+					const barline = items.length > 0 && items[items.length - 1].tagName === 'BarLine' ? items[items.length - 1] : null
+					const previousVoice = kid(measures[index - 1], 'voice')
+					if (barline && previousVoice) appendAll(previousVoice, barline)
+				}
+				detach(measureElement)
+			}
+		})
+	}
+
+	// ---- title --------------------------------------------------------------------------------------------
+
+	/** Sets the title in the title frame (creating it if needed) and in the metadata. */
+	setTitle(title) {
+		this.change(() => {
+			const scoreElement = kid(this.xml.documentElement, 'Score')
+			for (const tag of kids(scoreElement, 'metaTag')) if (tag.getAttribute('name') === 'workTitle') tag.textContent = title
+			const firstStaff = this.staffElements()[0]
+			let frame = null
+			for (const e of kids(firstStaff)) {
+				if (e.tagName === 'Measure') break
+				if (e.tagName === 'VBox') { frame = e; break }
+			}
+			if (!frame) {
+				if (!title) return
+				frame = create(this.xml, 'VBox', [['height', 10]])
+				firstStaff.insertBefore(frame, kid(firstStaff, 'Measure'))
+			}
+			let text = kids(frame, 'Text').find(t => textOf(t, 'style').toLowerCase() === 'title')
+			if (!title) { if (text) detach(text); return }
+			if (!text) {
+				text = create(this.xml, 'Text', [['style', 'title'], ['text', '']])
+				frame.insertBefore(text, kid(frame, 'Text'))
+			}
+			setChildText(text, 'text', title)
+		})
+	}
+
+	// ---- spanner ends -------------------------------------------------------------------------------------
+
+	/** Positions of all elements in the staves: element -> {staff, measure, voice, start}. */
+	positions() {
+		const result = new Map()
+		this.staffElements().forEach((staffElement, staffIndex) => {
+			const staff = parseInt(staffElement.getAttribute('id'), 10) - 1
+			kids(staffElement, 'Measure').forEach((measureElement, measure) => {
+				const length = measure < this.score.measures.length ? this.measureLength(measure) : new Frac(1)
+				kids(measureElement, 'voice').forEach((voiceElement, voice) => {
+					for (const item of this.voiceItems(voiceElement, length)) {
+						const position = { staff: isNaN(staff) ? staffIndex : staff, measure, voice, start: item.start }
+						result.set(item.element, position)
+						if (item.element.tagName !== 'Chord' && item.element.tagName !== 'Rest') continue
+						for (const inner of kids(item.element)) {
+							result.set(inner, position)
+							if (inner.tagName === 'Note') for (const s of kids(inner, 'Spanner')) result.set(s, position)
+						}
+					}
+				})
+			})
+		})
+		return result
+	}
+
+	/** Pairs the two ends of every tie, slur, hairpin … by their relative locations. */
+	pairSpanners() {
+		const positions = this.positions()
+		const starts = [], ends = new Map()
+		for (const [element, position] of positions) {
+			if (element.tagName !== 'Spanner') continue
+			const type = element.getAttribute('type') || ''
+			const next = kid(element, 'next'), previous = kid(element, 'prev')
+			if (next) {
+				const location = readLocation(kid(next, 'location'))
+				starts.push({
+					element, type, note: noteOwner(element),
+					key: [type, position.staff + location.staves, position.measure + location.measures,
+						position.voice + location.voices, position.start.add(location.fractions).toString()].join('|'),
+				})
+			} else if (previous) {
+				const key = [type, position.staff, position.measure, position.voice, position.start.toString()].join('|')
+				if (!ends.has(key)) ends.set(key, [])
+				ends.get(key).push({ element, note: noteOwner(element), used: false })
+			}
+		}
+		const pairs = []
+		for (const start of starts) {
+			const candidates = (ends.get(start.key) || []).filter(e => !e.used)
+			if (candidates.length === 0) continue
+			let end = candidates[0]
+			if (start.note) {
+				const pitch = textOf(start.note, 'pitch')
+				end = candidates.find(e => e.note && textOf(e.note, 'pitch') === pitch) || end
+			}
+			end.used = true
+			pairs.push({ start: start.element, end: end.element })
+		}
+		return pairs
+	}
+
+	/** Writes the distances of paired ends anew; removes an end whose partner is gone. */
+	fixSpanners(pairs) {
+		const positions = this.positions()
+		for (const { start, end } of pairs) {
+			const startAlive = isConnected(start) && positions.has(start), endAlive = isConnected(end) && positions.has(end)
+			if (!startAlive || !endAlive) {
+				if (startAlive) detach(start)
+				if (endAlive) detach(end)
+				continue
+			}
+			const a = positions.get(start), b = positions.get(end)
+			const measures = b.measure - a.measure, fractions = b.start.sub(a.start)
+			if (measures < 0 || (measures === 0 && fractions.cmp(new Frac(0)) < 0)) { detach(start); detach(end); continue }
+			writeLocation(kid(kid(start, 'next'), 'location'), measures, fractions)
+			writeLocation(kid(kid(end, 'prev'), 'location'), -measures, new Frac(0).sub(fractions))
+		}
+	}
+}
+
+function noteOwner(spanner) {
+	const parent = spanner.parentNode
+	return parent && parent.tagName === 'Note' ? parent : null
+}
+
+function readLocation(location) {
+	const number = tag => parseInt(textOf(location, tag), 10) || 0
+	return { staves: number('staves'), voices: number('voices'), measures: number('measures'), fractions: Frac.parse(textOf(location, 'fractions')) }
+}
+
+function writeLocation(location, measures, fractions) {
+	if (!location) return
+	const set = (tag, value, before) => {
+		if (value) setChildText(location, tag, value, before)
+		else removeChild(location, tag)
+	}
+	set('measures', measures === 0 ? '' : String(measures), ['fractions', 'grace', 'notes'])
+	set('fractions', fractions.isZero() ? '' : fractions.toString(), ['grace', 'notes'])
+}
+
+// ---- spelling -----------------------------------------------------------------------------------------------
+
+const tpcAlter = tpc => Math.floor((tpc - 13) / 7)
+const tpcStep = tpc => TPC_STEPS[floorMod(tpc - 13, 7)]
+/** Note steps from C-1 (C4 = 35). */
+const diatonic = (pitch, tpc) => Math.floor((pitch - tpcAlter(tpc)) / 12) * 7 + tpcStep(tpc)
+
+/** The spellings (tpc, without double accidentals) of a pitch. */
+export function spellings(pitch) {
+	const pc = floorMod(pitch, 12)
+	const result = []
+	for (let tpc = 6; tpc <= 26; tpc++) if (floorMod(STEP_PC[tpcStep(tpc)] + tpcAlter(tpc), 12) === pc) result.push(tpc)
+	return result
+}
+
+/** Spelling of a pitch reached by moving up or down: the key's own note if there is one, else ♯ upwards and ♭ downwards. */
+export function spell(pitch, key, upwards) {
+	const options = spellings(pitch)
+	const keyAlter = step => {
+		for (let i = 0; i < Math.min(7, Math.abs(key)); i++) if ((key > 0 ? SHARP_STEPS[i] : FLAT_STEPS[i]) === step) return key > 0 ? 1 : -1
+		return 0
+	}
+	const own = options.find(tpc => tpcAlter(tpc) === keyAlter(tpcStep(tpc)))
+	if (own !== undefined) return own
+	return options.sort((a, b) => upwards ? b - a : a - b)[0]
+}
+
+/** Name of a written note, e.g. "F♯4". */
+export function noteName(pitch, tpc) {
+	const step = tpcStep(tpc), alter = tpcAlter(tpc)
+	const octave = Math.floor((pitch - alter) / 12) - 1
+	// German names: B♭ is called B, B is called H.
+	if (step === 6 && alter === -1) return 'B' + octave
+	return STEP_NAMES[step] + (alter > 0 ? '♯'.repeat(alter) : '♭'.repeat(-alter)) + octave
+}

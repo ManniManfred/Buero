@@ -123,7 +123,35 @@
 .nl-settings .nl-version { color: #6e6e6e; margin: 16px 0 8px; }
 .nl-settings .nl-version a { color: inherit; text-decoration: underline; }
 
+/* Editor (Büro): bar at the bottom, the score above it. */
+.nl-root.nl-editing .nl-score { height: calc(100% - var(--nl-editbar, 0px)); }
+.nl-editbar {
+	position: absolute; left: 0; right: 0; bottom: 0; z-index: 3;
+	padding: 6px max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-bottom));
+	background: var(--nl-panel);
+	border-top: 1px solid rgba(255, 255, 255, 0.14);
+	backdrop-filter: blur(6px);
+}
+.nl-editbar-status { font-size: 12px; color: var(--nl-muted); padding: 0 4px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nl-editbar-status b { color: var(--nl-text); font-weight: 600; }
+.nl-editbar-rows { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.nl-editbar-group { display: flex; gap: 4px; align-items: center; }
+.nl-root .nl-editbar .nl-button { min-width: 38px; min-height: 36px; padding: 6px 9px; font-size: 14px; border-radius: 10px; }
+.nl-root .nl-editbar .nl-button:disabled { opacity: 0.4; cursor: default; }
+.nl-root .nl-editbar .nl-button.nl-letter { min-width: 34px; font-weight: 600; }
+.nl-root .nl-editbar .nl-button.nl-push { margin-left: auto; }
+.nl-input { width: 100%; box-sizing: border-box; font-size: 16px; padding: 8px 10px; border: 1px solid #c9ced4; border-radius: 8px; margin: 4px 0 8px; }
+.nl-question { font-size: 15px; color: #333; margin: 4px 0 8px; }
+.nl-keys { border-collapse: collapse; font-size: 14px; margin: 4px 0 8px; }
+.nl-keys th { text-align: left; font-weight: 600; padding: 4px 14px 4px 0; white-space: nowrap; vertical-align: top; color: #222; }
+.nl-keys td { padding: 4px 0; color: #444; }
+
 @media (max-width: 480px) {
 	.nl-overlay { top: 8px; left: 8px; max-width: calc(100% - 16px); padding: 10px; }
 	.nl-root .nl-button { padding: 8px 11px; }
+	.nl-editbar-rows { gap: 4px 8px; }
+	.nl-editbar-group { gap: 3px; }
+	.nl-root .nl-editbar .nl-button { min-width: 30px; min-height: 32px; padding: 4px 7px; font-size: 13px; }
+	.nl-root .nl-editbar .nl-button.nl-letter { min-width: 30px; }
 }
+.nl-root.nl-editing .nl-toast { bottom: calc(var(--nl-editbar, 0px) + 16px); }

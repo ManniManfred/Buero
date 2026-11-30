@@ -115,22 +115,25 @@ export function tupfer_ask(frameId) {
 
 // Noten-Ansicht (crates/web/notenleser/, liegt als eigener Ordner in dist/): wird erst
 // beim ersten Öffnen geladen. Nur eine Ansicht zugleich; notenleser_close baut sie ab.
-let notenleserClose = null;
+// onSave(id, bytes, basis) liefert ein Promise mit {version, url} (siehe notenleser.rs).
+let notenleserView = null;
 let notenleserRequest = 0;
 
-export function notenleser_open(root, filesJson, index, soundBase, version, onFileChange, onClose, onError) {
+export function notenleser_open(root, filesJson, index, soundBase, version, onFileChange, onClose, onError, onSave) {
   notenleser_close();
   const request = ++notenleserRequest;
   import(new URL("notenleser/index.js", document.baseURI).href)
     .then((m) => {
       if (request !== notenleserRequest) return;
-      notenleserClose = m.open(root, {
+      notenleserView = m.open(root, {
         files: JSON.parse(filesJson),
         index,
         soundBase,
         version,
         onFileChange: (id) => onFileChange(id),
         onClose: () => onClose(),
+        onSave: (id, bytes, basis) =>
+          onSave(id, bytes, basis === null || basis === undefined ? -1 : basis).then((json) => JSON.parse(json)),
       });
     })
     .catch((e) => {
@@ -140,11 +143,18 @@ export function notenleser_open(root, filesJson, index, soundBase, version, onFi
 
 export function notenleser_close() {
   notenleserRequest++;
-  if (notenleserClose) {
-    const close = notenleserClose;
-    notenleserClose = null;
-    try { close(); } catch (e) { console.warn(e); }
+  if (notenleserView) {
+    const view = notenleserView;
+    notenleserView = null;
+    try { view.destroy(); } catch (e) { console.warn(e); }
   }
+}
+
+// Wie ✕ in der Ansicht: fragt bei ungespeicherten Änderungen nach. false, wenn keine Ansicht offen ist.
+export function notenleser_request_close() {
+  if (!notenleserView) return false;
+  notenleserView.requestClose();
+  return true;
 }
 
 export function office_close() {
@@ -172,8 +182,10 @@ extern "C" {
         on_file_change: &js_sys::Function,
         on_close: &js_sys::Function,
         on_error: &js_sys::Function,
+        on_save: &js_sys::Function,
     );
     pub fn notenleser_close();
+    pub fn notenleser_request_close() -> bool;
 }
 
 /// Text in die Zwischenablage kopieren; `true` bei Erfolg.

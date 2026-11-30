@@ -11,7 +11,12 @@
 //! wechselt das Lied.
 //!
 //! In der Adresse steht `noten/<id>`; `noten/0` heißt „erstes Lied der Sammlung“.
+//!
+//! Mit „Bearbeiten“ lassen sich die Noten ändern (Tonhöhen, Längen, Pausen, Haltebögen,
+//! Takte, Titel). Die Ansicht ändert dabei die MuseScore-Datei selbst und speichert sie
+//! über `on_save` als neue Version des Dokuments.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -21,7 +26,7 @@ use serde::Serialize;
 use shared::{DocumentDetail, DocumentSummary, ListResponse};
 use wasm_bindgen::prelude::*;
 
-use crate::js::{notenleser_close, notenleser_open};
+use crate::js::{notenleser_close, notenleser_open, notenleser_request_close};
 use crate::state::{ctx, Ctx};
 
 /// Größte Seite der Dokumentliste, die der Server liefert
@@ -37,14 +42,41 @@ struct Song {
     id: i64,
     name: String,
     url: String,
+    /// Version der Datei, auf der eine Bearbeitung beruht
+    version: i64,
+}
+
+fn file_url(c: &Ctx, d: &DocumentSummary) -> String {
+    c.api.file_url(&format!("/api/documents/{}/file?v={}", d.id, d.version))
 }
 
 fn song(c: &Ctx, d: &DocumentSummary) -> Song {
-    Song {
-        id: d.id,
-        name: d.title.clone(),
-        url: c.api.file_url(&format!("/api/documents/{}/file?v={}", d.id, d.version)),
-    }
+    Song { id: d.id, name: d.title.clone(), url: file_url(c, d), version: d.version }
+}
+
+/// Antwort auf ein Speichern an die Ansicht
+#[derive(Serialize)]
+struct Saved {
+    version: i64,
+    url: String,
+}
+
+/// Bearbeitete MuseScore-Datei als neue Version speichern. `basis`: Version, auf der
+/// die Bearbeitung beruht (gibt es inzwischen eine neuere, lehnt der Server ab);
+/// `None` speichert trotzdem.
+async fn save(c: Ctx, id: i64, filename: &str, bytes: &js_sys::Uint8Array, basis: Option<i64>) -> Result<Saved, String> {
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type("application/octet-stream");
+    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&js_sys::Array::of1(bytes), &opts)
+        .map_err(|_| "Speichern nicht möglich")?;
+    let form = web_sys::FormData::new().map_err(|_| "Speichern nicht möglich")?;
+    form.append_with_blob_and_filename("file", &blob, filename).map_err(|_| "Speichern nicht möglich")?;
+    let path = match basis {
+        Some(v) => format!("/api/documents/{id}/versions?basis={v}"),
+        None => format!("/api/documents/{id}/versions"),
+    };
+    let d: DocumentSummary = c.api.upload(&path, form).await?;
+    Ok(Saved { version: d.version, url: file_url(&c, &d) })
 }
 
 /// Titel natürlich vergleichen: „Lied 2“ vor „Lied 10“, Groß-/Kleinschreibung egal
@@ -161,6 +193,7 @@ pub fn NotenLeser() -> impl IntoView {
                 }
             };
             let songs: Vec<Song> = list.iter().map(|d| song(&c, d)).collect();
+            let filenames: HashMap<i64, String> = list.iter().map(|d| (d.id, d.original_filename.clone())).collect();
             let json = serde_json::to_string(&songs).unwrap_or_else(|_| "[]".into());
             let sounds = if c.features.get_untracked().notenleser_sounds {
                 c.api.url("/notenleser/sounds/")
@@ -178,6 +211,24 @@ pub fn NotenLeser() -> impl IntoView {
                 c.notify(e, true);
                 c.noten.set(None);
             });
+            // Speichern: Promise mit {version, url} als JSON, bei Fehlern mit der Meldung abgelehnt
+            let on_save = Closure::<dyn FnMut(f64, js_sys::Uint8Array, f64) -> js_sys::Promise>::new(
+                move |id: f64, bytes: js_sys::Uint8Array, basis: f64| {
+                    let id = id as i64;
+                    let filename = filenames.get(&id).cloned().unwrap_or_else(|| "noten.mscz".into());
+                    let basis = (basis >= 0.0).then_some(basis as i64);
+                    wasm_bindgen_futures::future_to_promise(async move {
+                        match save(c, id, &filename, &bytes, basis).await {
+                            Ok(saved) => {
+                                c.detail_refresh.update(|n| *n += 1);
+                                c.reload();
+                                Ok(JsValue::from_str(&serde_json::to_string(&saved).unwrap_or_default()))
+                            }
+                            Err(e) => Err(js_sys::Error::new(&e).into()),
+                        }
+                    })
+                },
+            );
             notenleser_open(
                 &el,
                 &json,
@@ -187,13 +238,21 @@ pub fn NotenLeser() -> impl IntoView {
                 on_change.as_ref().unchecked_ref(),
                 on_close.as_ref().unchecked_ref(),
                 on_error.as_ref().unchecked_ref(),
+                on_save.as_ref().unchecked_ref(),
             );
             // Leben so lange wie die Ansicht; nach notenleser_close ruft sie niemand mehr
             on_change.forget();
             on_close.forget();
             on_error.forget();
+            on_save.forget();
         });
         true
+    });
+    // „Zurück“ schließt wie ✕: bei ungespeicherten Änderungen fragt die Ansicht erst nach
+    crate::nav::guard_back(move || {
+        if !notenleser_request_close() {
+            c.noten.set(None);
+        }
     });
     on_cleanup(move || {
         alive_cleanup.store(false, Ordering::Relaxed);

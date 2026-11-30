@@ -18,6 +18,30 @@ export function readMuseScore(data, parseXml, entries = null) {
 	}
 }
 
+/**
+ * Finds the score of a MuseScore file: { xml: the parsed .mscx document, path: its name inside the archive
+ * (null for .mscx), style: the bytes of the style file or null }. Büro's editor keeps and changes this document.
+ */
+export function museScoreSource(data, parseXml, entries = null) {
+	try {
+		return new Reader(parseXml).source(data, entries)
+	} catch (e) {
+		throw new Error('MuseScore-Datei kann nicht gelesen werden: ' + (e && e.message ? e.message : e))
+	}
+}
+
+/**
+ * Reads a score from an already parsed .mscx document (see museScoreSource). Chords, rests and notes of the
+ * model then keep their XML element (element), chords and rests also their staff and measure index.
+ */
+export function readMuseScoreSource(source, parseXml) {
+	try {
+		return new Reader(parseXml).read(source.xml, source.style)
+	} catch (e) {
+		throw new Error('MuseScore-Datei kann nicht gelesen werden: ' + (e && e.message ? e.message : e))
+	}
+}
+
 /** Whether data is an .mscz archive (ZIP) rather than plain .mscx. */
 export const isMuseScoreArchive = data => data.length > 4 && data[0] === 0x50 && data[1] === 0x4B
 
@@ -55,11 +79,14 @@ class Reader {
 	}
 
 	parse(data, entries) {
-		let scoreXml = data, styleXml = null
-		const score = this.score
+		const source = this.source(data, entries)
+		return this.read(source.xml, source.style)
+	}
+
+	source(data, entries) {
+		let scoreXml = data, styleXml = null, root = null
 		if (isMuseScoreArchive(data)) {
 			if (!entries) throw new Error('Das MuseScore-Archiv wurde nicht entpackt')
-			let root = null
 			const container = entries['META-INF/container.xml']
 			if (container) {
 				for (const file of descendants(this.parseXml(container).documentElement, 'rootfile')) {
@@ -72,9 +99,15 @@ class Reader {
 			scoreXml = entries[root]
 			for (const name of Object.keys(entries)) if (name.toLowerCase().endsWith('.mss')) styleXml = entries[name]
 		}
-		const museScore = this.parseXml(scoreXml).documentElement
+		return { xml: this.parseXml(scoreXml), path: root, style: styleXml }
+	}
+
+	read(xml, styleXml) {
+		const score = this.score
+		const museScore = xml.documentElement
 		const version = parseFloat(museScore.getAttribute('version'))
 		if (!isNaN(version)) this.version = version
+		score.formatVersion = this.version
 		const scoreElement = child(museScore, 'Score')
 		if (!scoreElement) throw new Error('Keine Partitur in der Datei gefunden')
 		if (styleXml) {
@@ -130,6 +163,7 @@ class Reader {
 				staff.barLineToNext = intValue(child(staffElement, 'barLineSpan'), 0) > (this.version < 3 ? 1 : 0)
 				context.fifths = this.concertPitch ? 0 : transposeFifths(context.transposeChromatic, context.transposeDiatonic)
 				staff.clef = context.defaultClef
+				staff.transposition = transposition(context)
 				score.staves.push(staff); this.contexts.push(context)
 			}
 			partIndex++
@@ -138,8 +172,10 @@ class Reader {
 		// Files without part definitions still contain playable staves.
 		while (score.staves.length < staffContents.length) {
 			const staff = newStaff(); staff.part = score.staves.length
+			const context = { transposeChromatic: 0, transposeDiatonic: 0, fifths: 0, defaultClef: 'G' }
+			staff.transposition = transposition(context)
 			score.staves.push(staff)
-			this.contexts.push({ transposeChromatic: 0, transposeDiatonic: 0, fifths: 0, defaultClef: 'G' })
+			this.contexts.push(context)
 		}
 		staffContents.forEach((staffElement, staffIndex) => {
 			const id = parseInteger(staffElement.getAttribute('id'), staffIndex + 1) - 1
@@ -338,6 +374,7 @@ class Reader {
 		const chordRest = newChordRest()
 		chordRest.rest = element.tagName === 'Rest'
 		chordRest.tick = tick; chordRest.voice = voice
+		chordRest.element = element; chordRest.staff = staffIndex; chordRest.measureIndex = measureIndex
 		const track = intValue(child(element, 'track'), -1)
 		if (track >= 0) chordRest.voice = track % 4
 		const type = text(element, 'durationType')
@@ -427,6 +464,7 @@ class Reader {
 
 	readNote(element, context) {
 		const note = newNote()
+		note.element = element
 		const pitch = intValue(child(element, 'pitch'), -1)
 		if (pitch < 0) return null
 		note.soundPitch = pitch
@@ -690,6 +728,19 @@ export function transposeFifths(chromatic, diatonic) {
 		if (score < bestScore) { bestScore = score; best = fifths }
 	}
 	return best
+}
+
+/**
+ * How written notes of a staff relate to the stored ones, as the reader converts them:
+ * stored pitch = written pitch + pitch; stored tpc = written tpc - fifths; tpc2 holds the written spelling.
+ */
+function transposition(context) {
+	const transposed = context.fifths !== 0 || context.transposeChromatic % 12 !== 0
+	return {
+		transposed,
+		pitch: transposed ? context.transposeChromatic : 0,
+		fifths: transposed ? transposeFifths(context.transposeChromatic, context.transposeDiatonic) : 0,
+	}
 }
 
 const CLEFS = {

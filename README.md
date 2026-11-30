@@ -143,6 +143,13 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Takt und automatischem Weiterblättern, Taktbereiche in Schleife, einzelne
   Stimmen, eigene Stimme farbig hervorheben. Die Ansicht stammt aus dem
   [NotenLeser](https://github.com/ManniManfred/NotenLeser) (`crates/web/notenleser/`).
+  **Bearbeiten** (✎, MuseScore 3/4): Note oder Pause antippen, dann Tonhöhe
+  (C–H, ↑/↓ Halbton, Strg+↑/↓ Oktave, enharmonisch verwechseln), Länge (1–7,
+  Punktierung; Pausen füllen auf, längere Noten verdrängen die folgenden),
+  Akkordtöne, Haltebögen, Pause statt Note, Takte einfügen/löschen und Titel
+  ändern, mit Rückgängig/Wiederholen. Geändert wird die MuseScore-Datei selbst,
+  alles Übrige (Layout, Texte, Einstellungen, Einzelstimmen) bleibt erhalten;
+  „Speichern“ bzw. Strg+S legt eine neue Version an (mit neuem Vorschaubild).
 - Vorschau (PDF, Bilder, Text), Vorschaubilder in der Liste, Dokumentdatum,
   Notizen, Hell/Dunkel-Modus, Tastenkürzel (`/` = Suche, `Esc` = schließen).
 

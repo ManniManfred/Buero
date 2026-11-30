@@ -143,3 +143,55 @@ export function showPartsDialog(root, parts, current, ownPart) {
 		}, 'Übernehmen'),
 	])
 }
+
+/**
+ * Asks a question with several answers: choices [[value, label, primary?]]; resolves with the value of the
+ * chosen answer, or null when the dialog is dismissed (Escape, tap beside it).
+ */
+export function choiceDialog(root, title, text, choices) {
+	return dialog(root, title, el('p', { class: 'nl-hint-text nl-question' }, text), close => choices.map(([value, label, primary]) =>
+		el('button', { class: 'nl-button' + (primary ? ' nl-primary' : ''), type: 'button', onclick: () => close(value) }, label)))
+}
+
+/** Asks for a line of text; resolves with it, or null when cancelled. */
+export function promptDialog(root, title, label, value) {
+	const input = el('input', { class: 'nl-input', type: 'text', value, 'aria-label': label })
+	const form = el('form', { class: 'nl-settings' }, [el('label', { class: 'nl-hint-text' }, label), input])
+	const result = dialog(root, title, form, close => {
+		form.addEventListener('submit', e => { e.preventDefault(); close(input.value.trim()) })
+		return [
+			el('button', { class: 'nl-button', type: 'button', onclick: () => close(null) }, 'Abbrechen'),
+			el('button', { class: 'nl-button nl-primary', type: 'button', onclick: () => close(input.value.trim()) }, 'Übernehmen'),
+		]
+	})
+	input.focus(); input.select()
+	return result
+}
+
+/** Keyboard shortcuts of the editor. */
+export function showEditHelp(root) {
+	const rows = [
+		['Antippen / Klicken', 'Note oder Pause auswählen'],
+		['← →', 'vorherige / nächste Note'],
+		['Alt + ↑ ↓', 'nächste Note im Akkord'],
+		['C D E F G A H (B)', 'Tonhöhe setzen, Pause wird zur Note; danach weiter zur nächsten'],
+		['Umschalt + Buchstabe', 'Ton zum Akkord hinzufügen'],
+		['↑ ↓', 'einen Halbton höher / tiefer'],
+		['Strg + ↑ ↓', 'eine Oktave höher / tiefer'],
+		['J', 'enharmonisch verwechseln (F♯ ↔ G♭)'],
+		['1 – 7', 'Länge: 1/64, 1/32, 1/16, 1/8, 1/4, 1/2, 1/1'],
+		['.', 'Punktierung an / aus'],
+		['T', 'Haltebogen zur nächsten gleichen Note'],
+		['0, Entf', 'Note zur Pause machen (im Akkord: nur den gewählten Ton löschen)'],
+		['Strg + Z / Strg + Y', 'Rückgängig / Wiederholen'],
+		['Strg + S', 'Speichern (als neue Version in Büro)'],
+		['Esc', 'Auswahl aufheben, dann Bearbeiten beenden'],
+	]
+	const table = el('table', { class: 'nl-keys' }, rows.map(([key, text]) => el('tr', {}, [el('th', {}, key), el('td', {}, text)])))
+	const notes = el('p', { class: 'nl-hint-text' }, 'Längere Noten verdrängen die folgenden Noten und Pausen im Takt, kürzere werden mit Pausen aufgefüllt. '
+		+ 'Über den Taktstrich hinaus und in Triolen lässt sich die Länge hier nicht ändern. Alles, was die Ansicht nicht kennt, '
+		+ 'bleibt in der Datei unverändert erhalten.')
+	return dialog(root, 'Bearbeiten', [table, notes], close => [
+		el('button', { class: 'nl-button nl-primary', type: 'button', onclick: () => close(null) }, 'OK'),
+	])
+}

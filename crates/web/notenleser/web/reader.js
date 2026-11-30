@@ -4,11 +4,14 @@ import { scoreParts } from '../core/performance.js'
 import { AudioPlayer } from './audioPlayer.js'
 import { SoundBank } from './soundBank.js'
 import { CameraGestures, drawGestureDebug } from './cameraGestures.js'
-import { button, el, showPartsDialog, showSettingsDialog } from './ui.js'
+import { button, choiceDialog, el, promptDialog, showEditHelp, showPartsDialog, showSettingsDialog } from './ui.js'
+import { DURATION_NAMES, EditError, STEP_NAMES, ScoreEditor, noteName } from '../core/scoreEditor.js'
+import { chordAt, chordBox } from '../core/scoreHits.js'
 
 // Taken from the NotenLeser (https://github.com/ManniManfred/NotenLeser) and reduced to MuseScore files from
 // Büro: no PDFs, no manual system marks, no setlists, no file browser. The list of scores (e.g. the
-// MuseScore documents of a collection) comes from Büro.
+// MuseScore documents of a collection) comes from Büro. Büro adds an editor for the notes (✎ Bearbeiten),
+// which saves through onSave as a new version of the document.
 
 const ACCENT = '#c49848'
 const MAX_VOICE = 6
@@ -25,9 +28,11 @@ const PAGE_CACHE = 8
  *   version:  version shown in the settings
  *   onFileChange(file, index): called after a score was opened
  *   onClose():                 the close button was pressed
+ *   onSave(file, bytes, basis): saves an edited file (basis: the version it was edited from, null = save
+ *                              anyway); resolves with {version, url}. Without it the editor is not offered.
  */
 export class Reader {
-	constructor(root, { files, index = 0, settings, fontUrl, soundUrl = null, version, onFileChange, onClose }) {
+	constructor(root, { files, index = 0, settings, fontUrl, soundUrl = null, version, onFileChange, onClose, onSave = null }) {
 		this.root = root
 		this.settingsStore = settings
 		this.settings = settings.load()
@@ -36,6 +41,12 @@ export class Reader {
 		this.version = version
 		this.onFileChange = onFileChange || (() => {})
 		this.onClose = onClose || (() => {})
+		this.onSave = onSave
+		this.editor = null // ScoreEditor of the open score while it is (or was) edited
+		this.editing = false
+		this.selection = null // locator of the selected chord or rest (see ScoreEditor)
+		this.chordMode = false
+		this.saving = false
 		this.files = files
 		this.fileIndex = -1
 		this.doc = null
@@ -79,9 +90,11 @@ export class Reader {
 		this.partsButton = button('Stimmen', () => this.chooseParts(), 'Stimmen zum Abspielen wählen')
 		this.detectionButton = button('System', () => this.toggleDetection())
 		this.fullscreenButton = button('⛶', () => this.toggleFullscreen(), 'Vollbild')
+		this.editButton = button('✎ Bearbeiten', () => this.toggleEditing(), 'Noten bearbeiten')
+		this.editButton.hidden = true
 		const tools = el('div', { class: 'nl-tools' }, [
 			this.playButton, this.rangeButton, this.partsButton,
-			this.detectionButton,
+			this.detectionButton, this.editButton,
 			button('⚙', () => this.showSettings(), 'Einstellungen'),
 			this.fullscreenButton,
 			button('✕', () => this.close(), 'Schließen'),
@@ -92,8 +105,59 @@ export class Reader {
 		this.banner = el('div', { class: 'nl-panel nl-banner' })
 		this.toastView = el('div', { class: 'nl-toast' })
 		this.debugCanvas = el('canvas', { class: 'nl-panel nl-debug' })
-		r.replaceChildren(this.canvas, this.cursorMeasure, this.cursorLine, this.overlay, this.banner, this.debugCanvas, this.toastView)
+		this.buildEditBar()
+		r.replaceChildren(this.canvas, this.cursorMeasure, this.cursorLine, this.overlay, this.banner, this.debugCanvas, this.editBar, this.toastView)
 		this.updateToolButtons()
+	}
+
+	buildEditBar() {
+		const b = (label, action, title, extra = '') => {
+			const x = button(label, () => action(), title)
+			if (extra) x.className += ' ' + extra
+			return x
+		}
+		const group = items => el('div', { class: 'nl-editbar-group' }, items)
+		this.editStatus = el('div', { class: 'nl-editbar-status' })
+		this.letterButtons = STEP_NAMES.map((name, step) => b(name, () => this.enterLetter(step, this.chordMode), `Ton ${name}`, 'nl-letter'))
+		this.chordButton = b('Akkord', () => { this.chordMode = !this.chordMode; this.updateEditBar() }, 'Buchstaben fügen Töne zum Akkord hinzu')
+		this.durationButtons = [[1, '1/1'], [2, '1/2'], [4, '1/4'], [8, '1/8'], [16, '1/16'], [32, '1/32']].map(([value, label]) => {
+			const x = b(label, () => this.setDuration(value), DURATION_NAMES[value])
+			x.dataset.value = value
+			return x
+		})
+		this.dotButton = b('♩.', () => this.edit(() => this.editor.toggleDot(this.selection)), 'Punktierung an/aus (.)')
+		this.undoButton = b('↶', () => this.undo(), 'Rückgängig (Strg+Z)')
+		this.redoButton = b('↷', () => this.redo(), 'Wiederholen (Strg+Y)')
+		this.saveButton = b('Speichern', () => this.save(), 'Als neue Version speichern (Strg+S)')
+		this.editBar = el('div', { class: 'nl-editbar', hidden: true }, [
+			this.editStatus,
+			el('div', { class: 'nl-editbar-rows' }, [
+				group([...this.letterButtons, this.chordButton]),
+				group([...this.durationButtons, this.dotButton]),
+				group([
+					b('▲', () => this.transpose(1), 'Halbton höher (↑)'),
+					b('▼', () => this.transpose(-1), 'Halbton tiefer (↓)'),
+					b('8va▲', () => this.transpose(12), 'Oktave höher (Strg+↑)'),
+					b('8va▼', () => this.transpose(-12), 'Oktave tiefer (Strg+↓)'),
+					b('♯/♭', () => this.edit(() => this.editor.respell(this.selection)), 'Enharmonisch verwechseln (J)'),
+				]),
+				group([
+					b('Bogen', () => this.edit(() => this.editor.toggleTie(this.selection)), 'Haltebogen an/aus (T)'),
+					b('Pause', () => this.removeSelected(), 'Zur Pause machen (Entf, 0)'),
+					b('+ Takt', () => this.insertMeasure(), 'Leeren Takt nach dem gewählten einfügen'),
+					b('− Takt', () => this.deleteMeasure(), 'Gewählten Takt löschen'),
+					b('Titel', () => this.editTitle(), 'Titel ändern'),
+				]),
+				group([this.undoButton, this.redoButton]),
+				group([
+					b('?', () => showEditHelp(this.root), 'Tastatur und Hinweise'),
+					b('⋯', () => this.showControls(), 'Menü anzeigen'),
+					this.saveButton,
+					b('Fertig', () => this.stopEditing(), 'Bearbeiten beenden'),
+				]),
+			]),
+		])
+		this.editBar.addEventListener('pointerdown', e => e.stopPropagation())
 	}
 
 	versionLabel() { return this.version ? 'Büro ' + this.version : '' }
@@ -107,6 +171,8 @@ export class Reader {
 	}
 
 	updatePlayButton() {
+		this.editButton.hidden = !this.onSave || !this.doc
+		this.editButton.classList.toggle('nl-accent', this.editing)
 		this.playButton.hidden = !this.player
 		const playing = !!(this.player && this.player.playing)
 		this.playButton.textContent = playing ? '■' : '▶'
@@ -136,7 +202,8 @@ export class Reader {
 		const visible = nav.visible.length > 1 ? `${separator}${nav.visible.length} im Bild` : ''
 		const range = (this.range ? `${separator}Bereich: Takt ${rangeLabel(this.range)}` : '')
 			+ (this.mix ? `${separator}${this.mixLabel()}` : '')
-		this.info.textContent = `${pagePosition}${filePosition}${separator}System ${nav.system + 1}/${count}${visible}${range}`
+		const changed = this.editor && this.editor.dirty() ? `${separator}ungespeicherte Änderungen` : ''
+		this.info.textContent = `${pagePosition}${filePosition}${separator}System ${nav.system + 1}/${count}${visible}${range}${changed}`
 	}
 
 	showControls() {
@@ -187,8 +254,12 @@ export class Reader {
 		this.keyHandler = e => this.onKey(e)
 		// Capture phase: the reader lies above Büro, whose own shortcuts must not see these keys.
 		document.addEventListener('keydown', this.keyHandler, true)
-		this.resizeObserver = new ResizeObserver(() => { if (this.doc) this.render() })
+		this.resizeObserver = new ResizeObserver(() => {
+			this.root.style.setProperty('--nl-editbar', (this.editing ? this.editBar.offsetHeight : 0) + 'px')
+			if (this.doc) this.render()
+		})
 		this.resizeObserver.observe(this.root)
+		this.resizeObserver.observe(this.editBar)
 		this.visibilityHandler = () => {
 			if (document.hidden) this.stopPlayback()
 			this.updateWakeLock()
@@ -264,7 +335,8 @@ export class Reader {
 		} else if (Math.abs(dy) > Math.max(64, height * 0.15) && Math.abs(dy) > Math.abs(dx) * 1.3) {
 			this.switchFile(dy < 0 ? 1 : -1)
 		} else if (tap) {
-			if (this.rangeFirst !== null) this.pickRangeMeasure(point)
+			if (this.editing) this.pickChord(point)
+			else if (this.rangeFirst !== null) this.pickRangeMeasure(point)
 			else this.toggleControls()
 		}
 	}
@@ -292,10 +364,11 @@ export class Reader {
 		// The reader covers Büro: its shortcuts (search, close, …) must not react underneath.
 		// The reader's own dialogs listen on the document as well and still get the key.
 		e.stopPropagation()
-		if (e.ctrlKey || e.metaKey || e.altKey) return
 		const target = e.target
 		if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return
 		if (this.root.querySelector('.nl-dialog')) return
+		if (this.editing && this.doc && this.onEditKey(e)) { e.preventDefault(); return }
+		if (e.ctrlKey || e.metaKey || e.altKey) return
 		if (e.key === 'Escape') {
 			// In fullscreen the browser leaves fullscreen itself; otherwise Escape closes the reader.
 			if (this.isFullscreen()) return
@@ -319,6 +392,13 @@ export class Reader {
 
 	/** Opens the next (1) or previous (-1) score of the list. */
 	switchFile(direction, startAtEnd = false) {
+		if (this.editor && this.editor.dirty()) {
+			const target = this.fileIndex + direction
+			if (target >= 0 && target < this.files.length) {
+				this.keepOrDiscard().then(go => { if (go) { this.editor = null; this.switchFile(direction, startAtEnd) } })
+				return true
+			}
+		}
 		const target = this.fileIndex + direction
 		if (target < 0 || target >= this.files.length) {
 			if (this.files.length > 1) this.showBanner(direction > 0 ? 'Letztes Lied der Sammlung' : 'Erstes Lied der Sammlung')
@@ -354,6 +434,10 @@ export class Reader {
 			this.closeDocument()
 			this.doc = doc
 			this.fileIndex = index
+			if (this.editing) {
+				this.editor = new ScoreEditor(doc)
+				if (this.editor.blocker()) { this.toast(this.editor.blocker(), true); this.stopEditing(false) }
+			}
 			this.displayName = file.name
 			// Every page of an engraved score knows its systems; nothing has to be detected.
 			this.nav = new ScoreNavigator(doc, async () => ({ systems: [], staves: [] }))
@@ -403,6 +487,8 @@ export class Reader {
 		this.range = null
 		this.rangeFirst = null
 		this.mix = null
+		this.editor = null
+		this.selection = null
 		this.pageCache.clear()
 	}
 
@@ -495,6 +581,7 @@ export class Reader {
 		if (this.nav.autoDetection) this.drawSystems()
 		else this.drawPage()
 		this.drawRange()
+		this.drawSelection()
 		this.updatePlaybackCursor(false)
 	}
 
@@ -665,7 +752,8 @@ export class Reader {
 		if (!this.player) return
 		if (this.player.playing) { this.stopPlayback(); return }
 		if (this.rangeFirst !== null) this.cancelRangeSelection()
-		const startTick = this.doc.systemStartTick(this.nav.page, this.nav.autoDetection ? this.nav.system : 0)
+		const selected = this.editing ? this.selectedChord() : null
+		const startTick = selected ? selected.tick : this.doc.systemStartTick(this.nav.page, this.nav.autoDetection ? this.nav.system : 0)
 		try {
 			await this.player.start(Math.max(0, startTick), this.settings.playbackSpeed / 100, () => this.stopPlayback(), this.range, this.mix)
 		} catch (e) {
@@ -828,6 +916,382 @@ export class Reader {
 		this.cursorLine.hidden = false
 	}
 
+	// ---- editing (Büro) -----------------------------------------------------------------------------------
+
+	toggleEditing() {
+		if (this.editing) this.stopEditing()
+		else this.startEditing()
+	}
+
+	startEditing() {
+		if (!this.doc || !this.onSave) return
+		if (!this.editor) this.editor = new ScoreEditor(this.doc)
+		const blocker = this.editor.blocker()
+		if (blocker) { this.toast(blocker, true); return }
+		this.stopPlayback()
+		if (this.rangeFirst !== null) this.cancelRangeSelection()
+		this.editing = true
+		this.root.classList.add('nl-editing')
+		this.editBar.hidden = false
+		this.root.style.setProperty('--nl-editbar', this.editBar.offsetHeight + 'px')
+		if (!this.selection) this.selection = this.firstVisibleLocator()
+		this.hideControls()
+		this.updateToolButtons()
+		this.updateEditBar()
+		if (this.editor.hasParts()) this.toast('Die Datei enthält Einzelstimmen: Änderungen gelten nur für die Partitur. Die Stimmen bitte in MuseScore neu erzeugen.', true)
+		else this.showBanner('Note antippen, dann ändern\n? zeigt die Tastatur')
+		this.run(() => this.render())
+	}
+
+	/** Leaves the edit mode; unsaved changes stay until the score is closed. */
+	stopEditing(render = true) {
+		this.editing = false
+		this.selection = null
+		this.root.classList.remove('nl-editing')
+		this.editBar.hidden = true
+		this.root.style.setProperty('--nl-editbar', '0px')
+		this.updateToolButtons()
+		this.refreshInfo()
+		if (render) this.run(() => this.render())
+	}
+
+	selectedChord() { return this.editor && this.selection ? this.editor.resolve(this.selection) : null }
+
+	firstVisibleLocator() {
+		const engraver = this.doc.engraver
+		const shown = this.nav.autoDetection && this.nav.visible.length ? this.nav.visible[0] : { page: this.nav.page, index: 0 }
+		const page = engraver.pages[shown.page]
+		const system = page && page.systems[shown.index]
+		const chord = system && system.chords[0] && system.chords[0][0]
+		return chord ? this.editor.locator(chord.cr) : null
+	}
+
+	select(locator) {
+		this.selection = locator
+		this.updateEditBar()
+		this.run(async () => {
+			if (await this.ensureSelectionVisible()) await this.render()
+			else this.draw()
+		})
+	}
+
+	/** Turns to the system of the selection if it is not on screen; true when the view moved. */
+	async ensureSelectionVisible() {
+		const chordRest = this.selectedChord()
+		const box = chordRest && chordBox(this.doc.engraver, chordRest)
+		if (!box) return false
+		const nav = this.nav
+		if (nav.autoDetection) {
+			await nav.computeVisible()
+			if (nav.visible.some(v => v.page === box.page && v.index === box.system)) return false
+			nav.page = box.page; nav.system = box.system
+			return true
+		}
+		if (nav.page === box.page) return false
+		nav.page = box.page
+		return true
+	}
+
+	pickChord(point) {
+		const part = this.shownParts.find(p => point.x >= p.x && point.x <= p.x + p.width && point.y >= p.y && point.y <= p.y + p.height)
+		if (!part) return
+		const yRatio = part.top + (point.y - part.y) / part.height * (part.bottom - part.top)
+		const hit = chordAt(this.doc.engraver, part.page, (point.x - part.x) / part.width, yRatio)
+		if (!hit) { this.selection = null; this.updateEditBar(); this.draw(); return }
+		this.select(this.editor.locator(hit.chordRest, hit.note && hit.chordRest.notes.length > 1 ? hit.note.element : null))
+	}
+
+	moveSelection(direction) {
+		const chordRest = this.selectedChord()
+		if (!chordRest) { this.select(this.firstVisibleLocator()); return }
+		const next = this.editor.neighbour(chordRest, direction)
+		if (next) this.select(this.editor.locator(next))
+	}
+
+	/** Selects the next higher (1) or lower (-1) note of the selected chord. */
+	moveInChord(direction) {
+		const chordRest = this.selectedChord()
+		if (!chordRest || chordRest.rest || chordRest.notes.length < 2) return
+		// notes are ordered from top to bottom (staff position)
+		const notes = chordRest.notes
+		const current = this.editor.noteOf(chordRest, this.selection)
+		let i = current ? notes.indexOf(current) - direction : direction > 0 ? 0 : notes.length - 1
+		i = Math.max(0, Math.min(notes.length - 1, i))
+		this.select(this.editor.locator(chordRest, notes[i].element))
+	}
+
+	/** Runs an edit; fn returns the new selection. */
+	edit(fn) {
+		if (!this.editor || !this.editing) return
+		if (!fn.withoutSelection && !this.selectedChord()) { this.toast('Bitte zuerst eine Note oder Pause antippen'); return }
+		let locator
+		try {
+			locator = fn() ?? this.selection
+		} catch (e) {
+			// The editor has restored the score already.
+			if (!(e instanceof EditError)) console.error(e)
+			this.toast(e.message, true)
+			return
+		}
+		this.afterEdit(locator)
+	}
+
+	/** The score was read again after an edit: new engraving, player and navigation; the position stays. */
+	afterEdit(locator) {
+		this.selection = locator
+		this.stopPlayback()
+		if (this.player) this.player.close()
+		this.player = new AudioPlayer(this.doc.score, this.soundBank)
+		this.player.onLoading = () => this.showBanner('Instrumente werden geladen …', true)
+		const old = this.nav
+		this.nav = new ScoreNavigator(this.doc, async () => ({ systems: [], staves: [] }))
+		this.nav.autoDetection = old.autoDetection
+		this.nav.twoSystemsMinimum = old.twoSystemsMinimum
+		this.nav.page = Math.min(old.page, this.doc.pageCount - 1)
+		this.nav.system = old.system
+		this.pageCache.clear()
+		const measures = this.doc.score.measures.length
+		if (this.range && this.range.last >= measures) this.range = null
+		this.updateToolButtons()
+		this.updateEditBar()
+		this.run(async () => {
+			await this.ensureSelectionVisible()
+			await this.render()
+		})
+	}
+
+	enterLetter(step, addToChord) {
+		this.edit(() => {
+			const locator = this.editor.enterLetter(this.selection, step, addToChord)
+			if (addToChord) return locator
+			const chordRest = this.editor.resolve(locator)
+			const next = chordRest && this.editor.neighbour(chordRest, 1)
+			return next ? this.editor.locator(next) : { ...locator, note: -1 }
+		})
+	}
+
+	setDuration(value) { this.edit(() => this.editor.setDuration(this.selection, value, 0)) }
+	transpose(semitones) { this.edit(() => this.editor.transpose(this.selection, semitones)) }
+	removeSelected() { this.edit(() => this.editor.remove(this.selection)) }
+
+	insertMeasure() {
+		const chordRest = this.selectedChord()
+		const after = chordRest ? chordRest.measureIndex : this.doc.score.measures.length - 1
+		const run = () => {
+			this.editor.insertMeasure(after)
+			const first = this.editor.voiceChords(0, after + 1, 0)[0]
+			return first ? this.editor.locator(first) : this.selection
+		}
+		run.withoutSelection = true
+		this.edit(run)
+	}
+
+	async deleteMeasure() {
+		const chordRest = this.selectedChord()
+		if (!chordRest) { this.toast('Bitte zuerst eine Note im Takt antippen'); return }
+		const number = this.doc.score.measures[chordRest.measureIndex].number
+		const answer = await choiceDialog(this.root, 'Takt löschen', `Takt ${number} in allen Stimmen löschen?`, [[false, 'Abbrechen'], [true, 'Löschen', true]])
+		if (!answer) return
+		this.edit(() => {
+			this.editor.deleteMeasure(chordRest.measureIndex)
+			return { staff: chordRest.staff, measure: chordRest.measureIndex, voice: 0, index: 0, note: -1 }
+		})
+	}
+
+	async editTitle() {
+		const title = await promptDialog(this.root, 'Titel', 'Titel der Noten (leer = ohne Titel)', this.doc.score.title)
+		if (title === null || title === this.doc.score.title) return
+		const run = () => { this.editor.setTitle(title) }
+		run.withoutSelection = true
+		this.edit(run)
+	}
+
+	undo() {
+		if (!this.editor || !this.editor.undo()) return
+		this.afterEdit(this.selection)
+	}
+
+	redo() {
+		if (!this.editor || !this.editor.redo()) return
+		this.afterEdit(this.selection)
+	}
+
+	/** Keys of the edit mode; true when the key was used. */
+	onEditKey(e) {
+		const key = e.key
+		const ctrl = e.ctrlKey || e.metaKey
+		if (ctrl && !e.altKey) {
+			const lower = key.toLowerCase()
+			if (lower === 's') { if (!e.repeat) this.save(); return true }
+			if (lower === 'z') { if (e.shiftKey) this.redo(); else this.undo(); return true }
+			if (lower === 'y') { this.redo(); return true }
+			if (key === 'ArrowUp') { this.transpose(12); return true }
+			if (key === 'ArrowDown') { this.transpose(-12); return true }
+			return false
+		}
+		if (e.altKey) {
+			if (key === 'ArrowUp') { this.moveInChord(1); return true }
+			if (key === 'ArrowDown') { this.moveInChord(-1); return true }
+			return false
+		}
+		switch (key) {
+		case 'Escape':
+			if (this.isFullscreen()) return false
+			if (this.selection) { this.selection = null; this.updateEditBar(); this.draw() } else this.stopEditing()
+			return true
+		case 'ArrowLeft': this.moveSelection(-1); return true
+		case 'ArrowRight': this.moveSelection(1); return true
+		case 'ArrowUp': this.transpose(1); return true
+		case 'ArrowDown': this.transpose(-1); return true
+		case 'Delete': case 'Backspace': case '0': this.removeSelected(); return true
+		case '.': this.edit(() => this.editor.toggleDot(this.selection)); return true
+		default:
+		}
+		if (e.repeat) return false
+		const lower = key.toLowerCase()
+		if (lower === 't') { this.edit(() => this.editor.toggleTie(this.selection)); return true }
+		if (lower === 'j') { this.edit(() => this.editor.respell(this.selection)); return true }
+		if (key >= '1' && key <= '7' && key.length === 1) { this.setDuration([64, 32, 16, 8, 4, 2, 1][Number(key) - 1]); return true }
+		const step = 'cdefgahb'.indexOf(lower)
+		if (step >= 0 && key.length === 1) { this.enterLetter(Math.min(6, step), e.shiftKey || this.chordMode); return true }
+		return false
+	}
+
+	updateEditBar() {
+		if (!this.editBar || this.editBar.hidden) return
+		const chordRest = this.selectedChord()
+		const dirty = !!(this.editor && this.editor.dirty())
+		this.undoButton.disabled = !(this.editor && this.editor.canUndo())
+		this.redoButton.disabled = !(this.editor && this.editor.canRedo())
+		this.saveButton.disabled = this.saving || !dirty
+		this.saveButton.classList.toggle('nl-accent', dirty && !this.saving)
+		this.chordButton.classList.toggle('nl-accent', this.chordMode)
+		for (const x of this.durationButtons) x.classList.toggle('nl-accent', !!chordRest && !chordRest.measureRest && Number(x.dataset.value) === chordRest.value)
+		this.dotButton.classList.toggle('nl-accent', !!chordRest && chordRest.dots > 0)
+		const parts = []
+		if (chordRest) {
+			const score = this.doc.score
+			if (score.staves.length > 1) {
+				const staff = score.staves[chordRest.staff]
+				let name = staff.name
+				for (let s = chordRest.staff; !name && s >= 0; s--) if (score.staves[s].part === staff.part) name = score.staves[s].name
+				parts.push(name || `Zeile ${chordRest.staff + 1}`)
+			}
+			parts.push(`Takt ${score.measures[chordRest.measureIndex].number}`)
+			if (chordRest.voice > 0) parts.push(`Stimme ${chordRest.voice + 1}`)
+			const length = chordRest.measureRest ? 'Taktpause' : (DURATION_NAMES[chordRest.value] || '') + (chordRest.dots ? ' punktiert' : '') + (chordRest.tuplet ? ' (Triole)' : '')
+			const selected = this.editor.noteOf(chordRest, this.selection)
+			const notes = chordRest.rest ? (chordRest.measureRest ? '' : 'Pause') : (selected ? [selected] : [...chordRest.notes].reverse()).map(n => noteName(n.pitch, n.tpc)).join(' ')
+			parts.push(`<b>${escapeHtml([notes, length].filter(Boolean).join(' · '))}</b>`)
+		} else parts.push('Note oder Pause antippen')
+		if (this.saving) parts.push('wird gespeichert …')
+		else if (dirty) parts.push('ungespeichert')
+		this.editStatus.innerHTML = parts.join('  ·  ')
+		this.refreshInfo()
+	}
+
+	/** Marks the selected chord or rest (and the selected note). */
+	drawSelection() {
+		if (!this.editing) return
+		const chordRest = this.selectedChord()
+		if (!chordRest) return
+		const box = chordBox(this.doc.engraver, chordRest, this.editor.noteOf(chordRest, this.selection))
+		if (!box) return
+		const c = this.canvas.getContext('2d')
+		for (const part of this.shownParts) {
+			const middle = (box.staffTop + box.staffBottom) / 2
+			if (part.page !== box.page || middle < part.top || middle > part.bottom) continue
+			const scaleY = part.height / (part.bottom - part.top)
+			const y = r => part.y + (r - part.top) * scaleY
+			const x = r => part.x + r * part.width
+			c.save()
+			c.fillStyle = 'rgba(20,112,196,.12)'
+			c.strokeStyle = 'rgba(20,112,196,.9)'
+			c.lineWidth = 2
+			roundRect(c, x(box.left), y(box.top), x(box.right) - x(box.left), y(box.bottom) - y(box.top), 6)
+			c.fill(); c.stroke()
+			// A single note of a chord is marked on its own.
+			if (chordRest.notes.length > 1 && box.notes.length === 1) {
+				const note = box.notes[0]
+				c.fillStyle = 'rgba(20,112,196,.45)'
+				c.beginPath()
+				c.ellipse(x(note.x), y(note.y), Math.max(5, note.rx * part.width), Math.max(4, note.ry * scaleY), 0, 0, Math.PI * 2)
+				c.fill()
+			}
+			c.restore()
+		}
+	}
+
+	/** Asks what to do with unsaved changes; true when the caller may go on (saved or dropped). */
+	async keepOrDiscard() {
+		const answer = await choiceDialog(this.root, 'Ungespeicherte Änderungen', 'Die Änderungen an den Noten sind noch nicht gespeichert.', [
+			[null, 'Abbrechen'], ['discard', 'Verwerfen'], ['save', 'Speichern', true],
+		])
+		if (answer === 'discard') return true
+		if (answer === 'save') return this.save()
+		return false
+	}
+
+	/** Saves the edited score as a new version; true on success. */
+	async save(force = false) {
+		if (!this.editor || !this.onSave || this.saving) return false
+		if (!this.editor.dirty()) return true
+		const file = this.files[this.fileIndex]
+		const doc = this.doc, editor = this.editor
+		this.saving = true
+		this.updateEditBar()
+		this.showBanner('Wird gespeichert …', true)
+		try {
+			const text = editor.text()
+			const extra = {}
+			if (doc.archive) {
+				const thumbnail = await this.thumbnail(doc)
+				if (thumbnail) extra['Thumbnails/thumbnail.png'] = thumbnail
+			}
+			const bytes = await doc.fileWithScore(text, extra)
+			let result
+			try {
+				result = await this.onSave(file, bytes, force ? null : (file.version ?? null))
+			} catch (e) {
+				const message = e && e.message ? e.message : String(e)
+				if (force || !message.includes('neuere Version')) throw new Error(message)
+				this.saving = false
+				this.hideBanner()
+				const answer = await choiceDialog(this.root, 'Inzwischen geändert', 'Jemand anderes hat die Datei inzwischen gespeichert. '
+					+ 'Trotzdem deinen Stand als neueste Version speichern? Die andere Version bleibt erhalten.', [[false, 'Abbrechen'], [true, 'Trotzdem speichern', true]])
+				return answer ? this.save(true) : false
+			}
+			if (result) {
+				if (result.version !== undefined) file.version = result.version
+				if (result.url) file.url = result.url
+			}
+			doc.data = bytes
+			if (this.editor === editor) editor.saved = text
+			this.hideBanner()
+			this.toast(result && result.version ? `Gespeichert (Version ${result.version})` : 'Gespeichert')
+			return true
+		} catch (e) {
+			console.error(e)
+			this.hideBanner()
+			this.toast('Speichern fehlgeschlagen: ' + (e && e.message ? e.message : e), true)
+			return false
+		} finally {
+			this.saving = false
+			this.updateEditBar()
+		}
+	}
+
+	/** First page as PNG for the archive's thumbnail. */
+	async thumbnail(doc) {
+		try {
+			const canvas = await doc.renderPage(0, 600)
+			const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
+			return blob ? new Uint8Array(await blob.arrayBuffer()) : null
+		} catch (e) {
+			return null
+		}
+	}
+
 	// ---- settings and camera ------------------------------------------------------------------------------
 
 	async showSettings() {
@@ -878,7 +1342,10 @@ export class Reader {
 		this.camera.start()
 	}
 
-	close() {
+	/** Closes the reader; unsaved changes are saved or dropped first, as the user decides. */
+	async close() {
+		if (this.editor && this.editor.dirty() && !(await this.keepOrDiscard())) return
+		this.editor = null
 		this.exitFullscreen()
 		this.onClose()
 	}
@@ -912,6 +1379,10 @@ function pedalDirection(key) {
 
 function rangeLabel(range) {
 	return range.first === range.last ? `${range.first + 1}` : `${range.first + 1}–${range.last + 1}`
+}
+
+function escapeHtml(text) {
+	return text.replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch])
 }
 
 function roundRect(c, x, y, width, height, radius) {
