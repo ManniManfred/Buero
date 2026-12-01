@@ -115,14 +115,18 @@ export function tupfer_ask(frameId) {
 
 // Noten-Ansicht (crates/web/notenleser/, liegt als eigener Ordner in dist/): wird erst
 // beim ersten Öffnen geladen. Nur eine Ansicht zugleich; notenleser_close baut sie ab.
-// onSave(id, bytes, basis) liefert ein Promise mit {version, url} (siehe notenleser.rs).
+// onSave(id, bytes, basis) liefert ein Promise mit {version, url} (siehe notenleser.rs); null = nur lesen.
+// startJson: {parts, quiet, play} für das erste Lied oder ""; linkFor(id, partsJson, quiet) liefert die
+// Adresse eines Links auf das Lied mit diesen Stimmen (partsJson "null" = alle), null = kein Link.
 let notenleserView = null;
 let notenleserRequest = 0;
 
-export function notenleser_open(root, filesJson, index, soundBase, version, onFileChange, onClose, onError, onSave) {
+export function notenleser_open(root, filesJson, index, soundBase, version, onFileChange, onClose, onError, onSave, startJson, linkFor) {
   notenleser_close();
   const request = ++notenleserRequest;
-  import(new URL("notenleser/index.js", document.baseURI).href)
+  // Freigabeseiten (/s/<token>) liegen eine Ebene tiefer; die Ansicht liegt neben index.html
+  const base = location.pathname.startsWith("/s/") ? new URL("/", location.href) : document.baseURI;
+  import(new URL("notenleser/index.js", base).href)
     .then((m) => {
       if (request !== notenleserRequest) return;
       notenleserView = m.open(root, {
@@ -132,8 +136,12 @@ export function notenleser_open(root, filesJson, index, soundBase, version, onFi
         version,
         onFileChange: (id) => onFileChange(id),
         onClose: () => onClose(),
-        onSave: (id, bytes, basis) =>
-          onSave(id, bytes, basis === null || basis === undefined ? -1 : basis).then((json) => JSON.parse(json)),
+        onSave: typeof onSave === "function"
+          ? (id, bytes, basis) =>
+              onSave(id, bytes, basis === null || basis === undefined ? -1 : basis).then((json) => JSON.parse(json))
+          : null,
+        start: startJson ? JSON.parse(startJson) : null,
+        linkFor: typeof linkFor === "function" ? (id, parts, quiet) => linkFor(id, JSON.stringify(parts), quiet) : null,
       });
     })
     .catch((e) => {
@@ -182,7 +190,9 @@ extern "C" {
         on_file_change: &js_sys::Function,
         on_close: &js_sys::Function,
         on_error: &js_sys::Function,
-        on_save: &js_sys::Function,
+        on_save: &JsValue,
+        start_json: &str,
+        link_for: &JsValue,
     );
     pub fn notenleser_close();
     pub fn notenleser_request_close() -> bool;

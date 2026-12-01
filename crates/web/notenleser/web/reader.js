@@ -17,6 +17,41 @@ const ACCENT = '#c49848'
 const MAX_VOICE = 6
 const PLAYBACK_SPEEDS = [50, 75, 100, 125]
 const PAGE_CACHE = 8
+const QUIET_OTHERS = 0.35
+
+/** Name for comparing part names: lower case, only letters and digits. */
+function partKey(name) { return String(name).toLowerCase().normalize('NFC').replace(/[^\p{L}\p{N}]/gu, '') }
+
+/**
+ * Parts named in a link: a number counts the parts from 1, a name matches the part's name (letters and digits,
+ * case ignored) exactly, else as its beginning, else anywhere in it. Returns the set of part ids.
+ */
+export function matchParts(parts, wanted) {
+	const chosen = new Set()
+	for (const w of wanted) {
+		if (/^\d+$/.test(w)) {
+			const part = parts[Number(w) - 1]
+			if (part) chosen.add(part.part)
+			continue
+		}
+		const key = partKey(w)
+		if (!key) continue
+		const tests = [n => n === key, n => n.startsWith(key), n => n.includes(key)]
+		for (const test of tests) {
+			const found = parts.filter(p => test(partKey(p.name)))
+			if (found.length > 0) { found.forEach(p => chosen.add(p.part)); break }
+		}
+	}
+	return chosen
+}
+
+/** How a link names the chosen parts: by name if that finds exactly this part, else by number. */
+export function partTokens(parts, chosen) {
+	return parts.filter(p => chosen.has(p.part)).map(p => {
+		const byName = matchParts(parts, [p.name])
+		return byName.size === 1 && byName.has(p.part) && !p.name.includes(',') && !/^\d+$/.test(p.name.trim()) ? p.name : String(parts.indexOf(p) + 1)
+	})
+}
 
 /**
  * Full-screen score reader. Platform services are injected:
@@ -30,9 +65,14 @@ const PAGE_CACHE = 8
  *   onClose():                 the close button was pressed
  *   onSave(file, bytes, basis): saves an edited file (basis: the version it was edited from, null = save
  *                              anyway); resolves with {version, url}. Without it the editor is not offered.
+ *   start:    for the first score (e.g. from a link): {parts: ['Tenor', '2'], quiet, play} plays only these
+ *             parts (names or numbers from 1, see matchParts), the others quietly with quiet, and starts
+ *             playing with play (if the browser allows it, otherwise ▶ is offered).
+ *   linkFor(file, parts, quiet): address of a link that opens the file with these parts (null = all); with it
+ *             the parts dialog offers to copy such a link.
  */
 export class Reader {
-	constructor(root, { files, index = 0, settings, fontUrl, soundUrl = null, version, onFileChange, onClose, onSave = null }) {
+	constructor(root, { files, index = 0, settings, fontUrl, soundUrl = null, version, onFileChange, onClose, onSave = null, start = null, linkFor = null }) {
 		this.root = root
 		this.settingsStore = settings
 		this.settings = settings.load()
@@ -42,6 +82,10 @@ export class Reader {
 		this.onFileChange = onFileChange || (() => {})
 		this.onClose = onClose || (() => {})
 		this.onSave = onSave
+		this.start = start
+		this.linkFor = linkFor
+		this.playHint = false
+		this.linkVoice = null // own voice setting while a link highlights its part instead
 		this.editor = null // ScoreEditor of the open score while it is (or was) edited
 		this.editing = false
 		this.selection = null // locator of the selected chord or rest (see ScoreEditor)
@@ -216,7 +260,8 @@ export class Reader {
 
 	hideControls() {
 		clearTimeout(this.hideControlsTimer)
-		if (this.root.querySelector('.nl-dialog') || !this.doc) return
+		// While ▶ is offered after opening a link, it stays in reach.
+		if (this.root.querySelector('.nl-dialog') || !this.doc || this.playHint) return
 		this.overlay.classList.add('nl-faded')
 	}
 
@@ -446,6 +491,9 @@ export class Reader {
 			if (startAtEnd) await this.nav.goToEnd()
 			this.player = new AudioPlayer(doc.score, this.soundBank)
 			this.player.onLoading = () => this.showBanner('Instrumente werden geladen …', true)
+			const start = this.start
+			this.start = null
+			if (start) this.applyStartParts(start)
 			this.updateToolButtons()
 			this.showControls()
 			await this.render()
@@ -454,6 +502,7 @@ export class Reader {
 			this.updateWakeLock()
 			this.refreshInfo()
 			this.showBanner(this.files.length > 1 ? `${file.name}\n${this.positionLabel(' / ')}` : file.name)
+			if (start && start.play) await this.autoPlay()
 		} catch (e) {
 			if (token !== this.openToken) return
 			console.error(e)
@@ -487,6 +536,8 @@ export class Reader {
 		this.range = null
 		this.rangeFirst = null
 		this.mix = null
+		this.playHint = false
+		if (this.linkVoice !== null) { this.settings.voice = this.linkVoice; this.linkVoice = null }
 		this.editor = null
 		this.selection = null
 		this.pageCache.clear()
@@ -750,6 +801,7 @@ export class Reader {
 
 	async togglePlayback() {
 		if (!this.player) return
+		if (this.playHint) { this.playHint = false; this.hideBanner() }
 		if (this.player.playing) { this.stopPlayback(); return }
 		if (this.rangeFirst !== null) this.cancelRangeSelection()
 		const selected = this.editing ? this.selectedChord() : null
@@ -775,7 +827,52 @@ export class Reader {
 		this.cursorFrame = requestAnimationFrame(tick)
 	}
 
+	/**
+	 * Starts playing right after opening (from a link). Browsers only allow sound after the page was tapped or
+	 * clicked; before that ▶ is offered instead (AudioContext.resume would wait for the first tap).
+	 */
+	async autoPlay() {
+		const activation = navigator.userActivation
+		if (!activation || !activation.hasBeenActive) {
+			this.playHint = true
+			this.showControls()
+			this.showBanner(this.mix ? '▶ antippen zum Abspielen\n' + this.mixLabel() : '▶ antippen zum Abspielen', true)
+			return
+		}
+		await this.togglePlayback()
+	}
+
 	// ---- parts to play -----------------------------------------------------------------------------------
+
+	/** Applies the parts asked for when opening (see start in the constructor). */
+	applyStartParts(start) {
+		const wanted = (start.parts || []).map(p => String(p).trim()).filter(Boolean)
+		if (wanted.length === 0) return
+		const score = this.doc.score
+		const parts = scoreParts(score)
+		const chosen = matchParts(parts, wanted)
+		if (chosen.size === 0) { this.toast(`Stimme „${wanted.join(', ')}“ gibt es hier nicht – es spielen alle Stimmen`, true); return }
+		if (chosen.size === parts.length) return
+		this.mix = { parts: chosen, others: start.quiet ? QUIET_OTHERS : 0 }
+		// One part: highlight its (first) staff as well – only for now, the setting stays as it is.
+		if (chosen.size === 1) {
+			const staff = score.staves.findIndex(s => chosen.has(s.part))
+			if (staff >= 0) { this.linkVoice = this.settings.voice; this.settings.voice = staff + 1 }
+		}
+	}
+
+	/** Copies a link that opens the current score with these parts (null = all). */
+	async copyPartsLink(chosen, quiet) {
+		const parts = scoreParts(this.doc.score)
+		const names = chosen && chosen.size < parts.length ? partTokens(parts, chosen) : null
+		const url = this.linkFor(this.files[this.fileIndex], names, quiet)
+		try {
+			await navigator.clipboard.writeText(url)
+			this.toast('Link kopiert')
+		} catch (e) {
+			await promptDialog(this.root, 'Link', 'Link zum Kopieren:', url)
+		}
+	}
 
 	mixLabel() {
 		const names = scoreParts(this.doc.score).filter(p => this.mix.parts.has(p.part)).map(p => p.name)
@@ -787,7 +884,8 @@ export class Reader {
 		if (!this.player || !this.doc.score) return
 		const score = this.doc.score
 		const own = this.settings.voice > 0 && this.settings.voice <= score.staves.length ? score.staves[this.settings.voice - 1].part : -1
-		const result = await showPartsDialog(this.root, scoreParts(score), this.mix, own)
+		const link = this.linkFor ? (chosen, quiet) => this.copyPartsLink(chosen, quiet) : null
+		const result = await showPartsDialog(this.root, scoreParts(score), this.mix, own, link)
 		if (!result) return
 		this.mix = result.mix
 		this.updatePlayButton()
@@ -1299,6 +1397,7 @@ export class Reader {
 			maxVoice: MAX_VOICE, speeds: PLAYBACK_SPEEDS, version: this.versionLabel(),
 		})
 		if (!result) return
+		this.linkVoice = null
 		const voiceChanged = result.voice !== this.settings.voice
 		const cameraTurnedOn = result.cameraGestures && !this.settings.cameraGestures
 		this.saveSettings(result)

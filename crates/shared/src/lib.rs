@@ -405,6 +405,9 @@ pub struct PublicShare {
     pub allow_upload: bool,
     pub expires_at: Option<i64>,
     pub documents: Vec<PublicDocument>,
+    /// Klänge für die Wiedergabe in der Noten-Ansicht vorhanden (sonst synthetisch)
+    #[serde(default)]
+    pub notenleser_sounds: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -273,6 +273,7 @@ pub async fn public_get(
         allow_upload: row.allow_upload,
         expires_at: row.expires_at,
         documents: docs,
+        notenleser_sounds: st.config.notenleser_sounds_dir.join("0.wav").is_file(),
     }))
 }
 

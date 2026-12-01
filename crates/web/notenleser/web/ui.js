@@ -107,10 +107,10 @@ export function showSettingsDialog(root, settings, { maxVoice, speeds, version }
 
 /**
  * Chooses the parts to play. parts: [{part, name}]; current: {parts: Set, others} or null for all parts;
- * ownPart: the part of the highlighted own voice or -1. Resolves with {mix} (mix null for all parts),
- * or null when cancelled.
+ * ownPart: the part of the highlighted own voice or -1; onLink(chosen: Set, quiet): copies a link to the
+ * ticked parts (button only with it). Resolves with {mix} (mix null for all parts), or null when cancelled.
  */
-export function showPartsDialog(root, parts, current, ownPart) {
+export function showPartsDialog(root, parts, current, ownPart, onLink = null) {
 	const selected = current ? current.parts : new Set(parts.map(p => p.part))
 	const boxes = parts.map(p => el('input', { type: 'checkbox', value: String(p.part), checked: selected.has(p.part) }))
 	const others = current && current.others > 0 ? 'quiet' : 'mute'
@@ -122,6 +122,13 @@ export function showPartsDialog(root, parts, current, ownPart) {
 			ownPart >= 0 ? el('button', {
 				class: 'nl-button', type: 'button', onclick: () => boxes.forEach(b => { b.checked = Number(b.value) === ownPart }),
 			}, 'Nur meine Stimme') : null,
+			onLink ? el('button', {
+				class: 'nl-button', type: 'button', title: 'Link, der diese Noten mit den angehakten Stimmen öffnet',
+				onclick: () => {
+					const chosen = new Set(boxes.filter(b => b.checked).map(b => Number(b.value)))
+					if (chosen.size > 0) onLink(chosen, new FormData(form).get('others') === 'quiet')
+				},
+			}, '🔗 Link kopieren') : null,
 		]),
 		el('h4', {}, 'Andere Stimmen'),
 		el('div', { class: 'nl-options' }, [['mute', 'Stumm'], ['quiet', 'Leise mitspielen']].map(([value, label]) => el('label', { class: 'nl-option' }, [

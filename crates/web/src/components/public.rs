@@ -2,13 +2,26 @@
 // Copyright (C) 2026 Manfred Roßkamp
 
 //! Öffentliche Seite eines Freigabelinks (`/s/<token>`), ohne Anmeldung.
+//!
+//! MuseScore-Dateien (`.mscz`, `.mscx`) lassen sich hier direkt in der Noten-Ansicht
+//! abspielen. Der Link kann sagen, was gespielt wird (siehe [`LinkStart`]):
+//! `/s/<token>?noten=<id>&stimme=Tenor,2&andere=leise` öffnet das Lied, spielt nur die
+//! genannten Stimmen (Name oder Nummer ab 1; die übrigen stumm bzw. leise) und beginnt
+//! gleich mit der Wiedergabe, soweit der Browser das ohne Antippen erlaubt.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use gloo_net::http::Request;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use serde::Serialize;
 use shared::{ApiError, PublicDocument, PublicShare, ShareKey, ShareUnlock};
+use wasm_bindgen::prelude::*;
 
+use crate::components::notenleser::{is_score, natural_cmp};
 use crate::icons::{Icon, KindIcon};
+use crate::js::{notenleser_close, notenleser_open};
 use crate::util::{format_date, format_size, format_ts};
 
 #[derive(Clone, PartialEq)]
@@ -21,6 +34,130 @@ enum PState {
 
 fn enc(s: &str) -> String {
     String::from(js_sys::encode_uri_component(s))
+}
+
+/// Prozent-Kodierung eines Parameters auflösen (`+` = Leerzeichen)
+fn dec(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < b.len() => {
+                let hex = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok());
+                match hex {
+                    Some(x) => {
+                        out.push(x);
+                        i += 2;
+                    }
+                    None => out.push(b'%'),
+                }
+            }
+            x => out.push(x),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Was ein Link für die Noten-Ansicht vorgibt (Parameter der Adresse)
+#[derive(Clone, Debug, Default, PartialEq)]
+struct LinkStart {
+    /// `noten=<id>`: dieses Lied öffnen
+    doc: Option<i64>,
+    /// `stimme=Tenor,2` (auch mehrfach): nur diese Stimmen spielen, Name oder Nummer ab 1
+    parts: Vec<String>,
+    /// `andere=leise`: die übrigen Stimmen leise mitspielen statt stumm
+    quiet: bool,
+    /// gleich abspielen (`abspielen=0` schaltet das ab)
+    play: bool,
+}
+
+impl LinkStart {
+    /// Aus dem Query-Teil der Adresse (`?noten=…`); `None`, wenn er nichts zu den Noten sagt
+    fn parse(search: &str) -> Option<Self> {
+        let mut l = LinkStart { play: true, ..Default::default() };
+        let mut any = false;
+        for pair in search.trim_start_matches('?').split('&').filter(|p| !p.is_empty()) {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            match dec(k).as_str() {
+                "noten" => {
+                    l.doc = v.trim().parse().ok();
+                    any = true;
+                }
+                "stimme" | "stimmen" => {
+                    l.parts.extend(v.split(',').map(dec).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()));
+                    any = true;
+                }
+                "andere" => l.quiet = matches!(dec(v).to_lowercase().as_str(), "leise" | "quiet"),
+                "abspielen" => l.play = !matches!(v, "0" | "nein" | "false"),
+                _ => {}
+            }
+        }
+        any.then_some(l)
+    }
+
+    /// Query-Teil eines Links auf ein Lied mit diesen Stimmen (`None` = alle)
+    fn query(doc: i64, parts: Option<&[String]>, quiet: bool) -> String {
+        let mut q = format!("?noten={doc}");
+        if let Some(parts) = parts.filter(|p| !p.is_empty()) {
+            q.push_str("&stimme=");
+            q.push_str(&parts.iter().map(|p| enc(p)).collect::<Vec<_>>().join(","));
+            if quiet {
+                q.push_str("&andere=leise");
+            }
+        }
+        q
+    }
+}
+
+/// Noten-Ansicht über der Freigabeseite: offen mit diesem Start
+#[derive(Clone, Debug, PartialEq)]
+struct ScoreStart {
+    doc: i64,
+    parts: Vec<String>,
+    quiet: bool,
+    play: bool,
+}
+
+/// Lied in der Noten-Ansicht (wie in notenleser.rs, ohne Bearbeiten)
+#[derive(Serialize)]
+struct Song {
+    id: i64,
+    name: String,
+    url: String,
+    version: i64,
+}
+
+#[derive(Serialize)]
+struct StartJson<'a> {
+    parts: &'a [String],
+    quiet: bool,
+    play: bool,
+}
+
+/// Lied, das ein Link öffnen soll: das genannte, sonst (nur Stimmen genannt) das erste
+fn link_target(l: &LinkStart, scores: &[PublicDocument]) -> Option<i64> {
+    match l.doc {
+        Some(id) => scores.iter().any(|d| d.id == id).then_some(id),
+        None => scores.first().map(|d| d.id),
+    }
+}
+
+/// MuseScore-Dateien einer Freigabe, nach Titel sortiert
+fn scores_of(p: &PublicShare) -> Vec<PublicDocument> {
+    let mut v: Vec<PublicDocument> = p.documents.iter().filter(|d| is_score(&d.original_filename)).cloned().collect();
+    v.sort_by(|a, b| natural_cmp(&a.title, &b.title));
+    v
+}
+
+fn set_query(q: &str) {
+    let w = window();
+    let path = w.location().pathname().unwrap_or_default();
+    if let Ok(h) = w.history() {
+        let _ = h.replace_state_with_url(&JsValue::NULL, "", Some(&format!("{path}{q}")));
+    }
 }
 
 fn session_key(token: &str) -> String {
@@ -47,6 +184,9 @@ pub fn PublicPage(token: String) -> impl IntoView {
     );
     let state = RwSignal::new(PState::Loading);
     let message = RwSignal::new(None::<(String, bool)>);
+    // Vorgabe aus dem Link; wird beim ersten Laden der Freigabe eingelöst
+    let link = StoredValue::new(LinkStart::parse(&window().location().search().unwrap_or_default()));
+    let score = RwSignal::new(None::<ScoreStart>);
 
     let base = move || format!("/api/public/shares/{}", enc(&token.get_value()));
     let key_q = move || {
@@ -69,6 +209,13 @@ pub fn PublicPage(token: String) -> impl IntoView {
             };
             if let PState::Ready(p) = &s {
                 document().set_title(&format!("{} – Büro", p.title));
+                if let Some(l) = link.get_value() {
+                    link.set_value(None);
+                    match link_target(&l, &scores_of(p)) {
+                        Some(doc) => score.set(Some(ScoreStart { doc, parts: l.parts, quiet: l.quiet, play: l.play })),
+                        None => message.set(Some(("Die Noten aus dem Link gibt es in dieser Freigabe nicht.".into(), true))),
+                    }
+                }
             }
             state.set(s);
         });
@@ -91,8 +238,15 @@ pub fn PublicPage(token: String) -> impl IntoView {
                 }.into_any(),
                 PState::NeedPassword => view! { <Unlock token=token key=key on_done=Callback::new(move |_| load()) /> }.into_any(),
                 PState::Ready(p) => view! {
-                    <ShareView p=p token=token key_q=Callback::new(move |_| key_q()) message=message reload=Callback::new(move |_| load()) />
+                    <ShareView p=p token=token key_q=Callback::new(move |_| key_q()) message=message
+                        reload=Callback::new(move |_| load()) score=score />
                 }.into_any(),
+            }}
+            {move || match (score.get(), state.get_untracked()) {
+                (Some(start), PState::Ready(p)) => Some(view! {
+                    <PublicScore p=p start=start token=token key_q=Callback::new(move |_| key_q()) score=score message=message />
+                }),
+                _ => None,
             }}
         </div>
     }
@@ -151,6 +305,7 @@ fn ShareView(
     key_q: Callback<(), String>,
     message: RwSignal<Option<(String, bool)>>,
     reload: Callback<()>,
+    score: RwSignal<Option<ScoreStart>>,
 ) -> impl IntoView {
     // endpoint: "file" oder "thumbnail"
     let file_url = move |id: i64, endpoint: &str, extra: &str| {
@@ -271,6 +426,15 @@ fn ShareView(
                                 </span>
                             </div>
                             <div class="public-actions">
+                                {is_score(&d.original_filename).then(|| {
+                                    let id = d.id;
+                                    view! {
+                                        <button class="primary" title="Noten ansehen und abspielen"
+                                            on:click=move |_| score.set(Some(ScoreStart { doc: id, parts: vec![], quiet: false, play: true }))>
+                                            <Icon name="noten" />"Abspielen"
+                                        </button>
+                                    }
+                                })}
                                 <a class="button" href=open target="_blank" rel="noopener"><Icon name="external" />"Öffnen"</a>
                                 <a class="button" href=download><Icon name="download" />"Herunterladen"</a>
                             </div>
@@ -280,5 +444,112 @@ fn ShareView(
             </ul>
             {(p.is_collection && p.documents.is_empty()).then(|| view! { <p class="muted center">"Diese Sammlung ist noch leer."</p> })}
         </main>
+    }
+}
+
+/// Noten-Ansicht über der Freigabeseite: alle MuseScore-Dateien der Freigabe (nach Titel),
+/// beginnend mit `start.doc`. Die Adresse zeigt das offene Lied (`?noten=<id>`), damit sie sich
+/// als Link weitergeben lässt; der Stimmen-Dialog kopiert auf Wunsch einen Link mit Stimmen.
+#[component]
+fn PublicScore(
+    p: PublicShare,
+    start: ScoreStart,
+    token: StoredValue<String>,
+    key_q: Callback<(), String>,
+    score: RwSignal<Option<ScoreStart>>,
+    message: RwSignal<Option<(String, bool)>>,
+) -> impl IntoView {
+    let root = NodeRef::<leptos::html::Div>::new();
+    let alive = Arc::new(AtomicBool::new(true));
+    let alive_cleanup = alive.clone();
+    let scores = scores_of(&p);
+    let index = scores.iter().position(|d| d.id == start.doc).unwrap_or(0);
+    let base = format!("/api/public/shares/{}/documents", enc(&token.get_value()));
+    let k = key_q.run(());
+    let songs: Vec<Song> = scores
+        .iter()
+        .map(|d| Song {
+            id: d.id,
+            name: d.title.clone(),
+            url: format!("{base}/{}/file?v={}{}", d.id, d.updated_at, if k.is_empty() { String::new() } else { format!("&{k}") }),
+            version: 0,
+        })
+        .collect();
+    let json = serde_json::to_string(&songs).unwrap_or_else(|_| "[]".into());
+    let start_json = serde_json::to_string(&StartJson { parts: &start.parts, quiet: start.quiet, play: start.play })
+        .unwrap_or_default();
+    let sounds = if p.notenleser_sounds { "/notenleser/sounds/".to_string() } else { String::new() };
+    let first = start.doc;
+    if start.parts.is_empty() {
+        set_query(&LinkStart::query(first, None, false));
+    }
+
+    Effect::new(move |done: Option<bool>| {
+        if done == Some(true) {
+            return true;
+        }
+        let Some(el) = root.get() else { return false };
+        let alive = alive.clone();
+        // Liedwechsel: Adresse auf das neue Lied (ohne Stimmen, die galten dem ersten)
+        let on_change = Closure::<dyn FnMut(f64)>::new(move |id: f64| {
+            let id = id as i64;
+            if alive.load(Ordering::Relaxed) && id != first {
+                set_query(&LinkStart::query(id, None, false));
+            }
+        });
+        let on_close = Closure::<dyn FnMut()>::new(move || score.set(None));
+        let on_error = Closure::<dyn FnMut(String)>::new(move |e: String| {
+            message.set(Some((e, true)));
+            score.set(None);
+        });
+        let link_for = Closure::<dyn FnMut(f64, String, bool) -> String>::new(move |id: f64, parts: String, quiet: bool| {
+            let parts: Option<Vec<String>> = serde_json::from_str(&parts).ok().flatten();
+            let origin = window().location().origin().unwrap_or_default();
+            format!("{origin}/s/{}{}", enc(&token.get_value()), LinkStart::query(id as i64, parts.as_deref(), quiet))
+        });
+        notenleser_open(
+            &el,
+            &json,
+            index,
+            &sounds,
+            crate::util::version(),
+            on_change.as_ref().unchecked_ref(),
+            on_close.as_ref().unchecked_ref(),
+            on_error.as_ref().unchecked_ref(),
+            &JsValue::NULL,
+            &start_json,
+            link_for.as_ref(),
+        );
+        // Leben so lange wie die Ansicht; nach notenleser_close ruft sie niemand mehr
+        on_change.forget();
+        on_close.forget();
+        on_error.forget();
+        link_for.forget();
+        true
+    });
+    on_cleanup(move || {
+        alive_cleanup.store(false, Ordering::Relaxed);
+        notenleser_close();
+        set_query("");
+    });
+
+    view! { <div class="notenleser-layer" node_ref=root></div> }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_params() {
+        assert_eq!(LinkStart::parse(""), None);
+        assert_eq!(LinkStart::parse("?key=x"), None);
+        let l = LinkStart::parse("?noten=12&stimme=Tenor,2&stimme=Horn%20in%20F&andere=leise").unwrap();
+        assert_eq!(l.doc, Some(12));
+        assert_eq!(l.parts, vec!["Tenor", "2", "Horn in F"]);
+        assert!(l.quiet && l.play);
+        let l = LinkStart::parse("?stimme=Bass&abspielen=0").unwrap();
+        assert_eq!((l.doc, l.play, l.quiet), (None, false, false));
+        assert_eq!(dec("S%C3%A4nger+1%2"), "Sänger 1%2");
     }
 }

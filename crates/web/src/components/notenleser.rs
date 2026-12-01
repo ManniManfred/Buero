@@ -80,7 +80,7 @@ async fn save(c: Ctx, id: i64, filename: &str, bytes: &js_sys::Uint8Array, basis
 }
 
 /// Titel natürlich vergleichen: „Lied 2“ vor „Lied 10“, Groß-/Kleinschreibung egal
-fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     fn chunks(s: &str) -> Vec<(bool, String)> {
         let mut out: Vec<(bool, String)> = Vec::new();
         for ch in s.to_lowercase().chars() {
@@ -238,7 +238,9 @@ pub fn NotenLeser() -> impl IntoView {
                 on_change.as_ref().unchecked_ref(),
                 on_close.as_ref().unchecked_ref(),
                 on_error.as_ref().unchecked_ref(),
-                on_save.as_ref().unchecked_ref(),
+                on_save.as_ref(),
+                "",
+                &JsValue::NULL,
             );
             // Leben so lange wie die Ansicht; nach notenleser_close ruft sie niemand mehr
             on_change.forget();

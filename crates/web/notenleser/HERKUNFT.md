@@ -50,6 +50,13 @@ Bei Fehlerkorrekturen im NotenLeser lassen sich diese Dateien einfach neu kopier
   Speichern (über `onSave`, Büro legt eine neue Version an) und Nachfrage bei
   ungespeicherten Änderungen.
 
+## Abspielen über Freigabelinks (nur in Büro)
+
+- `web/reader.js`: Option `start` ({parts, quiet, play}) wählt beim ersten Lied die Stimmen
+  (`matchParts`: Nummer oder Name) und startet die Wiedergabe, wenn der Browser es erlaubt
+  (sonst Hinweis „▶ antippen“); Option `linkFor` für „Link kopieren“ im Stimmen-Dialog (`web/ui.js`).
+- Die Freigabeseite (`crates/web/src/components/public.rs`) öffnet die Ansicht ohne `onSave`.
+
 ## Klänge
 
 Die Klänge der Wiedergabe (`sounds/*.wav`, ca. 23 MB, FluidR3Mono GM, MIT) liegen
