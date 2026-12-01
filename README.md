@@ -108,9 +108,11 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   lassen sich jederzeit widerrufen; Büro zählt die Aufrufe.
   MuseScore-Dateien lassen sich auf der Freigabeseite direkt **abspielen**
   („Abspielen“ öffnet die Noten-Ansicht, nur lesend). Der Link kann Lied und
-  Stimme vorgeben: `/s/<token>?noten=<id>&stimme=Tenor` (Stimmen per Name oder
-  Nummer ab 1, mehrere mit Komma; `&andere=leise` spielt die übrigen leise mit,
-  `&abspielen=0` startet nicht von selbst; ohne `noten` das erste Lied). Die
+  Stimme vorgeben: `/s/<token>?lied=Fasan+tot&stimme=Tenor`. Das Lied per Titel
+  oder Dateiname (Groß-/Kleinschreibung, Leerzeichen und `.mscz` egal; sonst
+  genügt der Anfang oder ein Teil) oder per `noten=<id>`; ohne beides das erste
+  Lied. Stimmen per Name oder Nummer ab 1, mehrere mit Komma; `&andere=leise`
+  spielt die übrigen leise mit, `&abspielen=0` startet nicht von selbst. Die
   Wiedergabe beginnt gleich, sobald der Browser es erlaubt – beim ersten Aufruf
   eines Links meist erst nach Antippen von ▶. Solche Links kopiert „🔗 Link
   kopieren“ im Stimmen-Dialog der Ansicht.

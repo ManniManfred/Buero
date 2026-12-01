@@ -5,7 +5,8 @@
 //!
 //! MuseScore-Dateien (`.mscz`, `.mscx`) lassen sich hier direkt in der Noten-Ansicht
 //! abspielen. Der Link kann sagen, was gespielt wird (siehe [`LinkStart`]):
-//! `/s/<token>?noten=<id>&stimme=Tenor,2&andere=leise` öffnet das Lied, spielt nur die
+//! `/s/<token>?lied=Fasan+tot&stimme=Tenor,2&andere=leise` öffnet das Lied (Titel oder
+//! Dateiname, siehe [`find_song`]; alternativ `noten=<id>`), spielt nur die
 //! genannten Stimmen (Name oder Nummer ab 1; die übrigen stumm bzw. leise) und beginnt
 //! gleich mit der Wiedergabe, soweit der Browser das ohne Antippen erlaubt.
 
@@ -66,6 +67,8 @@ fn dec(s: &str) -> String {
 struct LinkStart {
     /// `noten=<id>`: dieses Lied öffnen
     doc: Option<i64>,
+    /// `lied=<Titel oder Dateiname>`: dieses Lied öffnen (geht `noten` vor)
+    song: Option<String>,
     /// `stimme=Tenor,2` (auch mehrfach): nur diese Stimmen spielen, Name oder Nummer ab 1
     parts: Vec<String>,
     /// `andere=leise`: die übrigen Stimmen leise mitspielen statt stumm
@@ -86,6 +89,10 @@ impl LinkStart {
                     l.doc = v.trim().parse().ok();
                     any = true;
                 }
+                "lied" => {
+                    l.song = Some(dec(v).trim().to_string()).filter(|x| !x.is_empty());
+                    any = true;
+                }
                 "stimme" | "stimmen" => {
                     l.parts.extend(v.split(',').map(dec).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()));
                     any = true;
@@ -98,12 +105,17 @@ impl LinkStart {
         any.then_some(l)
     }
 
-    /// Query-Teil eines Links auf ein Lied mit diesen Stimmen (`None` = alle)
-    fn query(doc: i64, parts: Option<&[String]>, quiet: bool) -> String {
-        let mut q = format!("?noten={doc}");
+    /// Query-Teil eines Links auf ein Lied mit diesen Stimmen (`None` = alle). Das Lied
+    /// steht als `lied=<Titel>` darin, wenn der Titel genau dieses Lied findet (der Link
+    /// funktioniert dann auch nach neuem Hochladen), sonst als `noten=<id>`.
+    fn query(doc: i64, scores: &[PublicDocument], parts: Option<&[String]>, quiet: bool) -> String {
+        let mut q = match scores.iter().find(|d| d.id == doc) {
+            Some(d) if find_song(scores, &d.title).as_slice() == [doc] => format!("?lied={}", enc_param(&d.title)),
+            _ => format!("?noten={doc}"),
+        };
         if let Some(parts) = parts.filter(|p| !p.is_empty()) {
             q.push_str("&stimme=");
-            q.push_str(&parts.iter().map(|p| enc(p)).collect::<Vec<_>>().join(","));
+            q.push_str(&parts.iter().map(|p| enc_param(p)).collect::<Vec<_>>().join(","));
             if quiet {
                 q.push_str("&andere=leise");
             }
@@ -137,10 +149,54 @@ struct StartJson<'a> {
     play: bool,
 }
 
-/// Lied, das ein Link öffnen soll: das genannte, sonst (nur Stimmen genannt) das erste
+/// Parameter für einen Link: prozentkodiert, Leerzeichen als `+` (lesbarer)
+fn enc_param(s: &str) -> String {
+    enc(s).replace("%20", "+")
+}
+
+/// Name zum Vergleichen: klein, nur Buchstaben und Ziffern
+fn song_key(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Lieder zu einem Namen aus dem Link: Titel oder Dateiname (Endung egal, Groß-/Klein-
+/// schreibung, Leer- und Satzzeichen egal) – erst genau gleich, sonst am Anfang, sonst irgendwo.
+/// Liefert alle Treffer der ersten Stufe, die etwas findet (in der Reihenfolge von `scores`).
+fn find_song(scores: &[PublicDocument], name: &str) -> Vec<i64> {
+    let strip = |f: &str| {
+        let lower = f.to_lowercase();
+        match lower.rsplit_once('.') {
+            Some((stem, "mscz" | "mscx")) => stem.to_string(),
+            _ => lower,
+        }
+    };
+    let key = song_key(&strip(name));
+    if key.is_empty() {
+        return Vec::new();
+    }
+    let names: Vec<(i64, [String; 2])> =
+        scores.iter().map(|d| (d.id, [song_key(&d.title), song_key(&strip(&d.original_filename))])).collect();
+    let tests: [&dyn Fn(&str) -> bool; 3] = [&|n| n == key, &|n| n.starts_with(&key), &|n| n.contains(&key)];
+    for test in tests {
+        let found: Vec<i64> = names.iter().filter(|(_, n)| n.iter().any(|n| test(n))).map(|(id, _)| *id).collect();
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    Vec::new()
+}
+
+/// Lied, das ein Link öffnen soll: nach Name (`lied`), sonst nach ID (`noten`), sonst
+/// (nur Stimmen genannt) das erste. Findet ein Name mehrere, das erste davon.
 fn link_target(l: &LinkStart, scores: &[PublicDocument]) -> Option<i64> {
+    if let Some(name) = &l.song {
+        if let Some(id) = find_song(scores, name).first() {
+            return Some(*id);
+        }
+    }
     match l.doc {
         Some(id) => scores.iter().any(|d| d.id == id).then_some(id),
+        None if l.song.is_some() => None,
         None => scores.first().map(|d| d.id),
     }
 }
@@ -213,7 +269,13 @@ pub fn PublicPage(token: String) -> impl IntoView {
                     link.set_value(None);
                     match link_target(&l, &scores_of(p)) {
                         Some(doc) => score.set(Some(ScoreStart { doc, parts: l.parts, quiet: l.quiet, play: l.play })),
-                        None => message.set(Some(("Die Noten aus dem Link gibt es in dieser Freigabe nicht.".into(), true))),
+                        None => message.set(Some((
+                            match &l.song {
+                                Some(name) => format!("Das Lied „{name}“ gibt es in dieser Freigabe nicht."),
+                                None => "Die Noten aus dem Link gibt es in dieser Freigabe nicht.".into(),
+                            },
+                            true,
+                        ))),
                     }
                 }
             }
@@ -463,6 +525,7 @@ fn PublicScore(
     let alive = Arc::new(AtomicBool::new(true));
     let alive_cleanup = alive.clone();
     let scores = scores_of(&p);
+    let lookup = StoredValue::new(scores.clone());
     let index = scores.iter().position(|d| d.id == start.doc).unwrap_or(0);
     let base = format!("/api/public/shares/{}/documents", enc(&token.get_value()));
     let k = key_q.run(());
@@ -481,7 +544,7 @@ fn PublicScore(
     let sounds = if p.notenleser_sounds { "/notenleser/sounds/".to_string() } else { String::new() };
     let first = start.doc;
     if start.parts.is_empty() {
-        set_query(&LinkStart::query(first, None, false));
+        set_query(&LinkStart::query(first, &scores, None, false));
     }
 
     Effect::new(move |done: Option<bool>| {
@@ -494,7 +557,7 @@ fn PublicScore(
         let on_change = Closure::<dyn FnMut(f64)>::new(move |id: f64| {
             let id = id as i64;
             if alive.load(Ordering::Relaxed) && id != first {
-                set_query(&LinkStart::query(id, None, false));
+                set_query(&lookup.with_value(|s| LinkStart::query(id, s, None, false)));
             }
         });
         let on_close = Closure::<dyn FnMut()>::new(move || score.set(None));
@@ -505,7 +568,8 @@ fn PublicScore(
         let link_for = Closure::<dyn FnMut(f64, String, bool) -> String>::new(move |id: f64, parts: String, quiet: bool| {
             let parts: Option<Vec<String>> = serde_json::from_str(&parts).ok().flatten();
             let origin = window().location().origin().unwrap_or_default();
-            format!("{origin}/s/{}{}", enc(&token.get_value()), LinkStart::query(id as i64, parts.as_deref(), quiet))
+            let q = lookup.with_value(|s| LinkStart::query(id as i64, s, parts.as_deref(), quiet));
+            format!("{origin}/s/{}{q}", enc(&token.get_value()))
         });
         notenleser_open(
             &el,
@@ -551,5 +615,43 @@ mod tests {
         let l = LinkStart::parse("?stimme=Bass&abspielen=0").unwrap();
         assert_eq!((l.doc, l.play, l.quiet), (None, false, false));
         assert_eq!(dec("S%C3%A4nger+1%2"), "Sänger 1%2");
+        let l = LinkStart::parse("?lied=Fasan+tot&stimme=2").unwrap();
+        assert_eq!(l.song.as_deref(), Some("Fasan tot"));
+    }
+
+    fn doc(id: i64, title: &str, file: &str) -> PublicDocument {
+        PublicDocument {
+            id,
+            title: title.into(),
+            original_filename: file.into(),
+            kind: "other".into(),
+            mime: String::new(),
+            size: 0,
+            document_date: None,
+            updated_at: 0,
+            has_thumbnail: false,
+        }
+    }
+
+    #[test]
+    fn songs_by_name() {
+        let s = vec![
+            doc(1, "Fasan tot", "Fasan tot.mscz"),
+            doc(2, "Fuchs tot", "fuchs_tot.mscz"),
+            doc(3, "Begrüßung", "01 Begruessung.mscx"),
+            doc(4, "Fasan tot (2. Fassung)", "fasan2.mscz"),
+        ];
+        assert_eq!(find_song(&s, "fasan TOT"), vec![1]);
+        assert_eq!(find_song(&s, "Fuchs_tot.mscz"), vec![2]);
+        assert_eq!(find_song(&s, "fuchs"), vec![2]);
+        assert_eq!(find_song(&s, "01 Begruessung"), vec![3]);
+        assert_eq!(find_song(&s, "begrüß"), vec![3]);
+        assert_eq!(find_song(&s, "Fassung"), vec![4]);
+        assert_eq!(find_song(&s, "Hase"), Vec::<i64>::new());
+        let l = |q: &str| link_target(&LinkStart::parse(q).unwrap(), &s);
+        assert_eq!(l("?lied=Fuchs+tot"), Some(2));
+        assert_eq!(l("?lied=Hase"), None);
+        assert_eq!(l("?lied=Hase&noten=3"), Some(3));
+        assert_eq!(l("?stimme=1"), Some(1));
     }
 }
