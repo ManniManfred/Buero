@@ -451,6 +451,21 @@ pub struct Features {
     pub notenleser_sounds: bool,
 }
 
+/// Eigener Titel und eigenes Logo der Oberfläche (ohne Anmeldung lesbar)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Branding {
+    /// Titel statt „Büro“
+    pub title: Option<String>,
+    /// Stand des eigenen Logos (für `/api/public/branding/logo?v=…`), `None` = Standard-Logo
+    pub logo: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrandingInput {
+    /// Leer oder `None` = wieder „Büro“
+    pub title: Option<String>,
+}
+
 /// Installationsdatei des Desktop-Clients, die der Server zum Herunterladen anbietet
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DesktopDownload {

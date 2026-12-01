@@ -21,8 +21,7 @@ pub fn TitleBar(#[prop(into)] ready: Signal<bool>) -> impl IntoView {
         // Eingabefelder und Knöpfe bleiben bedienbar
         <header class="titlebar" data-tauri-drag-region="deep">
             <div class="tb-brand">
-                <span class="brand-name"><Icon name="logo" class="brand-logo" />"Büro"
-                    <span class="brand-version" title="Version">{crate::util::version()}</span></span>
+                <span class="brand-name"><crate::branding::Brand version=true /></span>
                 <Show when=move || ready.get()>
                     <button class="icon" title="Einstellungen" on:click=move |_| c.show_settings.set(true)><Icon name="settings" /></button>
                     <button class="icon" title="Synchronisierung (Zustand, Probleme, Verlauf)" aria-label="Synchronisierung"

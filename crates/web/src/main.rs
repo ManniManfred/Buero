@@ -4,6 +4,7 @@
 //! Büro – Oberfläche (Web & Desktop)
 
 mod api;
+mod branding;
 mod components;
 mod dialog;
 mod player;
@@ -18,7 +19,6 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use components::{detail::DetailPanel, results::Results, sidebar::Sidebar, toolbar::Toolbar, upload::{DropOverlay, UploadPanel}};
-use icons::Icon;
 use state::{ctx, Ctx};
 
 fn main() {
@@ -26,7 +26,11 @@ fn main() {
     // Freigabelinks: /s/<token> zeigt die öffentliche Seite ohne Anmeldung
     let path = window().location().pathname().unwrap_or_default();
     if let Some(token) = path.strip_prefix("/s/").map(|t| t.trim_end_matches('/').to_string()).filter(|t| !t.is_empty()) {
-        leptos::mount::mount_to_body(move || view! { <components::public::PublicPage token=token.clone() /> });
+        leptos::mount::mount_to_body(move || {
+            // erst hier: spawn_local braucht die von mount_to_body eingerichtete Laufzeit
+            branding::load("");
+            view! { <components::public::PublicPage token=token.clone() /> }
+        });
         return;
     }
     // Desktop-Client: eigenes Fenster mit der Aktivität der Sync-Ordner
@@ -57,6 +61,7 @@ fn App() -> impl IntoView {
             phase.set(Phase::NeedServer);
             return;
         }
+        branding::load(&c.api.base.get_untracked());
         spawn_local(async move {
             match c.api.get::<shared::AuthStatus>("/api/auth/status").await {
                 Ok(s) if s.authenticated => {
@@ -151,7 +156,7 @@ fn ServerSetup(on_done: Callback<()>) -> impl IntoView {
     view! {
         <div class="center">
             <form class="card login" on:submit=submit>
-                <h1 class="brand-name"><Icon name="logo" class="brand-logo" />"Büro"</h1>
+                <h1 class="brand-name"><branding::Brand /></h1>
                 <p class="muted">"Adresse deines Büro-Servers (z. B. aus CapRover):"</p>
                 <input type="url" placeholder="https://buero.example.com" required
                     prop:value=move || url.get()
@@ -192,7 +197,7 @@ fn Login(on_done: Callback<()>) -> impl IntoView {
     view! {
         <div class="center login-page">
             <form class="card login" on:submit=submit>
-                <h1 class="brand-name"><Icon name="logo" class="brand-logo" />"Büro"</h1>
+                <h1 class="brand-name"><branding::Brand /></h1>
                 <input type="password" placeholder="Passwort" autofocus
                     prop:value=move || pw.get()
                     on:input=move |ev| pw.set(event_target_value(&ev)) />

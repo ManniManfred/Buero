@@ -16,6 +16,7 @@ use crate::error::AppResult;
 use crate::state::AppState;
 
 mod auth;
+mod branding;
 pub(crate) mod backup;
 mod collections;
 mod dashboard;
@@ -66,6 +67,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/shares", get(shares::list).post(shares::create))
         .route("/api/shares/{id}", axum::routing::delete(shares::delete))
         .route("/api/features", get(office::features))
+        .route("/api/branding", axum::routing::put(branding::set))
+        .route(
+            "/api/branding/logo",
+            post(branding::set_logo).delete(branding::delete_logo).layer(DefaultBodyLimit::max(branding::MAX_LOGO + 1024)),
+        )
         .route("/api/office/config/{id}", get(office::config))
         .route("/api/stats", get(stats))
         .route("/api/tasks", get(tasks))
@@ -85,6 +91,8 @@ pub fn router(state: AppState) -> Router {
 
     let public = Router::new()
         .route("/api/health", get(|| async { "ok" }))
+        .route("/api/public/branding", get(branding::get))
+        .route("/api/public/branding/logo", get(branding::logo))
         .route("/api/auth/status", get(auth::status))
         .route("/api/auth/login", post(auth::login))
         .route("/api/desktop", get(desktop::list))

@@ -208,7 +208,7 @@ pub fn PublicPage(token: String) -> impl IntoView {
                 Err(e) => PState::Error(format!("Server nicht erreichbar: {e}")),
             };
             if let PState::Ready(p) = &s {
-                document().set_title(&format!("{} – Büro", p.title));
+                document().set_title(&format!("{} – {}", p.title, crate::branding::title()));
                 if let Some(l) = link.get_value() {
                     link.set_value(None);
                     match link_target(&l, &scores_of(p)) {
@@ -225,7 +225,7 @@ pub fn PublicPage(token: String) -> impl IntoView {
     view! {
         <div class="public">
             <header class="public-head">
-                <span class="brand-name"><Icon name="logo" class="brand-logo" />"Büro"</span>
+                <span class="brand-name"><crate::branding::Brand /></span>
                 <span class="muted small">"Freigabe"</span>
             </header>
             {move || message.get().map(|(m, err)| view! {

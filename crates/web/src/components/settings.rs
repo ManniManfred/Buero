@@ -15,6 +15,7 @@ const SOURCE_URL: &str = env!("CARGO_PKG_REPOSITORY");
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pane {
     General,
+    Appearance,
     Sync,
     Shares,
     Mail,
@@ -27,7 +28,7 @@ enum Pane {
 
 impl Pane {
     fn all() -> Vec<Pane> {
-        let mut v = vec![Pane::General];
+        let mut v = vec![Pane::General, Pane::Appearance];
         if is_desktop() {
             v.push(Pane::Sync);
         }
@@ -38,6 +39,7 @@ impl Pane {
     fn label(self) -> &'static str {
         match self {
             Pane::General => "Allgemein",
+            Pane::Appearance => "Erscheinungsbild",
             Pane::Sync => "Sync-Ordner",
             Pane::Shares => "Freigaben",
             Pane::Mail => "E-Mail",
@@ -52,6 +54,7 @@ impl Pane {
     fn icon(self) -> &'static str {
         match self {
             Pane::General => "settings",
+            Pane::Appearance => "image",
             Pane::Sync => "folder",
             Pane::Shares => "link",
             Pane::Mail => "email",
@@ -87,6 +90,7 @@ pub fn Settings() -> impl IntoView {
                     <div class="settings-pane">
                         {move || match pane.get() {
                             Pane::General => view! { <GeneralPane /> }.into_any(),
+                            Pane::Appearance => view! { <AppearancePane /> }.into_any(),
                             Pane::Sync => view! { <crate::components::drive::DriveSection /> }.into_any(),
                             Pane::Shares => view! { <SharesPane /> }.into_any(),
                             Pane::Mail => view! { <crate::components::mail::MailSection /> }.into_any(),
@@ -162,6 +166,95 @@ fn GeneralPane() -> impl IntoView {
                     }
                 });
             }>"Überall abmelden"</button>
+        </div>
+    }
+}
+
+/// Eigener Titel und eigenes Logo (für alle, die diesen Server nutzen, auch auf Freigabeseiten)
+#[component]
+fn AppearancePane() -> impl IntoView {
+    use crate::branding;
+    let c = ctx();
+    let title = RwSignal::new(branding::current().title.unwrap_or_default());
+    let busy = RwSignal::new(false);
+    let file_input = NodeRef::<leptos::html::Input>::new();
+    let save_title = move || {
+        busy.set(true);
+        spawn_local(async move {
+            let input = shared::BrandingInput { title: Some(title.get_untracked()) };
+            match c.api.send::<_, shared::Branding>("PUT", "/api/branding", &input).await {
+                Ok(b) => {
+                    title.set(b.title.clone().unwrap_or_default());
+                    branding::set(b);
+                    c.notify("Titel gespeichert", false);
+                }
+                Err(e) => c.notify(e, true),
+            }
+            busy.set(false);
+        });
+    };
+    let upload = move |_| {
+        let Some(input) = file_input.get() else { return };
+        let Some(file) = input.files().and_then(|f| f.get(0)) else { return };
+        input.set_value("");
+        busy.set(true);
+        spawn_local(async move {
+            match c.api.post_file::<shared::Branding>("/api/branding/logo", &file).await {
+                Ok(b) => {
+                    branding::set(b);
+                    c.notify("Logo gespeichert", false);
+                }
+                Err(e) => c.notify(e, true),
+            }
+            busy.set(false);
+        });
+    };
+    let reset_logo = move |_| {
+        busy.set(true);
+        spawn_local(async move {
+            match c.api.send::<(), shared::Branding>("DELETE", "/api/branding/logo", &()).await {
+                Ok(b) => branding::set(b),
+                Err(e) => c.notify(e, true),
+            }
+            busy.set(false);
+        });
+    };
+    view! {
+        <h3>"Erscheinungsbild"</h3>
+        <p class="muted small">
+            "Titel und Logo erscheinen in der Seitenleiste, bei der Anmeldung, auf Freigabeseiten, im Fenstertitel "
+            "und als Symbol im Browser-Tab – für alle, die diesen Server nutzen."
+        </p>
+        <form on:submit=move |ev: leptos::ev::SubmitEvent| { ev.prevent_default(); save_title(); }>
+            <label>"Titel"
+                <input type="text" maxlength="60" placeholder=branding::DEFAULT_TITLE
+                    prop:value=move || title.get()
+                    on:input=move |ev| title.set(event_target_value(&ev)) />
+            </label>
+            <div class="button-row">
+                <button class="primary" type="submit" disabled=move || busy.get()>"Titel speichern"</button>
+                <button type="button" disabled=move || busy.get() on:click=move |_| { title.set(String::new()); save_title(); }>
+                    {format!("Zurück auf „{}“", branding::DEFAULT_TITLE)}
+                </button>
+            </div>
+        </form>
+        <hr />
+        <h4>"Logo"</h4>
+        <div class="branding-preview">
+            <span class="brand-name"><branding::Brand /></span>
+        </div>
+        <p class="muted small">"PNG, JPEG, WebP, GIF oder SVG, höchstens 512 KB. Am besten quadratisch oder breiter als hoch."</p>
+        <div class="button-row">
+            <input type="file" hidden accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg"
+                node_ref=file_input on:change=upload />
+            <button disabled=move || busy.get() on:click=move |_| {
+                if let Some(i) = file_input.get() {
+                    i.click();
+                }
+            }><Icon name="upload" />"Logo hochladen …"</button>
+            <Show when=move || branding::logo_url().is_some()>
+                <button disabled=move || busy.get() on:click=reset_logo>"Standard-Logo"</button>
+            </Show>
         </div>
     }
 }

@@ -173,7 +173,7 @@ pub fn Sidebar() -> impl IntoView {
         </Show>
         <aside class="sidebar" class:open=move || c.sidebar_open.get()>
             <div class="brand">
-                <span class="brand-name"><Icon name="logo" class="brand-logo" />"Büro"<span class="brand-version" title="Version">{crate::util::version()}</span></span>
+                <span class="brand-name"><crate::branding::Brand version=true /></span>
                 <span class="brand-actions">
                     <button class="icon" title="Einstellungen" on:click=move |_| c.show_settings.set(true)><Icon name="settings" /></button>
                     <button class="icon mobile-only" title="Menü schließen" aria-label="Menü schließen"
