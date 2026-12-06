@@ -1,0 +1,57 @@
+name: Versions-Tag
+
+# Wird die Version in Cargo.toml ([workspace.package] version) auf master
+# hochgezählt, legt dieser Workflow das Tag v<Version> an und startet damit
+# release.yml. Ein Tag, das mit GITHUB_TOKEN angelegt wird, löst keine anderen
+# Workflows aus – deshalb wird release.yml hier direkt aufgerufen (kein Token
+# nötig). Gibt es das Tag schon (z. B. von Hand gepusht), passiert nichts.
+# Hinweis: Hat ein CapRover-Environment eine Beschränkung auf Branches/Tags,
+# muss es auch master erlauben, denn der Lauf gehört zu master.
+
+on:
+  push:
+    branches: [master]
+    paths: [Cargo.toml]
+  # Von Hand: Tag zur aktuellen Version nachholen
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: version-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag anlegen, falls neu
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(awk '/^\[workspace\.package\]/{p=1;next} /^\[/{p=0} p && /^version *=/{gsub(/[" ]/,"",$0); sub(/^version=/,""); print; exit}' Cargo.toml)
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version in Cargo.toml nicht gefunden (gelesen: „$version“)"; exit 1
+          fi
+          tag="v$version"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --silent 2>/dev/null; then
+            echo "Tag $tag gibt es schon – kein neues Release."
+            exit 0
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
+          echo "Tag $tag auf $GITHUB_SHA angelegt"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: tag
+    if: needs.tag.outputs.tag != ''
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}
+    secrets: inherit

@@ -194,7 +194,7 @@ Gebaut und ausgerollt wird **nur bei einem Versions-Tag** (`v*`): GitHub
 Actions baut dann das Image (`ghcr.io/mannimanfred/buero:v1.2.3`, zusätzlich
 `:1.2` und `:latest`) und rollt es automatisch auf CapRover aus – ohne auf den
 Desktop-Client zu warten, der parallel entsteht und als GitHub-Release
-veröffentlicht wird (`.github/workflows/release.yml`). Normale Pushes auf `master` lösen nichts aus.
+veröffentlicht wird (`.github/workflows/release.yml`). Normale Pushes auf `master` lösen nichts aus (außer einer neuen Version in `Cargo.toml`, siehe unten).
 Der CapRover-Server muss nichts kompilieren.
 
 Neue Version veröffentlichen:
@@ -207,6 +207,12 @@ git push origin v0.2.0
 (oder auf GitHub unter *Releases → Draft a new release* einen neuen Tag
 anlegen). Derselbe Tag baut auch die Desktop-Installer und veröffentlicht sie
 als GitHub-Release.
+
+Einfacher: die Version in `Cargo.toml` (`[workspace.package]`) hochzählen und auf
+`master` pushen. `.github/workflows/version-tag.yml` legt dann das Tag `v<Version>`
+an und startet den Release selbst (ohne zusätzliches Token; gibt es das Tag schon,
+passiert nichts). Hat ein CapRover-Environment eine Beschränkung auf Branches oder
+Tags, muss es dafür auch `master` erlauben.
 
 Einmalige Einrichtung:
 

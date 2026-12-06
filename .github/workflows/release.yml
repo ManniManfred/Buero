@@ -10,19 +10,31 @@ name: Release (Desktop-Client, Docker-Image & CapRover-Deploy)
 #    veröffentlichen. Der Server verlinkt Downloads und Updates direkt dorthin
 #    (Release passend zu seiner Version); im Image liegen keine Installer.
 # Manuell (Run workflow) auf einem Branch: nur der Desktop-Client.
+# Außerdem aus version-tag.yml (legt das Tag beim Hochzählen der Version an und
+# ruft diesen Workflow mit ihm auf, weil so angelegte Tags keine Workflows auslösen).
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        description: Tag wie v1.2.3
+        required: true
+        type: string
 
 permissions:
   contents: write
   packages: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref }}
   cancel-in-progress: false
+
+# Tag aus dem Aufruf durch version-tag.yml, sonst das gepushte Tag (leer auf einem Branch)
+env:
+  TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name || '') }}
 
 jobs:
   desktop:
@@ -37,6 +49,8 @@ jobs:
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: Linux-Abhängigkeiten
         if: matrix.platform == 'ubuntu-22.04'
         run: |
@@ -50,7 +64,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: desktop
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          save-if: ${{ github.ref == 'refs/heads/master' && !inputs.tag }}
       # crates/web/licenses.html ist eingecheckt und wird von Hand aktualisiert
       # (siehe README, „Drittanbieter-Lizenzen“)
       - uses: taiki-e/install-action@v2
@@ -60,7 +74,6 @@ jobs:
       - name: Release-Konfiguration
         shell: bash
         env:
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
           HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
           conf=crates/desktop/tauri.conf.json
@@ -74,30 +87,32 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BUERO_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          BUERO_VERSION: ${{ env.TAG }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: crates/desktop
           tauriScript: cargo tauri
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-          releaseName: "Büro ${{ github.ref_name }}"
+          tagName: ${{ env.TAG }}
+          releaseName: "Büro ${{ env.TAG || github.ref_name }}"
           # Veröffentlicht (kein Entwurf), damit die Download-Links öffentlich funktionieren
           releaseDraft: false
           args: ${{ matrix.args }}
 
   image:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: inputs.tag || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     outputs:
       image: ${{ steps.name.outputs.image }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - id: name
         run: |
           owner="${GITHUB_REPOSITORY_OWNER,,}"
           echo "repo=ghcr.io/${owner}/buero" >> "$GITHUB_OUTPUT"
-          echo "image=ghcr.io/${owner}/buero:${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${owner}/buero:${TAG}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -111,15 +126,15 @@ jobs:
           flavor: latest=false
           tags: |
             type=raw,value=latest
-            type=ref,event=tag
-            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ env.TAG }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.TAG }}
       - uses: docker/build-push-action@v6
         with:
           context: .
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: BUERO_VERSION=${{ github.ref_name }}
+          build-args: BUERO_VERSION=${{ env.TAG }}
           # Cache in der Registry statt type=gha: GitHub-Caches eines Tags sind
           # für den nächsten Tag unsichtbar, so baute jeder Release kalt
           cache-from: type=registry,ref=${{ steps.name.outputs.repo }}:buildcache
