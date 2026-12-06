@@ -117,7 +117,9 @@ pub fn router(state: AppState) -> Router {
         .fallback(ServeFile::new(web.join("index.html")));
 
     // Tupfer Designer (WebAssembly) zum Bearbeiten von .tupfer-Projekten; spricht selbst die API an
-    let tupfer = ServeDir::new(&state.config.tupfer_dir).precompressed_br().precompressed_gzip();
+    let tupfer = tower::ServiceBuilder::new()
+        .layer(middleware::from_fn(tupfer_cache))
+        .service(ServeDir::new(&state.config.tupfer_dir).precompressed_br().precompressed_gzip());
     // Klänge der Noten-Ansicht (die Ansicht selbst liegt in der Weboberfläche unter /notenleser/)
     let sounds = ServeDir::new(&state.config.notenleser_sounds_dir);
 
@@ -134,6 +136,38 @@ pub fn router(state: AppState) -> Router {
         .layer(cors())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// Zwischenspeichern der Dateien des Tupfer Designers (wie in dessen Nextcloud-App): Dateien mit Kennung im
+/// Namen (z. B. `Avalonia.Base.m8j039sdf0.wasm`) ändern sich nie und bleiben ein Jahr im Browser. Alle übrigen
+/// (`index.html`, `main.js`, `dotnet.js` mit der Liste der Dateinamen) prüft der Browser jedes Mal nach – sonst
+/// könnte er nach einem Update eine alte `dotnet.js` verwenden, deren Dateien es nicht mehr gibt.
+async fn tupfer_cache(req: axum::extract::Request, next: middleware::Next) -> axum::response::Response {
+    use axum::http::{header, HeaderValue};
+    let fingerprinted = has_fingerprint(req.uri().path());
+    let mut res = next.run(req).await;
+    if res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED {
+        let h = res.headers_mut();
+        h.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(if fingerprinted { "public, max-age=31536000, immutable" } else { "no-cache" }),
+        );
+        // Je nach Accept-Encoding kommt die .br-, .gz- oder unkomprimierte Fassung
+        h.append(header::VARY, HeaderValue::from_static("accept-encoding"));
+    }
+    res
+}
+
+/// true für Dateinamen der Form `name.<10 Zeichen a–z, 0–9>.endung`, wie sie das .NET-SDK beim Veröffentlichen vergibt.
+fn has_fingerprint(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or("");
+    let mut parts = name.rsplit('.');
+    let (Some(ext), Some(hash), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !ext.is_empty()
+        && hash.len() == 10
+        && hash.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 /// Fremde Seiten dürfen die API nicht aus dem Browser heraus aufrufen – nur der
@@ -185,4 +219,21 @@ async fn reprocess_failed(State(st): State<AppState>) -> AppResult<StatusCode> {
         let _ = st.jobs.send(id);
     }
     Ok(StatusCode::ACCEPTED)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_fingerprint;
+
+    #[test]
+    fn tupfer_fingerprint() {
+        assert!(has_fingerprint("/_framework/Avalonia.Base.m8j039sdf0.wasm"));
+        assert!(has_fingerprint("/_framework/dotnet.native.hsmcc7vrlm.js"));
+        assert!(has_fingerprint("/_framework/icudt_EFIGS.tptq2av103.dat"));
+        assert!(!has_fingerprint("/_framework/dotnet.js"));
+        assert!(!has_fingerprint("/index.html"));
+        assert!(!has_fingerprint("/main.js"));
+        assert!(!has_fingerprint("/examples/tic-tac-toi/tic-tac-toi.tupfer.json"));
+        assert!(!has_fingerprint("/_framework/Avalonia.Base.M8J039SDF0.wasm"));
+    }
 }
