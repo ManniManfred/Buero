@@ -535,7 +535,7 @@ pub async fn update(
     db::summary(&st.pool, id).await?.map(Json).ok_or_else(AppError::not_found)
 }
 
-async fn delete_docs(st: &AppState, ids: &[i64]) -> AppResult<()> {
+pub(crate) async fn delete_docs(st: &AppState, ids: &[i64]) -> AppResult<()> {
     // Unterdokumente, die bleiben, werden eigenständig (parent_id = NULL) – neu indexieren
     let mut orphans: Vec<i64> = Vec::new();
     for chunk in ids.chunks(500) {

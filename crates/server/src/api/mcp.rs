@@ -11,7 +11,10 @@
 //!   `POST /mcp/upload`), Tags vergeben (`add_tags`) und Dokumente in
 //!   Sammlungen einordnen, die bei Bedarf angelegt werden (`add_to_collection`),
 //!   sowie ein fehlendes Dokumentdatum eintragen (`set_document_dates`).
-//!   Löschen oder Ändern bestehender Dokumente und Sammlungen geht nie.
+//! - Bearbeiten nur mit `can_edit` (`update_document`: Titel, Notiz, Datum,
+//!   Tags und Sammlungen ändern), endgültig Löschen nur mit `can_delete`
+//!   (`delete_documents`). Beides nur für sichtbare Dokumente; Sammlungen
+//!   selbst werden nie gelöscht oder umbenannt.
 //! - Dokumente aus gesperrten Sammlungen (samt Untersammlungen) werden nie
 //!   ausgeliefert, auch nicht als Suchtreffer; gesperrte Sammlungen selbst
 //!   tauchen nicht auf.
@@ -46,8 +49,10 @@ const TOKEN_PREFIX: &str = "bmcp_";
 // ---------------------------------------------------------------------------
 
 pub async fn list_tokens(State(st): State<AppState>) -> AppResult<Json<Vec<ApiToken>>> {
-    let rows: Vec<(i64, String, i64, Option<i64>, bool, bool)> = sqlx::query_as(
-        "SELECT id, name, created_at, last_used_at, can_upload <> 0, scoped <> 0 FROM api_tokens ORDER BY id",
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(i64, String, i64, Option<i64>, bool, bool, bool, bool)> = sqlx::query_as(
+        "SELECT id, name, created_at, last_used_at, can_upload <> 0, can_edit <> 0, can_delete <> 0, scoped <> 0 \
+         FROM api_tokens ORDER BY id",
     )
     .fetch_all(&st.pool)
     .await?;
@@ -57,12 +62,14 @@ pub async fn list_tokens(State(st): State<AppState>) -> AppResult<Json<Vec<ApiTo
             .await?;
     Ok(Json(
         rows.into_iter()
-            .map(|(id, name, created_at, last_used_at, can_upload, scoped)| ApiToken {
+            .map(|(id, name, created_at, last_used_at, can_upload, can_edit, can_delete, scoped)| ApiToken {
                 id,
                 name,
                 created_at,
                 last_used_at,
                 can_upload,
+                can_edit,
+                can_delete,
                 collections: scoped
                     .then(|| links.iter().filter(|(t, _)| *t == id).map(|(_, c)| *c).collect()),
             })
@@ -75,9 +82,15 @@ pub async fn update_token(
     Path(id): Path<i64>,
     Json(i): Json<ApiTokenUpdate>,
 ) -> AppResult<StatusCode> {
-    let n = sqlx::query("UPDATE api_tokens SET can_upload = ? WHERE id = ?")
-        .bind(i.can_upload)
-        .bind(id)
+    // Nicht angegebene Rechte bleiben unverändert
+    let n = sqlx::query(
+        "UPDATE api_tokens SET can_upload = IFNULL(?, can_upload), can_edit = IFNULL(?, can_edit), \
+         can_delete = IFNULL(?, can_delete) WHERE id = ?",
+    )
+    .bind(i.can_upload)
+    .bind(i.can_edit)
+    .bind(i.can_delete)
+    .bind(id)
         .execute(&st.pool)
         .await?
         .rows_affected();
@@ -159,7 +172,16 @@ pub async fn create_token(
     let collections = store_scope(&mut tx, id, &i.collections).await?;
     tx.commit().await?;
     Ok(Json(ApiTokenCreated {
-        info: ApiToken { id, name, created_at: ts, last_used_at: None, can_upload: i.can_upload, collections },
+        info: ApiToken {
+            id,
+            name,
+            created_at: ts,
+            last_used_at: None,
+            can_upload: i.can_upload,
+            can_edit: false,
+            can_delete: false,
+            collections,
+        },
         token,
     }))
 }
@@ -183,23 +205,26 @@ fn bearer(req: &Request) -> Option<String> {
 struct Perm {
     id: i64,
     can_upload: bool,
+    can_edit: bool,
+    can_delete: bool,
     /// Nur auf freigegebene Sammlungen beschränkt
     scoped: bool,
 }
 
 async fn check_token(st: &AppState, token: Option<String>) -> AppResult<Perm> {
     let token = token.ok_or_else(AppError::unauthorized)?;
-    let row: Option<(i64, bool, bool)> =
-        sqlx::query_as("SELECT id, can_upload <> 0, scoped <> 0 FROM api_tokens WHERE token_hash = ?")
-            .bind(hash_token(&token))
-            .fetch_optional(&st.pool)
-            .await?;
-    let Some((id, can_upload, scoped)) = row else {
+    let row: Option<(i64, bool, bool, bool, bool)> = sqlx::query_as(
+        "SELECT id, can_upload <> 0, can_edit <> 0, can_delete <> 0, scoped <> 0 FROM api_tokens WHERE token_hash = ?",
+    )
+    .bind(hash_token(&token))
+    .fetch_optional(&st.pool)
+    .await?;
+    let Some((id, can_upload, can_edit, can_delete, scoped)) = row else {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         return Err(AppError::unauthorized());
     };
     sqlx::query("UPDATE api_tokens SET last_used_at = ? WHERE id = ?").bind(now()).bind(id).execute(&st.pool).await?;
-    Ok(Perm { id, can_upload, scoped })
+    Ok(Perm { id, can_upload, can_edit, can_delete, scoped })
 }
 
 fn unauthorized(e: AppError) -> Response {
@@ -373,10 +398,25 @@ fn instructions(perm: Perm) -> String {
              größere Dateien per multipart an POST /mcp/upload mit demselben Schlüssel), \
              Tags vergeben (add_tags) und Dokumente in Sammlungen einordnen (add_to_collection, \
              fehlende Sammlungen werden angelegt) sowie ein fehlendes Dokumentdatum eintragen \
-             (set_document_dates). Löschen oder Ändern geht nicht.",
+             (set_document_dates).",
         );
-    } else {
+    }
+    if perm.can_edit {
+        s.push_str(
+            " Dieser Zugang darf Dokumente bearbeiten (update_document: Titel, Notiz, Datum, \
+             Tags und Sammlungen ändern).",
+        );
+    }
+    if perm.can_delete {
+        s.push_str(
+            " Dieser Zugang darf Dokumente endgültig löschen (delete_documents) – es gibt keinen \
+             Papierkorb, also nur löschen, wenn der Nutzer es ausdrücklich verlangt.",
+        );
+    }
+    if !perm.can_upload && !perm.can_edit && !perm.can_delete {
         s.push_str(" Der Zugang ist nur lesend.");
+    } else if !perm.can_edit && !perm.can_delete {
+        s.push_str(" Ändern oder Löschen vorhandener Angaben geht nicht.");
     }
     s
 }
@@ -517,6 +557,51 @@ fn tool_defs(perm: Perm) -> Value {
             "annotations": w
         }));
     }
+    let arr = tools.as_array_mut().expect("Liste");
+    if perm.can_edit {
+        let names = |d: &str| json!({ "type": "array", "items": { "type": "string" }, "description": d });
+        let ids = |d: &str| json!({ "type": "array", "items": { "type": "integer" }, "description": d });
+        arr.push(json!({
+            "name": "update_document",
+            "title": "Dokument bearbeiten",
+            "description": "Angaben eines Dokuments ändern. Nur übergebene Felder werden geändert. \
+                Tags und Sammlungen werden hinzugefügt bzw. entfernt, die übrigen bleiben.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer" },
+                    "title": { "type": "string" },
+                    "note": { "type": "string", "description": "Notiz; leer löscht sie" },
+                    "document_date": { "type": "string", "description": "JJJJ-MM-TT; leer löscht das Datum" },
+                    "add_tags": names("Tag-Namen; fehlende Tags werden angelegt"),
+                    "remove_tags": names("Tag-Namen"),
+                    "add_collections": ids("Sammlungs-IDs"),
+                    "remove_collections": ids("Sammlungs-IDs")
+                },
+                "required": ["id"]
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false }
+        }));
+    }
+    if perm.can_delete {
+        arr.push(json!({
+            "name": "delete_documents",
+            "title": "Dokumente löschen",
+            "description": "Dokumente samt aller Versionen endgültig löschen (kein Papierkorb). \
+                Nur auf ausdrücklichen Wunsch des Nutzers verwenden. Unterdokumente bleiben \
+                als eigenständige Dokumente erhalten, außer with_children ist gesetzt.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "document_ids": { "type": "array", "items": { "type": "integer" } },
+                    "with_children": { "type": "boolean", "default": false,
+                                       "description": "Auch alle Unterdokumente löschen" }
+                },
+                "required": ["document_ids"]
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false }
+        }));
+    }
     tools
 }
 
@@ -526,6 +611,10 @@ async fn call_tool(st: &AppState, name: &str, args: &Value, perm: Perm) -> Resul
         "upload_document" | "add_tags" | "add_to_collection" | "set_document_dates" if !perm.can_upload => {
             return Err("Dieser Zugangsschlüssel darf nicht hochladen".into())
         }
+        "update_document" if !perm.can_edit => return Err("Dieser Zugangsschlüssel darf nicht bearbeiten".into()),
+        "delete_documents" if !perm.can_delete => return Err("Dieser Zugangsschlüssel darf nicht löschen".into()),
+        "update_document" => update_document(st, &lock, args).await,
+        "delete_documents" => delete_documents(st, &lock, args).await,
         "upload_document" => upload_document(st, &lock, args).await,
         "add_tags" => add_tags(st, &lock, args).await,
         "add_to_collection" => add_to_collection(st, &lock, args).await,
@@ -1074,6 +1163,149 @@ async fn set_document_dates(st: &AppState, lock: &Access, args: &Value) -> Resul
     }
     st.reindex(&set).await.map_err(err)?;
     Ok(json!({ "set": set.len(), "skipped": skipped }))
+}
+
+// ---------------------------------------------------------------------------
+// Bearbeiten (nur mit `can_edit`) und Löschen (nur mit `can_delete`)
+// ---------------------------------------------------------------------------
+
+fn id_list(args: &Value, key: &str) -> Vec<i64> {
+    match args.get(key) {
+        Some(Value::Array(a)) => {
+            a.iter().filter_map(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))).collect()
+        }
+        Some(v) => v.as_i64().into_iter().collect(),
+        None => Vec::new(),
+    }
+}
+
+async fn update_document(st: &AppState, lock: &Access, args: &Value) -> Result<Value, String> {
+    let id = int(args, "id").ok_or("Parameter id fehlt")?;
+    let not_found = || format!("Dokument {id} nicht gefunden");
+    let summary = db::summary(&st.pool, id).await.map_err(err)?.ok_or_else(not_found)?;
+    if lock.blocks(&summary.collection_ids) {
+        return Err(not_found());
+    }
+    let title = args.get("title").and_then(Value::as_str).map(|t| t.trim().chars().take(500).collect::<String>());
+    if title.as_deref().is_some_and(str::is_empty) {
+        return Err("Titel darf nicht leer sein".into());
+    }
+    let note = args.get("note").and_then(Value::as_str).map(str::to_string);
+    let date = match args.get("document_date").and_then(Value::as_str).map(str::trim) {
+        None => None,
+        Some("") => Some(None),
+        Some(d) if crate::util::valid_date(d) => Some(Some(d.to_string())),
+        Some(d) => return Err(format!("Ungültiges Datum: {d} (erwartet JJJJ-MM-TT)")),
+    };
+    let add_c = id_list(args, "add_collections");
+    let remove_c = id_list(args, "remove_collections");
+    if let Some(c) = add_c.iter().chain(remove_c.iter()).find(|c| !lock.sees(**c)) {
+        return Err(format!("Sammlung {c} nicht gefunden"));
+    }
+    let exists: Vec<i64> = sqlx::query_scalar("SELECT id FROM collections").fetch_all(&st.pool).await.map_err(err)?;
+    if let Some(c) = add_c.iter().find(|c| !exists.contains(c)) {
+        return Err(format!("Sammlung {c} nicht gefunden"));
+    }
+    let mut after: Vec<i64> = summary.collection_ids.iter().copied().filter(|c| !remove_c.contains(c)).collect();
+    for c in &add_c {
+        if !after.contains(c) {
+            after.push(*c);
+        }
+    }
+    if lock.scope.is_some() && !after.iter().any(|c| lock.sees(*c)) {
+        // Sonst fiele das Dokument aus dem Sichtbereich dieses Schlüssels (ggf. in den Eingang)
+        return Err("Das Dokument muss in mindestens einer freigegebenen Sammlung bleiben".into());
+    }
+    let add_t = resolve_tags(st, &string_list(args, "add_tags")).await?;
+    let mut remove_t = Vec::new();
+    for n in string_list(args, "remove_tags").iter().take(50) {
+        let t: Option<i64> = sqlx::query_scalar("SELECT id FROM tags WHERE name = ? COLLATE NOCASE")
+            .bind(n.trim())
+            .fetch_optional(&st.pool)
+            .await
+            .map_err(err)?;
+        remove_t.extend(t);
+    }
+
+    let mut tx = st.pool.begin().await.map_err(err)?;
+    if let Some(t) = &title {
+        sqlx::query("UPDATE documents SET title = ? WHERE id = ?").bind(t).bind(id).execute(&mut *tx).await.map_err(err)?;
+    }
+    if let Some(n) = &note {
+        sqlx::query("UPDATE documents SET description = ? WHERE id = ?").bind(n).bind(id).execute(&mut *tx).await.map_err(err)?;
+    }
+    if let Some(d) = &date {
+        sqlx::query("UPDATE documents SET document_date = ? WHERE id = ?").bind(d).bind(id).execute(&mut *tx).await.map_err(err)?;
+    }
+    for c in &remove_c {
+        sqlx::query("DELETE FROM document_collections WHERE document_id = ? AND collection_id = ?")
+            .bind(id)
+            .bind(c)
+            .execute(&mut *tx)
+            .await
+            .map_err(err)?;
+    }
+    for c in &add_c {
+        sqlx::query("INSERT OR IGNORE INTO document_collections (document_id, collection_id) VALUES (?, ?)")
+            .bind(id)
+            .bind(c)
+            .execute(&mut *tx)
+            .await
+            .map_err(err)?;
+    }
+    for t in &remove_t {
+        sqlx::query("DELETE FROM document_tags WHERE document_id = ? AND tag_id = ?")
+            .bind(id)
+            .bind(t)
+            .execute(&mut *tx)
+            .await
+            .map_err(err)?;
+    }
+    for t in &add_t {
+        sqlx::query("INSERT OR IGNORE INTO document_tags (document_id, tag_id) VALUES (?, ?)")
+            .bind(id)
+            .bind(t)
+            .execute(&mut *tx)
+            .await
+            .map_err(err)?;
+    }
+    sqlx::query("UPDATE documents SET updated_at = ? WHERE id = ?").bind(now()).bind(id).execute(&mut *tx).await.map_err(err)?;
+    tx.commit().await.map_err(err)?;
+    st.reindex(&[id]).await.map_err(err)?;
+    get_document(st, lock, &json!({ "id": id, "max_chars": 0 })).await
+}
+
+async fn delete_documents(st: &AppState, lock: &Access, args: &Value) -> Result<Value, String> {
+    let ids = id_list(args, "document_ids");
+    if ids.is_empty() {
+        return Err("Parameter document_ids fehlt".into());
+    }
+    if ids.len() > 1000 {
+        return Err("Höchstens 1000 Dokumente auf einmal".into());
+    }
+    let visible = |docs: Vec<shared::DocumentSummary>| -> Vec<i64> {
+        docs.into_iter().filter(|d| !lock.blocks(&d.collection_ids)).map(|d| d.id).collect()
+    };
+    let docs = visible(db::summaries(&st.pool, &ids).await.map_err(err)?);
+    let missing: Vec<i64> = ids.iter().copied().filter(|i| !docs.contains(i)).collect();
+    if !missing.is_empty() {
+        return Err(format!("Dokument(e) nicht gefunden: {missing:?}"));
+    }
+    let mut all = docs.clone();
+    let mut kept_children = 0;
+    if args.get("with_children").and_then(Value::as_bool).unwrap_or(false) {
+        let children = db::descendants_of(&st.pool, &docs).await.map_err(err)?;
+        let seen = visible(db::summaries(&st.pool, &children).await.map_err(err)?);
+        // Unsichtbare Unterdokumente bleiben (eigenständig) erhalten
+        kept_children = children.iter().filter(|c| !seen.contains(c)).count();
+        all.extend(seen.into_iter().filter(|c| !all.contains(c)).collect::<Vec<_>>());
+    }
+    super::documents::delete_docs(st, &all).await.map_err(|e| e.message)?;
+    let mut out = json!({ "deleted": all });
+    if kept_children > 0 {
+        out["children_kept"] = json!(kept_children);
+    }
+    Ok(out)
 }
 
 /// `POST /mcp/upload`: Dateien per multipart hochladen (Felder wie bei

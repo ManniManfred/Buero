@@ -542,6 +542,12 @@ pub struct ApiToken {
     /// Darf zusätzlich Dokumente hochladen und taggen
     #[serde(default)]
     pub can_upload: bool,
+    /// Darf Dokumente bearbeiten (Titel, Notiz, Datum, Tags, Sammlungen)
+    #[serde(default)]
+    pub can_edit: bool,
+    /// Darf Dokumente endgültig löschen
+    #[serde(default)]
+    pub can_delete: bool,
     /// Nur diese Sammlungen (samt Untersammlungen); `None` = alle nicht gesperrten
     #[serde(default)]
     pub collections: Option<Vec<i64>>,
@@ -560,7 +566,12 @@ pub struct ApiTokenInput {
 /// Berechtigung eines bestehenden Zugangsschlüssels ändern
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ApiTokenUpdate {
-    pub can_upload: bool,
+    #[serde(default)]
+    pub can_upload: Option<bool>,
+    #[serde(default)]
+    pub can_edit: Option<bool>,
+    #[serde(default)]
+    pub can_delete: Option<bool>,
 }
 
 /// Sammlungen eines bestehenden Zugangsschlüssels festlegen; `None` = alle

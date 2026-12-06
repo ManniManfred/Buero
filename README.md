@@ -130,11 +130,17 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   `claude mcp add --transport http buero https://…/mcp --header "Authorization: Bearer bmcp_…"`
   Einzelne Schlüssel dürfen auf Wunsch (Häkchen „Hochladen“ in den
   Einstellungen) zusätzlich **Dokumente hochladen, Tags vergeben und in Sammlungen
-  einordnen** – nie löschen oder ändern: per MCP mit `upload_document` (Datei
+  einordnen** – ohne Vorhandenes zu ändern: per MCP mit `upload_document` (Datei
   als Base64), `add_tags`, `add_to_collection` (fehlende Sammlungen im Pfad
   werden angelegt) und `set_document_dates` (nur wo noch kein Datum steht), größere Dateien per multipart an `POST /mcp/upload`
   (Felder wie beim normalen Upload, Tags als Namen, fehlende werden angelegt):
   `curl -H "Authorization: Bearer bmcp_…" -F file=@brief.pdf -F tags=jagdhorn https://…/mcp/upload`
+  Mit den Häkchen **„Bearbeiten“** und **„Löschen“** darf ein Schlüssel außerdem
+  sichtbare Dokumente ändern (`update_document`: Titel, Notiz, Datum, Tags und
+  Sammlungen hinzufügen/entfernen) bzw. endgültig löschen (`delete_documents`,
+  ohne Papierkorb, optional samt Unterdokumenten). Ein eingeschränkter Schlüssel
+  kann ein Dokument dabei nicht aus all seinen freigegebenen Sammlungen nehmen.
+  Die Sammlungsauswahl eines Schlüssels ist ein aufklappbarer Baum mit Suchfeld.
 - **Datensicherung**: Backup als tar-Archiv herunterladen und wieder einspielen,
   direkt in der Oberfläche.
 - **Bearbeiten mit Euro-Office** (OnlyOffice-kompatibel): Word-, Excel- und
