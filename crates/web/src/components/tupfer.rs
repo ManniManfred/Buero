@@ -7,6 +7,8 @@
 //! Dokument selbst über die API (`?buero=<id>`, Anmeldung im Fragment `#token=…`)
 //! und speichert mit „Speichern“ eine neue Version. Meldungen kommen per
 //! `postMessage` (auch im Desktop-Client, wo der iframe einen anderen Ursprung hat).
+//! Meldet sich der Designer mit „bereit“, hat er einen eigenen Schließen-Knopf in seiner
+//! Kopfzeile („schliessen“): Dann entfällt die Leiste darüber.
 
 use leptos::prelude::*;
 use wasm_bindgen::prelude::*;
@@ -27,6 +29,8 @@ pub fn TupferEditor(id: i64, title: String) -> impl IntoView {
     let saved = RwSignal::new(false);
     // Laufende Rückfrage beim Schließen (Zähler, damit eine späte Antwort nichts mehr auslöst)
     let asking = RwSignal::new(0u32);
+    // Designer hat einen eigenen Schließen-Knopf (meldet sich mit „bereit“): Leiste ausblenden, spart Platz
+    let own_close = RwSignal::new(false);
 
     let mut src = c.api.url(&format!("/tupfer/?buero={id}"));
     if let Some(t) = c.api.token.get_untracked() {
@@ -43,6 +47,24 @@ pub fn TupferEditor(id: i64, title: String) -> impl IntoView {
         }
     };
 
+    let close = move || {
+        if !tupfer_ask(FRAME_ID) {
+            close_now();
+            return;
+        }
+        let n = asking.get_untracked().wrapping_add(1).max(1);
+        asking.set(n);
+        set_timeout(
+            move || {
+                if asking.get_untracked() == n {
+                    asking.set(0);
+                    close_now();
+                }
+            },
+            std::time::Duration::from_millis(ASK_TIMEOUT_MS),
+        );
+    };
+
     let cb = Closure::<dyn FnMut(String, String, bool)>::new(move |kind: String, text: String, modified: bool| {
         match kind.as_str() {
             "gespeichert" => {
@@ -51,6 +73,8 @@ pub fn TupferEditor(id: i64, title: String) -> impl IntoView {
                 c.detail_refresh.update(|n| *n += 1);
                 c.reload();
             }
+            "bereit" => own_close.set(true),
+            "schliessen" => close(),
             "status" if asking.get_untracked() > 0 => {
                 asking.set(0);
                 if !modified {
@@ -72,28 +96,11 @@ pub fn TupferEditor(id: i64, title: String) -> impl IntoView {
     cb.forget();
     on_cleanup(tupfer_unlisten);
 
-    let close = move || {
-        if !tupfer_ask(FRAME_ID) {
-            close_now();
-            return;
-        }
-        let n = asking.get_untracked().wrapping_add(1).max(1);
-        asking.set(n);
-        set_timeout(
-            move || {
-                if asking.get_untracked() == n {
-                    asking.set(0);
-                    close_now();
-                }
-            },
-            std::time::Duration::from_millis(ASK_TIMEOUT_MS),
-        );
-    };
     crate::nav::guard_back(close);
 
     view! {
         <div class="office-overlay">
-            <div class="office-bar">
+            <div class="office-bar" class:off=move || own_close.get()>
                 <Icon name="file-pen" />
                 <span class="grow ellipsis"><b>{title}</b></span>
                 <span class="muted small">"Tupfer Designer – „Speichern“ legt eine neue Version an"</span>

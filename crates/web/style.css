@@ -363,6 +363,7 @@ a.button:hover { border-color: var(--accent); }
 /* Euro-Office */
 .office-overlay { position: fixed; inset: var(--tb) 0 0 0; z-index: 80; background: var(--panel); display: flex; flex-direction: column; }
 .office-bar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.office-bar.off { display: none; }
 .office-overlay > .notice { margin: 8px 12px 0; }
 
 /* Noten-Ansicht (crates/web/notenleser/, bringt eigene Stile mit) – deckt auch die Titelleiste des Desktop-Clients ab */
