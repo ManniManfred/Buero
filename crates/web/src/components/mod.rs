@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Manfred Roßkamp
 
 pub mod activity;
+pub mod blink;
 pub mod dashboard;
 pub mod desktop;
 pub mod detail;

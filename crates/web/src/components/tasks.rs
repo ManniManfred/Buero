@@ -115,6 +115,7 @@ fn task_row(t: BackgroundTask, now: i64, open: RwSignal<bool>) -> impl IntoView 
         "mail" => "email",
         "preview" => "pdf",
         "index" => "search",
+        "blink" => "video",
         _ => "layers",
     };
     let doc = t.document_id;

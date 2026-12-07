@@ -6,6 +6,7 @@
 mod api;
 mod autotitle;
 mod auth;
+mod blink;
 mod config;
 mod db;
 mod email;

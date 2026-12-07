@@ -16,6 +16,7 @@ use crate::error::AppResult;
 use crate::state::AppState;
 
 mod auth;
+mod blink;
 mod branding;
 pub(crate) mod backup;
 mod collections;
@@ -84,6 +85,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/auth/logout-all", post(auth::logout_all))
         .route("/api/auth/file-key", get(auth::file_key))
         .route("/api/admin/backup-link", post(auth::backup_link))
+        .route("/api/blink", get(blink::status).patch(blink::update))
+        .route("/api/blink/login", post(blink::login))
+        .route("/api/blink/verify", post(blink::verify))
+        .route("/api/blink/logout", post(blink::logout))
+        .route("/api/blink/key", post(blink::create_key).delete(blink::delete_key))
+        .route("/api/blink/record", post(blink::record))
         .route("/api/mcp/tokens", get(mcp::list_tokens).post(mcp::create_token))
         .route("/api/mcp/tokens/{id}", axum::routing::patch(mcp::update_token).delete(mcp::delete_token))
         .route("/api/mcp/tokens/{id}/collections", axum::routing::put(mcp::set_token_collections))
@@ -100,6 +107,8 @@ pub fn router(state: AppState) -> Router {
         // KI-Zugang, geprüft über eigene Zugangsschlüssel (api_tokens)
         .route("/mcp", get(mcp::get_mcp).post(mcp::post_mcp))
         .route("/mcp/upload", post(mcp::upload_multipart))
+        // Auslöser für Kamera-Aufnahmen (z. B. vom Handy), geprüft über eigenen Schlüssel
+        .route("/api/blink/trigger", post(blink::trigger))
         // Freigabelinks (Zugriff ohne Anmeldung, geprüft über Token/Passwort)
         .route("/api/public/shares/{token}", get(shares::public_get))
         .route("/api/public/shares/{token}/unlock", post(shares::public_unlock))

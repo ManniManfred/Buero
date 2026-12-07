@@ -677,6 +677,9 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
   .mail-grid label:nth-child(4), .mail-grid label:nth-child(6) { grid-column: span 2; }
   .mail-grid label.wide { grid-column: 1 / -1; }
 }
+/* Kameras (Blink) */
+.blink-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px 10px; margin-bottom: 4px; }
+.blink-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .mail-folders-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .mail-folders { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow: auto; }
 .mail-folders li { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 6px; font-size: 13px; }

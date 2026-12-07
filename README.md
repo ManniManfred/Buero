@@ -143,6 +143,10 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Die Sammlungsauswahl eines Schlüssels ist ein aufklappbarer Baum mit Suchfeld.
 - **Datensicherung**: Backup als tar-Archiv herunterladen und wieder einspielen,
   direkt in der Oberfläche.
+- **Kamera-Aufnahmen auf Zuruf** (Blink): Ein Aufruf vom Handy (oder einem
+  anderen Gerät) nimmt die Live-Ansicht einer Blink-Kamera kurz auf – Länge
+  einstellbar, Standard 10 Sekunden – und legt das Video in einer wählbaren
+  Sammlung ab. Funktioniert ohne Blink-Abo, siehe [Blink-Kameras](#blink-kameras).
 - **Bearbeiten mit Euro-Office** (OnlyOffice-kompatibel): Word-, Excel- und
   PowerPoint-Dateien sowie OpenDocument direkt im Browser bearbeiten. Beim
   Schließen (oder mit „Speichern“) legt Büro eine neue Version an.
@@ -322,6 +326,57 @@ Minuten und ca. 2–4 GB RAM).
 Im Detailbereich erscheint dann „Bearbeiten“. Gespeichert wird beim Schließen
 des Editors (nach wenigen Sekunden) oder sofort mit dem Speichern-Knopf in
 Euro-Office – jeweils als neue Version.
+
+### Blink-Kameras
+
+Büro kann die Live-Ansicht einer Blink-Kamera auf Zuruf aufnehmen und das Video
+(MP4) in einer Sammlung ablegen – z. B. ausgelöst vom Handy, sobald die
+Blink-App eine Bewegung meldet. Ein Blink-Abo ist dafür nicht nötig.
+
+> Blink hat keine offizielle Schnittstelle. Anmeldung und Live-Ansicht sind
+> nachgebaut (nach [blinkpy](https://github.com/fronzbot/blinkpy)); ändert Blink
+> etwas, kann es zeitweise nicht funktionieren. Bis die Live-Ansicht steht,
+> vergehen einige Sekunden – der Anfang einer Bewegung fehlt also meist. Jede
+> Aufnahme weckt die Kamera auf und kostet Akku.
+
+**Einrichten** (Einstellungen → Kameras):
+
+1. Mit E-Mail und Passwort des Blink-Kontos anmelden, danach den Code aus der
+   SMS/E-Mail eingeben. Büro speichert nur die Anmeldung (Token), nicht das
+   Passwort. Läuft sie ab, steht das dort, und man meldet sich neu an.
+2. Länge der Aufnahme, Ziel-Sammlung und die Kamera wählen, die genommen wird,
+   wenn ein Aufruf keine nennt („Alle Kameras“ nimmt nacheinander auf).
+3. „Schlüssel erzeugen“ – der Schlüssel (`bcam_…`) wird nur einmal angezeigt.
+   Er gilt nur für den Auslöser, nirgends sonst.
+
+Mit „Aufnehmen“ neben einer Kamera lässt sich das sofort ausprobieren.
+
+**Auslöser:**
+
+```bash
+curl -X POST -H "Authorization: Bearer bcam_…" "https://buero.example.com/api/blink/trigger?kamera=Garten&sekunden=20"
+```
+
+`kamera` (Name wie in der Blink-App, Groß-/Kleinschreibung egal, ein
+eindeutiger Teil genügt; `alle` = alle) und `sekunden` (3–120) sind optional.
+Büro antwortet sofort mit `202`, die Aufnahme läuft im Hintergrund und erscheint
+unter den Hintergrundaufgaben. Löst eine Kamera aus, die gerade schon aufnimmt, wird
+der Aufruf ignoriert. Fehler (z. B. Kamera offline) stehen in den Einstellungen.
+
+**Vom Android-Handy bei Bewegung** (z. B. mit [MacroDroid](https://www.macrodroid.com/)):
+
+1. Auslöser *Benachrichtigung empfangen* → Anwendung *Blink*, Text enthält z. B. `Bewegung`.
+2. Aktion *HTTP-Anfrage*: Methode `POST`, URL
+   `https://buero.example.com/api/blink/trigger?kamera=Garten`, unter *Header*
+   `Authorization` = `Bearer bcam_…`.
+3. MacroDroid in den Android-Akku-Einstellungen von der Optimierung ausnehmen.
+
+Für mehrere Kameras je Kamera ein Makro mit dem Kameranamen im
+Benachrichtigungstext. Auf dem iPhone können Kurzbefehle nicht auf
+Benachrichtigungen anderer Apps reagieren.
+
+Das Docker-Image bringt ffmpeg mit (nötig für die Aufnahme). Ohne Docker muss
+`ffmpeg` im Pfad liegen.
 
 ### Tupfer Designer
 

@@ -76,7 +76,7 @@ LABEL org.opencontainers.image.title="Büro" \
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      poppler-utils tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng ca-certificates tini \
+      poppler-utils tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng ca-certificates tini ffmpeg \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system buero \
  && useradd --system --gid buero --home-dir /data --no-create-home --shell /usr/sbin/nologin buero

@@ -19,6 +19,7 @@ enum Pane {
     Sync,
     Shares,
     Mail,
+    Camera,
     Mcp,
     Backup,
     Maintenance,
@@ -32,7 +33,7 @@ impl Pane {
         if is_desktop() {
             v.push(Pane::Sync);
         }
-        v.extend([Pane::Shares, Pane::Mail, Pane::Mcp, Pane::Backup, Pane::Maintenance, Pane::Search, Pane::About]);
+        v.extend([Pane::Shares, Pane::Mail, Pane::Camera, Pane::Mcp, Pane::Backup, Pane::Maintenance, Pane::Search, Pane::About]);
         v
     }
 
@@ -43,6 +44,7 @@ impl Pane {
             Pane::Sync => "Sync-Ordner",
             Pane::Shares => "Freigaben",
             Pane::Mail => "E-Mail",
+            Pane::Camera => "Kameras",
             Pane::Mcp => "KI-Zugang",
             Pane::Backup => "Datensicherung",
             Pane::Maintenance => "Wartung",
@@ -58,6 +60,7 @@ impl Pane {
             Pane::Sync => "folder",
             Pane::Shares => "link",
             Pane::Mail => "email",
+            Pane::Camera => "video",
             Pane::Mcp => "lock",
             Pane::Backup => "save",
             Pane::Maintenance => "rotate",
@@ -94,6 +97,7 @@ pub fn Settings() -> impl IntoView {
                             Pane::Sync => view! { <crate::components::drive::DriveSection /> }.into_any(),
                             Pane::Shares => view! { <SharesPane /> }.into_any(),
                             Pane::Mail => view! { <crate::components::mail::MailSection /> }.into_any(),
+                            Pane::Camera => view! { <crate::components::blink::BlinkSection /> }.into_any(),
                             Pane::Mcp => view! { <crate::components::mcp::McpSection /> }.into_any(),
                             Pane::Backup => view! { <BackupSection /> }.into_any(),
                             Pane::Maintenance => view! { <MaintenancePane /> }.into_any(),
