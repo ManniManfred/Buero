@@ -2,11 +2,12 @@
 // Copyright (C) 2026 Manfred Roßkamp
 
 //! Einstellungen: Blink-Kameras – auf Zuruf (z. B. vom Handy) eine kurze
-//! Aufnahme der Live-Ansicht machen und in einer Sammlung ablegen.
+//! Aufnahme der Live-Ansicht machen und in einer Sammlung ablegen. Mit Blink
+//! spricht der Kamera-Helfer (blinki) im Heimnetz.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::{BlinkCodeInput, BlinkLoginInput, BlinkLoginResult, BlinkRecordInput, BlinkSettingsInput, BlinkStatus, BlinkTriggerKey};
+use shared::{BlinkRecordInput, BlinkSettingsInput, BlinkStatus, BlinkTriggerKey};
 
 use crate::dialog;
 use crate::icons::Icon;
@@ -17,8 +18,9 @@ pub fn BlinkSection() -> impl IntoView {
     let c = ctx();
     let status = RwSignal::new(None::<BlinkStatus>);
     let loading = RwSignal::new(true);
-    // Neu erzeugter Schlüssel (wird nur einmal angezeigt)
+    // Neu erzeugte Schlüssel (werden nur einmal angezeigt)
     let new_key = RwSignal::new(None::<String>);
+    let new_helper_key = RwSignal::new(None::<String>);
 
     let load = move || {
         loading.set(true);
@@ -31,21 +33,25 @@ pub fn BlinkSection() -> impl IntoView {
         });
     };
     load();
-    // Während einer Aufnahme den Stand nachladen
+    // Während einer Aufnahme und solange der Helfer noch nicht da ist, den Stand nachladen
     let handle = set_interval_with_handle(
         move || {
-            if status.with_untracked(|s| s.as_ref().is_some_and(|s| !s.recording.is_empty())) {
+            let watch = status.with_untracked(|s| s.as_ref().is_some_and(|s| !s.recording.is_empty() || (s.has_helper_key && !s.helper_online)));
+            if watch {
                 spawn_local(async move {
                     if let Ok(s) = c.api.get::<BlinkStatus>("/api/blink").await {
-                        if s.recording.is_empty() {
+                        let was_recording = status.with_untracked(|o| o.as_ref().is_some_and(|o| !o.recording.is_empty()));
+                        if was_recording && s.recording.is_empty() {
                             c.reload();
                         }
-                        status.set(Some(s));
+                        if status.with_untracked(|o| o.as_ref() != Some(&s)) {
+                            status.set(Some(s));
+                        }
                     }
                 });
             }
         },
-        std::time::Duration::from_millis(2000),
+        std::time::Duration::from_millis(3000),
     )
     .ok();
     on_cleanup(move || {
@@ -54,10 +60,9 @@ pub fn BlinkSection() -> impl IntoView {
         }
     });
 
-    let endpoint = move || {
+    let base = move || {
         let base = c.api.base.get();
-        let base = if base.is_empty() { window().location().origin().unwrap_or_default() } else { base };
-        format!("{base}/api/blink/trigger")
+        if base.is_empty() { window().location().origin().unwrap_or_default() } else { base }
     };
 
     view! {
@@ -70,92 +75,104 @@ pub fn BlinkSection() -> impl IntoView {
         </p>
         {move || match status.get() {
             None => view! { <p class="muted small">{move || if loading.get() { "Lade …" } else { "" }}</p> }.into_any(),
-            Some(s) if !s.connected => view! { <Login email=s.email.clone() on_done=Callback::new(move |_| load()) /> }.into_any(),
-            Some(s) => view! { <Connected status=s new_key=new_key endpoint=Signal::derive(endpoint) reload=Callback::new(move |_| load()) /> }.into_any(),
+            Some(s) => view! {
+                <Helper status=s.clone() new_key=new_helper_key base=Signal::derive(base) reload=Callback::new(move |_| load()) />
+                <Connected status=s new_key=new_key endpoint=Signal::derive(move || format!("{}/api/blink/trigger", base())) reload=Callback::new(move |_| load()) />
+            }.into_any(),
         }}
     }
 }
 
-/// Anmeldung beim Blink-Konto (E-Mail/Passwort, dann ggf. Bestätigungscode)
+/// Kamera-Helfer im Heimnetz: Stand und Schlüssel
 #[component]
-fn Login(email: String, on_done: Callback<()>) -> impl IntoView {
+fn Helper(status: BlinkStatus, new_key: RwSignal<Option<String>>, base: Signal<String>, reload: Callback<()>) -> impl IntoView {
     let c = ctx();
-    let email = RwSignal::new(email);
-    let password = RwSignal::new(String::new());
-    let code = RwSignal::new(String::new());
-    let needs_code = RwSignal::new(false);
-    let busy = RwSignal::new(false);
-
-    let login = move || {
-        busy.set(true);
+    let create_key = move |replace: bool| {
         spawn_local(async move {
-            let body = BlinkLoginInput { email: email.get_untracked(), password: password.get_untracked() };
-            match c.api.send::<_, BlinkLoginResult>("POST", "/api/blink/login", &body).await {
-                Ok(r) if r.needs_code => {
-                    needs_code.set(true);
-                    c.notify("Blink hat einen Bestätigungscode geschickt (SMS oder E-Mail)", false);
-                }
-                Ok(_) => {
-                    password.set(String::new());
-                    c.notify("Mit Blink verbunden", false);
-                    on_done.run(());
+            if replace
+                && !dialog::confirm("Neuen Helfer-Schlüssel erzeugen?", "Der Helfer verbindet sich erst wieder, wenn der neue Schlüssel in seiner Konfiguration steht.")
+                    .ok("Neu erzeugen")
+                    .danger()
+                    .ask_ok()
+                    .await
+            {
+                return;
+            }
+            match c.api.send::<(), BlinkTriggerKey>("POST", "/api/blink/helper-key", &()).await {
+                Ok(k) => {
+                    new_key.set(Some(k.token));
+                    reload.run(());
                 }
                 Err(e) => c.notify(e, true),
             }
-            busy.set(false);
         });
     };
-    let verify = move || {
-        busy.set(true);
+    let delete_key = move || {
         spawn_local(async move {
-            let body = BlinkCodeInput { code: code.get_untracked() };
-            match c.api.send_empty("POST", "/api/blink/verify", Some(&body)).await {
+            if !dialog::confirm("Helfer trennen?", "Der Helfer wird danach abgelehnt, Aufnahmen sind nicht mehr möglich.").ok("Trennen").danger().ask_ok().await {
+                return;
+            }
+            match c.api.send_empty::<()>("DELETE", "/api/blink/helper-key", None).await {
                 Ok(()) => {
-                    password.set(String::new());
-                    c.notify("Mit Blink verbunden", false);
-                    on_done.run(());
+                    new_key.set(None);
+                    reload.run(());
                 }
                 Err(e) => c.notify(e, true),
             }
-            busy.set(false);
         });
+    };
+    let state = if !status.has_helper_key {
+        view! { <span class="muted">"nicht eingerichtet"</span> }.into_any()
+    } else if status.helper_online {
+        view! {
+            <span class="good-text">"verbunden"</span>
+            {status.helper_version.clone().map(|v| format!(" · {v}"))}
+        }
+        .into_any()
+    } else {
+        view! {
+            <span class="bad-text">"nicht verbunden"</span>
+            {Some(status.helper_seen_at.map(|t| format!(" · zuletzt gemeldet {}", crate::util::format_ts(t))).unwrap_or_else(|| " · hat sich noch nie gemeldet".into()))}
+        }
+        .into_any()
     };
 
     view! {
-        <div class="mail-editor card">
-            <h4>"Blink-Konto verbinden"</h4>
-            <p class="muted small">
-                "Das Passwort wird nicht gespeichert – Büro merkt sich nur die Anmeldung (wie die Blink-App). "
-                "Läuft sie irgendwann ab, hier einfach neu anmelden."
-            </p>
-            <Show when=move || !needs_code.get()>
-                <div class="blink-grid">
-                    <label>"E-Mail"
-                        <input type="email" autocomplete="username" prop:value=move || email.get() on:input=move |ev| email.set(event_target_value(&ev)) />
-                    </label>
-                    <label>"Passwort"
-                        <input type="password" autocomplete="current-password" prop:value=move || password.get()
-                            on:input=move |ev| password.set(event_target_value(&ev))
-                            on:keydown=move |ev| if ev.key() == "Enter" { login() } />
-                    </label>
+        <h4>"Kamera-Helfer"</h4>
+        <p class="muted small">
+            "Blink lässt keine Anmeldung von Servern im Rechenzentrum zu. Deshalb spricht ein kleiner Helfer im Heimnetz "
+            "mit Blink, z. B. "<a href="https://github.com/ManniManfred/blinki" target="_blank" rel="noopener">"blinki"</a>
+            " auf einem Raspberry Pi. Er holt sich hier die Aufträge ab, nimmt auf und lädt das Video hoch."
+        </p>
+        <p class="small">"Helfer: "{state}</p>
+        {move || new_key.get().map(|k| {
+            let cfg = format!("[buero]\nurl = \"{}\"\nkey = \"{k}\"", base.get());
+            let cfg2 = cfg.clone();
+            view! {
+                <div class="token-new small">
+                    <strong>"Neuer Helfer-Schlüssel – wird nur jetzt angezeigt. In die Konfiguration von blinki eintragen:"</strong>
+                    <code>{cfg}</code>
+                    <div class="button-row">
+                        <button on:click=move |_| {
+                            let t = cfg2.clone();
+                            spawn_local(async move {
+                                if crate::js::copy(&t).await { c.notify("Kopiert", false); }
+                            });
+                        }><Icon name="copy" />"Kopieren"</button>
+                        <button on:click=move |_| new_key.set(None)>"Ausblenden"</button>
+                    </div>
                 </div>
-                <div class="button-row">
-                    <button class="primary" disabled=move || busy.get() on:click=move |_| login()>
-                        {move || if busy.get() { "Anmelden …" } else { "Anmelden" }}
-                    </button>
-                </div>
-            </Show>
-            <Show when=move || needs_code.get()>
-                <label>"Bestätigungscode aus SMS oder E-Mail"
-                    <input inputmode="numeric" autocomplete="one-time-code" prop:value=move || code.get()
-                        on:input=move |ev| code.set(event_target_value(&ev))
-                        on:keydown=move |ev| if ev.key() == "Enter" { verify() } />
-                </label>
-                <div class="button-row">
-                    <button class="primary" disabled=move || busy.get() on:click=move |_| verify()>"Bestätigen"</button>
-                    <button on:click=move |_| { needs_code.set(false); code.set(String::new()); }>"Zurück"</button>
-                </div>
-            </Show>
+            }
+        })}
+        <div class="button-row">
+            {if status.has_helper_key {
+                view! {
+                    <button on:click=move |_| create_key(true)><Icon name="rotate" />"Neuen Schlüssel erzeugen"</button>
+                    <button class="danger" on:click=move |_| delete_key()><Icon name="x" />"Trennen"</button>
+                }.into_any()
+            } else {
+                view! { <button class="primary" on:click=move |_| create_key(false)><Icon name="plus" />"Helfer einrichten"</button> }.into_any()
+            }}
         </div>
     }
 }
@@ -181,7 +198,7 @@ fn Connected(status: BlinkStatus, new_key: RwSignal<Option<String>>, endpoint: S
         spawn_local(async move {
             match c.api.send_empty("POST", "/api/blink/record", Some(&BlinkRecordInput { camera: cam, seconds: None })).await {
                 Ok(()) => {
-                    c.notify("Aufnahme gestartet – das Video erscheint gleich in der Sammlung", false);
+                    c.notify("Aufnahme angefordert – das Video erscheint gleich in der Sammlung", false);
                     reload.run(());
                 }
                 Err(e) => c.notify(e, true),
@@ -222,18 +239,6 @@ fn Connected(status: BlinkStatus, new_key: RwSignal<Option<String>>, endpoint: S
             }
         });
     };
-    let logout = move || {
-        spawn_local(async move {
-            if !dialog::confirm("Blink-Konto trennen?", "Aufnahmen sind danach erst nach erneuter Anmeldung möglich.").ok("Trennen").danger().ask_ok().await {
-                return;
-            }
-            match c.api.send_empty::<()>("POST", "/api/blink/logout", None).await {
-                Ok(()) => reload.run(()),
-                Err(e) => c.notify(e, true),
-            }
-        });
-    };
-
     let coll_options = move || {
         c.collections.with(|cs| {
             let mut o: Vec<(i64, String)> = cs.iter().map(|x| (x.id, collection_path(cs, x.id))).collect();
@@ -246,24 +251,21 @@ fn Connected(status: BlinkStatus, new_key: RwSignal<Option<String>>, endpoint: S
     };
 
     view! {
-        <p class="small">
-            "Verbunden als "<strong>{status.email.clone()}</strong>" "
-            <button class="link" on:click=move |_| logout()>"Trennen"</button>
-        </p>
         {(!status.ffmpeg).then(|| view! {
-            <p class="small bad-text">"Auf dem Server fehlt ffmpeg – Aufnahmen sind nicht möglich (das Docker-Image bringt es mit)."</p>
+            <p class="small bad-text">"Auf dem Server fehlt ffmpeg – Videos können nicht umgewandelt werden (das Docker-Image bringt es mit)."</p>
         })}
         {status.last_error.clone().map(|e| view! { <p class="small bad-text">"Letzter Fehler: "{e}</p> })}
 
         <h4>"Kameras"</h4>
         {if cameras.is_empty() {
-            view! { <p class="muted small">"Keine Kameras gefunden."</p> }.into_any()
+            view! { <p class="muted small">"Noch keine Kameras – der Helfer meldet sie, sobald er verbunden ist."</p> }.into_any()
         } else {
             view! {
                 <ul class="token-list small">
                     {cameras.iter().map(|cam| {
                         let name = cam.name.clone();
                         let busy = recording.contains(&cam.name);
+                        let online = status.helper_online;
                         view! {
                             <li class="token-row">
                                 <Icon name="video" class="sm" />
@@ -272,7 +274,7 @@ fn Connected(status: BlinkStatus, new_key: RwSignal<Option<String>>, endpoint: S
                                     view! { <span class="muted">"nimmt auf …"</span> }.into_any()
                                 } else {
                                     view! {
-                                        <button title="Jetzt eine Aufnahme machen" on:click=move |_| record_now(name.clone())>
+                                        <button title="Jetzt eine Aufnahme machen" disabled=!online on:click=move |_| record_now(name.clone())>
                                             <Icon name="video" />"Aufnehmen"
                                         </button>
                                     }.into_any()

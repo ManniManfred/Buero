@@ -836,24 +836,33 @@ pub struct BackgroundTasks {
 // Blink-Kameras: Aufnahme auf Zuruf
 // ---------------------------------------------------------------------------
 
-/// Eine Kamera im verbundenen Blink-Konto
+/// Eine Kamera im Blink-Konto (vom Kamera-Helfer gemeldet)
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct BlinkCamera {
+    #[serde(default)]
     pub id: i64,
+    #[serde(default)]
     pub network_id: i64,
     pub name: String,
     /// `camera` (mit Sync-Modul), `mini` oder `doorbell`
+    #[serde(default)]
     pub kind: String,
+    #[serde(default)]
     pub serial: String,
 }
 
-/// Stand der Blink-Anbindung (Tokens werden nie ausgeliefert)
+/// Stand der Blink-Anbindung. Mit Blink spricht der Kamera-Helfer (blinki) im
+/// Heimnetz, Büro verteilt nur die Aufträge und legt die Videos ab.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct BlinkStatus {
-    /// Mit einem Blink-Konto verbunden
-    pub connected: bool,
-    pub email: String,
-    /// Kameras des Kontos (leer, wenn nicht verbunden oder Abruf fehlgeschlagen)
+    /// Der Helfer hat sich in den letzten 90 Sekunden gemeldet
+    pub helper_online: bool,
+    pub helper_seen_at: Option<i64>,
+    pub helper_version: Option<String>,
+    /// Ein Schlüssel für den Helfer ist eingerichtet
+    pub has_helper_key: bool,
+    pub helper_created_at: Option<i64>,
+    /// Kameras, die der Helfer zuletzt gemeldet hat
     pub cameras: Vec<BlinkCamera>,
     /// Länge einer Aufnahme in Sekunden
     pub duration_secs: i64,
@@ -866,30 +875,10 @@ pub struct BlinkStatus {
     pub trigger_created_at: Option<i64>,
     pub last_trigger_at: Option<i64>,
     pub last_error: Option<String>,
-    /// Kameras, die gerade aufnehmen
+    /// Kameras, die gerade aufnehmen (oder auf den Helfer warten)
     pub recording: Vec<String>,
-    /// ffmpeg ist auf dem Server vorhanden (sonst sind keine Aufnahmen möglich)
+    /// ffmpeg ist auf dem Server vorhanden (zum Umwandeln in MP4)
     pub ffmpeg: bool,
-}
-
-/// Anmeldung bei Blink, Schritt 1
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct BlinkLoginInput {
-    pub email: String,
-    pub password: String,
-}
-
-/// Antwort auf die Anmeldung
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct BlinkLoginResult {
-    /// Blink hat einen Bestätigungscode per SMS/E-Mail geschickt
-    pub needs_code: bool,
-}
-
-/// Anmeldung bei Blink, Schritt 2 (Bestätigungscode)
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct BlinkCodeInput {
-    pub code: String,
 }
 
 /// Aufnahme-Einstellungen ändern (nur gesetzte Felder)
@@ -901,7 +890,7 @@ pub struct BlinkSettingsInput {
     pub camera: Option<String>,
 }
 
-/// Neuer Schlüssel für den Auslöser (wird nur einmal angezeigt)
+/// Neuer Schlüssel für den Auslöser oder den Helfer (wird nur einmal angezeigt)
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct BlinkTriggerKey {
     pub token: String,

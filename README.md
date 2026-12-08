@@ -144,7 +144,7 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
 - **Datensicherung**: Backup als tar-Archiv herunterladen und wieder einspielen,
   direkt in der Oberfläche.
 - **Kamera-Aufnahmen auf Zuruf** (Blink): Ein Aufruf vom Handy (oder einem
-  anderen Gerät) nimmt die Live-Ansicht einer Blink-Kamera kurz auf – Länge
+  anderen Gerät) lässt einen Helfer im Heimnetz die Live-Ansicht einer Blink-Kamera kurz aufnehmen – Länge
   einstellbar, Standard 10 Sekunden – und legt das Video in einer wählbaren
   Sammlung ab. Funktioniert ohne Blink-Abo, siehe [Blink-Kameras](#blink-kameras).
 - **Bearbeiten mit Euro-Office** (OnlyOffice-kompatibel): Word-, Excel- und
@@ -333,21 +333,29 @@ Büro kann die Live-Ansicht einer Blink-Kamera auf Zuruf aufnehmen und das Video
 (MP4) in einer Sammlung ablegen – z. B. ausgelöst vom Handy, sobald die
 Blink-App eine Bewegung meldet. Ein Blink-Abo ist dafür nicht nötig.
 
-> Blink hat keine offizielle Schnittstelle. Anmeldung und Live-Ansicht sind
-> nachgebaut (nach [blinkpy](https://github.com/fronzbot/blinkpy)); ändert Blink
-> etwas, kann es zeitweise nicht funktionieren. Bis die Live-Ansicht steht,
-> vergehen einige Sekunden – der Anfang einer Bewegung fehlt also meist. Jede
-> Aufnahme weckt die Kamera auf und kostet Akku.
+> Blink hat keine offizielle Schnittstelle (es wird
+> [blinkpy](https://github.com/fronzbot/blinkpy) genutzt); ändert Blink etwas,
+> kann es zeitweise nicht funktionieren. Bis die Live-Ansicht steht, vergehen
+> einige Sekunden – der Anfang einer Bewegung fehlt also meist. Jede Aufnahme
+> weckt die Kamera auf und kostet Akku.
+
+**Kamera-Helfer:** Blink lässt keine Anmeldung von Servern im Rechenzentrum zu
+(Antwort `406`). Deshalb spricht nicht Büro selbst mit Blink, sondern ein kleiner
+Helfer im Heimnetz: [blinki](https://github.com/ManniManfred/blinki), z. B. auf
+einem Raspberry Pi. Er holt sich bei Büro die Aufträge ab (lange Abfrage, es muss
+also kein Port nach Hause geöffnet werden), nimmt die Live-Ansicht auf und lädt
+den rohen Videostrom hoch. Büro wandelt ihn mit ffmpeg in MP4 um und legt ihn ab.
 
 **Einrichten** (Einstellungen → Kameras):
 
-1. Mit E-Mail und Passwort des Blink-Kontos anmelden, danach den Code aus der
-   SMS/E-Mail eingeben. Büro speichert nur die Anmeldung (Token), nicht das
-   Passwort. Läuft sie ab, steht das dort, und man meldet sich neu an.
+1. „Helfer einrichten“ – Büro zeigt Adresse und Schlüssel (`bhelp_…`) einmalig
+   an. Beides in die Konfiguration von blinki unter `[buero]` eintragen und den
+   Helfer starten (Anleitung im README von blinki). Sobald er läuft, steht dort
+   „verbunden“ und die Kameras erscheinen.
 2. Länge der Aufnahme, Ziel-Sammlung und die Kamera wählen, die genommen wird,
    wenn ein Aufruf keine nennt („Alle Kameras“ nimmt nacheinander auf).
-3. „Schlüssel erzeugen“ – der Schlüssel (`bcam_…`) wird nur einmal angezeigt.
-   Er gilt nur für den Auslöser, nirgends sonst.
+3. „Schlüssel erzeugen“ für den Auslöser – der Schlüssel (`bcam_…`) wird nur
+   einmal angezeigt und gilt nur für den Auslöser.
 
 Mit „Aufnehmen“ neben einer Kamera lässt sich das sofort ausprobieren.
 
@@ -359,9 +367,11 @@ curl -X POST -H "Authorization: Bearer bcam_…" "https://buero.example.com/api/
 
 `kamera` (Name wie in der Blink-App, Groß-/Kleinschreibung egal, ein
 eindeutiger Teil genügt; `alle` = alle) und `sekunden` (3–120) sind optional.
-Büro antwortet sofort mit `202`, die Aufnahme läuft im Hintergrund und erscheint
-unter den Hintergrundaufgaben. Löst eine Kamera aus, die gerade schon aufnimmt, wird
-der Aufruf ignoriert. Fehler (z. B. Kamera offline) stehen in den Einstellungen.
+Büro antwortet sofort mit `202` (bzw. `503`, wenn der Helfer nicht verbunden ist),
+der Helfer nimmt im Hintergrund auf. Löst eine Kamera aus, die gerade schon
+aufnimmt, wird der Aufruf ignoriert. Fehler (z. B. Kamera offline) stehen in den
+Einstellungen. Holt der Helfer einen Auftrag nicht innerhalb von 2 Minuten ab,
+verfällt er.
 
 **Vom Android-Handy bei Bewegung** (z. B. mit [MacroDroid](https://www.macrodroid.com/)):
 
@@ -375,8 +385,13 @@ Für mehrere Kameras je Kamera ein Makro mit dem Kameranamen im
 Benachrichtigungstext. Auf dem iPhone können Kurzbefehle nicht auf
 Benachrichtigungen anderer Apps reagieren.
 
-Das Docker-Image bringt ffmpeg mit (nötig für die Aufnahme). Ohne Docker muss
-`ffmpeg` im Pfad liegen.
+Das Docker-Image bringt ffmpeg mit (nötig zum Umwandeln in MP4). Ohne Docker
+muss `ffmpeg` im Pfad liegen.
+
+Schnittstelle für den Helfer (Schlüssel `bhelp_…` im `Authorization`-Header):
+`POST /api/blink/helper/poll` (JSON `{version, cameras, wait}`, antwortet mit
+`{jobs: [{id, camera, seconds}]}`), `POST /api/blink/helper/upload?job=<id>`
+(MPEG-TS im Rumpf) und `POST /api/blink/helper/error` (`{job, message}`).
 
 ### Tupfer Designer
 
