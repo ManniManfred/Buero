@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Manfred Roßkamp
 
-//! Kleine JavaScript-Helfer: Zwischenablage, Euro-Office-Editor, Tupfer Designer und Noten-Ansicht.
+//! Kleine JavaScript-Helfer: Zwischenablage, Euro-Office-Editor, Tupfer Designer, Noten- und PDF-Ansicht.
 
 use wasm_bindgen::prelude::*;
 
@@ -165,6 +165,38 @@ export function notenleser_request_close() {
   return true;
 }
 
+// PDF-Ansicht (crates/web/pdfansicht/, eigener Ordner in dist/, mit pdf.js): wird erst beim
+// ersten Öffnen geladen. pdf_open liefert eine Nummer für pdf_close; mehrere Ansichten zugleich gehen.
+// onClose: nur bei fullscreen (Ansicht existiert nur als Vollbild), sonst null.
+const pdfViews = new Map();
+let pdfNext = 0;
+
+export function pdf_open(root, url, title, key, fullscreen, downloadUrl, onClose, onError) {
+  const id = ++pdfNext;
+  pdfViews.set(id, null);
+  const base = location.pathname.startsWith("/s/") ? new URL("/", location.href) : document.baseURI;
+  import(new URL("pdfansicht/index.js", base).href)
+    .then((m) => {
+      if (!pdfViews.has(id)) return;
+      pdfViews.set(id, m.open(root, {
+        url, title, key, fullscreen, downloadUrl,
+        onClose: typeof onClose === "function" ? () => onClose() : null,
+      }));
+    })
+    .catch((e) => {
+      if (pdfViews.has(id)) onError("PDF-Ansicht konnte nicht geladen werden: " + (e && e.message ? e.message : e));
+    });
+  return id;
+}
+
+export function pdf_close(id) {
+  const view = pdfViews.get(id);
+  pdfViews.delete(id);
+  if (view) {
+    try { view.destroy(); } catch (e) { console.warn(e); }
+  }
+}
+
 export function office_close() {
   if (editor) {
     try { editor.destroyEditor(); } catch (e) {}
@@ -196,6 +228,18 @@ extern "C" {
     );
     pub fn notenleser_close();
     pub fn notenleser_request_close() -> bool;
+    #[allow(clippy::too_many_arguments)]
+    pub fn pdf_open(
+        root: &web_sys::Element,
+        url: &str,
+        title: &str,
+        key: &str,
+        fullscreen: bool,
+        download_url: &str,
+        on_close: &JsValue,
+        on_error: &js_sys::Function,
+    ) -> u32;
+    pub fn pdf_close(id: u32);
 }
 
 /// Text in die Zwischenablage kopieren; `true` bei Erfolg.

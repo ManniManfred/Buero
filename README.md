@@ -175,6 +175,12 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Freigabeseiten, im Fenstertitel und als Favicon. Logo als PNG, JPEG, WebP, GIF
   oder SVG (höchstens 512 KB); beides liegt in der Datenbank und ist damit im
   Backup enthalten.
+- **PDF-Ansicht** (pdf.js) für PDFs, Office-Vorschauen und Freigabelinks: Seite
+  für Seite, **Wischen** (oder Tippen an den Rand, Pfeiltasten, Bild ↑/↓) blättert,
+  **Vollbild** mit ausblendenden Leisten (dort blättert auch das Mausrad),
+  Aufziehen mit zwei Fingern, Doppeltippen oder Strg+Mausrad vergrößert,
+  Drehen, Seitenübersicht mit Vorschaubildern, Sprung zu einer Seitenzahl; die
+  zuletzt gelesene Seite merkt sich der Browser je Dokument.
 - Vorschau (PDF, Bilder, Text), Vorschaubilder in der Liste, Dokumentdatum,
   Notizen, Hell/Dunkel-Modus, Tastenkürzel (`/` = Suche, `Esc` = schließen).
 
@@ -408,6 +414,13 @@ docker build --build-arg TUPFER_URL=https://github.com/ManniManfred/Tupfer/relea
 
 Ohne Docker: die Web-Version (`dotnet publish Tupfer.Designer.Browser`, Ordner
 `wwwroot`) nach `./tupfer` legen oder `BUERO_TUPFER_DIR` setzen.
+
+### PDF-Ansicht
+
+Die PDF-Ansicht ist Teil der Weboberfläche (`crates/web/pdfansicht/`, eigenes
+JavaScript plus [pdf.js](https://github.com/mozilla/pdf.js) aus `pdfjs-dist`,
+ohne eigenen Build-Schritt). Sie wird erst geladen, wenn ein PDF angezeigt wird.
+Version und Aktualisierung von pdf.js: [`crates/web/pdfansicht/HERKUNFT.md`](crates/web/pdfansicht/HERKUNFT.md).
 
 ### Noten-Ansicht (MuseScore)
 

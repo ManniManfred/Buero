@@ -14,6 +14,7 @@ pub mod mail;
 pub mod mcp;
 pub mod notenleser;
 pub mod office;
+pub mod pdf;
 pub mod public;
 pub mod results;
 pub mod scan;

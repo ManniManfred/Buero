@@ -174,8 +174,11 @@ fn DetailBody(
     let description = RwSignal::new(d.description.clone());
 
     let version = s.version;
+    let is_pdf = crate::components::pdf::is_pdf(&kind, &mime);
+    let pdf_title = s.title.clone();
     let preview = {
         let file_url = file_url.clone();
+        let download_url = download_url.clone();
         let kind = kind.clone();
         move || -> AnyView {
             match tab.get() {
@@ -205,10 +208,19 @@ fn DetailBody(
                         }.into_any()
                     } else if kind == "markdown" {
                         view! { <crate::components::editor::MarkdownView id=id version=version /> }.into_any()
+                    } else if is_pdf {
+                        view! {
+                            <crate::components::pdf::PdfView url=file_url.clone() title=pdf_title.clone()
+                                key=format!("doc-{id}") download_url=download_url.clone() class="preview pdf" />
+                        }.into_any()
                     } else if previewable {
                         view! { <iframe class="preview" src=file_url.clone()></iframe> }.into_any()
                     } else if office_preview && c.features.get().office {
-                        view! { <iframe class="preview" src=office_preview_url.clone()></iframe> }.into_any()
+                        // Office-Dateien: als PDF (von Euro-Office erzeugt) in derselben Ansicht
+                        view! {
+                            <crate::components::pdf::PdfView url=office_preview_url.clone() title=pdf_title.clone()
+                                key=format!("doc-{id}") download_url=download_url.clone() class="preview pdf" />
+                        }.into_any()
                     } else {
                         view! {
                             <div class="preview none">

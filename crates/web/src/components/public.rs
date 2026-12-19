@@ -462,6 +462,12 @@ fn ShareView(
                 let previewable = d.kind == "pdf" || d.kind == "image" || d.mime.starts_with("text/");
                 previewable.then(|| if d.kind == "image" {
                     view! { <div class="public-preview img"><img src=url alt="" /></div> }.into_any()
+                } else if crate::components::pdf::is_pdf(&d.kind, &d.mime) {
+                    view! {
+                        <crate::components::pdf::PdfView url=url title=d.title.clone()
+                            key=format!("s-{}", d.id)
+                            download_url=file_url(d.id, "file", "download=1") class="public-preview pdf" />
+                    }.into_any()
                 } else {
                     view! { <iframe class="public-preview" src=url></iframe> }.into_any()
                 })
