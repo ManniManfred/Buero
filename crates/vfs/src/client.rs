@@ -197,7 +197,10 @@ impl Client {
         Ok(n)
     }
 
-    /// Neues Dokument hochladen
+    /// Neues Dokument hochladen. Immer als eigenes Dokument (`always_new`):
+    /// Wer im Laufwerk eine Datei anlegt, will sie unter ihrem Namen sehen –
+    /// nicht ein älteres Dokument, das zufällig denselben Inhalt hat (z. B.
+    /// jede leere Datei). Gespeichert wird der Inhalt trotzdem nur einmal.
     pub fn upload(
         &self,
         file: &Path,
@@ -207,7 +210,7 @@ impl Client {
     ) -> ApiResult<DocumentSummary> {
         let ids = collection_ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
         let mtime = mtime_of(file);
-        let mut fields = vec![("title", title.to_string())];
+        let mut fields = vec![("title", title.to_string()), ("always_new", "1".to_string())];
         if !ids.is_empty() {
             fields.push(("collection_ids", ids));
         }

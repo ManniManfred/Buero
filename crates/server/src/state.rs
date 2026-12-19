@@ -124,3 +124,47 @@ impl AppState {
         Ok(ids.len())
     }
 }
+
+/// Vollständiger Zustand auf einem frischen, temporären Datenverzeichnis (für Tests).
+/// Das Verzeichnis wird mit `cleanup_test_state` wieder entfernt.
+#[cfg(test)]
+pub(crate) async fn test_state() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<i64>) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!("buero-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut config = crate::config::Config::from_env();
+    config.data_dir = dir.clone();
+    config.ocr_enabled = false;
+    let pool = crate::db::connect(&dir).await.unwrap();
+    let storage = crate::storage::Storage::new(&dir).await.unwrap();
+    let (search, _) = crate::search::SearchIndex::open(&dir.join("index")).unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let csp = crate::security::build_csp(&config.web_dir, None);
+    let state = AppState {
+        inner: Arc::new(Inner {
+            config,
+            pool,
+            storage,
+            search,
+            jobs: tx,
+            secret: vec![7; 32],
+            http: reqwest::Client::new(),
+            restart: Default::default(),
+            restoring: Default::default(),
+            epoch: std::sync::RwLock::new(String::new()),
+            csp,
+            login_limit: crate::security::Limiter::new("Test"),
+            share_limit: crate::security::Limiter::new("Test"),
+            share_uploads: Default::default(),
+            seen_base: Default::default(),
+        }),
+    };
+    (state, rx)
+}
+
+#[cfg(test)]
+pub(crate) fn cleanup_test_state(st: &AppState) {
+    let _ = std::fs::remove_dir_all(&st.config.data_dir);
+}

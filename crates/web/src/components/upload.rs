@@ -5,11 +5,11 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use std::collections::HashMap;
 
-use shared::{Collection, CollectionInput, UploadResult};
+use shared::{BulkUpdate, Collection, CollectionInput, UploadResult};
 use wasm_bindgen::JsCast;
 
 use crate::icons::Icon;
-use crate::state::{ctx, Ctx, UploadItem};
+use crate::state::{ctx, Ctx, UploadItem, UploadRetry};
 
 pub fn pick_files(list: Option<web_sys::FileList>) -> Vec<web_sys::File> {
     let Some(list) = list else { return Vec::new() };
@@ -33,7 +33,7 @@ fn start_uploads_to(c: Ctx, files: Vec<(String, web_sys::File, Option<i64>)>) {
         u.retain(|x| x.status == "uploading" || x.status == "waiting");
         for (i, (name, _, _)) in files.iter().enumerate() {
             let key = base_key + i as u32;
-            u.push(UploadItem { key, name: name.clone(), status: "waiting".into(), message: String::new(), doc_id: None });
+            u.push(UploadItem { key, name: name.clone(), status: "waiting".into(), message: String::new(), doc_id: None, retry: None });
         }
     });
     let jobs: Vec<(u32, web_sys::File, Option<i64>)> =
@@ -46,23 +46,15 @@ fn start_uploads_to(c: Ctx, files: Vec<(String, web_sys::File, Option<i64>)>) {
                 let next = queue.borrow_mut().pop_front();
                 let Some((key, file, target)) = next else { break };
                 set_status(c, key, "uploading", "", None);
-                let form = web_sys::FormData::new().unwrap();
-                if let Some(t) = target {
-                    let _ = form.append_with_str("collection_ids", &t.to_string());
-                }
-                let _ = form.append_with_blob_and_filename("file", &file, &file.name());
-                match c.api.upload::<Vec<UploadResult>>("/api/documents", form).await {
-                    Ok(r) => {
-                        let first = r.into_iter().next();
-                        let dup = first.as_ref().map(|x| x.duplicate).unwrap_or(false);
-                        set_status(
-                            c,
-                            key,
-                            if dup { "duplicate" } else { "done" },
-                            if dup { "bereits vorhanden" } else { "" },
-                            first.map(|x| x.document.id),
-                        );
+                match upload_one(c, &file, target, false).await {
+                    Ok(r) if r.duplicate => {
+                        let msg = format!("schon vorhanden als „{}“", r.document.title);
+                        let retry = UploadRetry { file, target, existing: r.document.id, linked: r.linked_collections };
+                        // erst die Daten, dann der Status: die Liste rendert je (key, status)
+                        set_retry(c, key, Some(retry));
+                        set_status(c, key, "duplicate", &msg, Some(r.document.id));
                     }
+                    Ok(r) => set_status(c, key, "done", "", Some(r.document.id)),
                     Err(e) => set_status(c, key, "error", &e, None),
                 }
             }
@@ -160,6 +152,56 @@ async fn upload_folders(c: Ctx, entries: Vec<DropEntry>) {
     start_uploads_to(c, files);
 }
 
+/// Eine Datei hochladen; `always_new`: gleichen Inhalt nicht als Duplikat erkennen
+async fn upload_one(c: Ctx, file: &web_sys::File, target: Option<i64>, always_new: bool) -> Result<UploadResult, String> {
+    let form = web_sys::FormData::new().map_err(|_| "Formular".to_string())?;
+    if let Some(t) = target {
+        let _ = form.append_with_str("collection_ids", &t.to_string());
+    }
+    if always_new {
+        let _ = form.append_with_str("always_new", "1");
+    }
+    let _ = form.append_with_blob_and_filename("file", file, &file.name());
+    let r = c.api.upload::<Vec<UploadResult>>("/api/documents", form).await?;
+    r.into_iter().next().ok_or_else(|| "Leere Antwort".to_string())
+}
+
+/// Duplikat doch als eigenes Dokument anlegen. Die Zuordnung, die der erste
+/// Upload dem vorhandenen Dokument gegeben hat, wird wieder entfernt.
+fn upload_separately(c: Ctx, key: u32) {
+    let Some(retry) = c.uploads.with_untracked(|u| u.iter().find(|x| x.key == key).and_then(|x| x.retry.clone())) else {
+        return;
+    };
+    set_retry(c, key, None);
+    set_status(c, key, "uploading", "", None);
+    spawn_local(async move {
+        match upload_one(c, &retry.file, retry.target, true).await {
+            Ok(r) => {
+                if !retry.linked.is_empty() {
+                    let undo = BulkUpdate { ids: vec![retry.existing], remove_collections: retry.linked.clone(), ..Default::default() };
+                    let _ = c.api.send_empty("POST", "/api/documents/bulk", Some(&undo)).await;
+                }
+                set_status(c, key, "done", "", Some(r.document.id));
+            }
+            Err(e) => {
+                let existing = retry.existing;
+                set_retry(c, key, Some(retry));
+                set_status(c, key, "duplicate", &format!("eigenes Dokument fehlgeschlagen: {e}"), Some(existing));
+            }
+        }
+        c.load_meta();
+        c.reload();
+    });
+}
+
+fn set_retry(c: Ctx, key: u32, retry: Option<UploadRetry>) {
+    c.uploads.update(|u| {
+        if let Some(x) = u.iter_mut().find(|x| x.key == key) {
+            x.retry = retry;
+        }
+    });
+}
+
 fn set_status(c: Ctx, key: u32, status: &str, msg: &str, doc: Option<i64>) {
     c.uploads.update(|u| {
         if let Some(x) = u.iter_mut().find(|x| x.key == key) {
@@ -193,6 +235,15 @@ pub fn UploadPanel() -> impl IntoView {
                                 "done" => view! { <Icon name="check" class="ok" /> }.into_any(),
                                 _ => u.message.clone().into_any(),
                             }}</span>
+                            {u.retry.is_some().then(|| {
+                                let key = u.key;
+                                view! {
+                                    <button class="small" title="Trotzdem als eigenes Dokument mit diesem Namen anlegen (der Inhalt wird nicht doppelt gespeichert)"
+                                        on:click=move |ev| { ev.stop_propagation(); upload_separately(c, key); }>
+                                        "Eigenes Dokument"
+                                    </button>
+                                }
+                            })}
                         </li>
                     </For>
                 </ul>

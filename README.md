@@ -24,6 +24,11 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   eine Sammlung gleichen Namens, wird sie weiterverwendet. Versteckte Dateien
   (`.DS_Store`, `Thumbs.db`, …) bleiben außen vor.
   Doppelte Dateien werden am SHA-256-Hash erkannt und nicht doppelt gespeichert.
+  Die Upload-Liste nennt dann das vorhandene Dokument; „Eigenes Dokument“ legt
+  die Datei trotzdem als eigenes Dokument mit eigenem Namen an (der Inhalt liegt
+  weiterhin nur einmal auf dem Server). Im Laufwerk und im Sync-Ordner wird jede
+  neue Datei immer ein eigenes Dokument. Text und OCR werden bei gleichem Inhalt
+  vom vorhandenen Dokument übernommen statt neu berechnet.
 - **Neue Dokumente** (Knopf „Neu“): leeres Word-Dokument, Excel-Tabelle,
   PowerPoint-Präsentation (16:9), Textdatei oder Markdown-Datei anlegen – in der
   links gewählten Sammlung, sonst im Eingang. Office-Dateien öffnen sich danach

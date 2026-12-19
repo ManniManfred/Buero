@@ -232,6 +232,11 @@ pub struct BulkUpdate {
 pub struct UploadResult {
     pub document: DocumentSummary,
     pub duplicate: bool,
+    /// Nur bei Duplikaten: Sammlungen, denen das vorhandene Dokument durch
+    /// diesen Upload neu zugeordnet wurde (zum Rückgängigmachen, wenn doch ein
+    /// eigenes Dokument gewünscht ist)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_collections: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

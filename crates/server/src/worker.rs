@@ -78,44 +78,49 @@ async fn process(state: &AppState, id: i64) -> anyhow::Result<()> {
     };
     let task = crate::tasks::start("document", &doc.title, first, Some(id));
     let path = state.storage.file_path(&doc.sha256);
-    let opts = ExtractOptions {
-        ocr: state.config.ocr_enabled,
-        ocr_lang: state.config.ocr_lang.clone(),
-        tmp_dir: state.storage.tmp_dir(),
-        ocr_max_pages: state.config.ocr_max_pages,
-    };
-    let (text, pages, err) = match extract::extract(&path, &doc.extension, &opts).await {
-        Ok(e) => (e.text, e.page_count, None),
-        Err(e) => (String::new(), None, Some(format!("{e:#}"))),
-    };
+    let (text, pages, err, has_thumb) = if let Some(r) = reuse(state, &doc).await? {
+        r
+    } else {
+        let opts = ExtractOptions {
+            ocr: state.config.ocr_enabled,
+            ocr_lang: state.config.ocr_lang.clone(),
+            tmp_dir: state.storage.tmp_dir(),
+            ocr_max_pages: state.config.ocr_max_pages,
+        };
+        let (text, pages, err) = match extract::extract(&path, &doc.extension, &opts).await {
+            Ok(e) => (e.text, e.page_count, None),
+            Err(e) => (String::new(), None, Some(format!("{e:#}"))),
+        };
 
-    task.phase("Vorschaubild");
-    let thumb = state.storage.thumb_path(id);
-    let mut has_thumb = match extract::thumbnail(&path, &doc.extension, &thumb, &state.storage.tmp_dir()).await {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::warn!("Kein Vorschaubild für {id}: {e:#}");
-            false
-        }
-    };
-    // Office-Dateien: PDF-Vorschau über Euro-Office, daraus das Vorschaubild.
-    // Ohne bekannte Adresse (kein BUERO_PUBLIC_URL, noch keine Anfrage seit dem
-    // Start) entsteht sie beim ersten Ansehen.
-    if !has_thumb && crate::preview::available(state, &doc) {
-        if let Some(base) = state.background_base() {
-            match crate::preview::ensure(state, &doc, &base, Some(&task)).await {
-                Ok(pdf) => {
-                    has_thumb = extract::thumbnail(&pdf, "pdf", &thumb, &state.storage.tmp_dir())
-                        .await
-                        .unwrap_or_else(|e| {
-                            tracing::warn!("Kein Vorschaubild für {id}: {e:#}");
-                            false
-                        })
+        task.phase("Vorschaubild");
+        let thumb = state.storage.thumb_path(id);
+        let mut has_thumb = match extract::thumbnail(&path, &doc.extension, &thumb, &state.storage.tmp_dir()).await {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!("Kein Vorschaubild für {id}: {e:#}");
+                false
+            }
+        };
+        // Office-Dateien: PDF-Vorschau über Euro-Office, daraus das Vorschaubild.
+        // Ohne bekannte Adresse (kein BUERO_PUBLIC_URL, noch keine Anfrage seit dem
+        // Start) entsteht sie beim ersten Ansehen.
+        if !has_thumb && crate::preview::available(state, &doc) {
+            if let Some(base) = state.background_base() {
+                match crate::preview::ensure(state, &doc, &base, Some(&task)).await {
+                    Ok(pdf) => {
+                        has_thumb = extract::thumbnail(&pdf, "pdf", &thumb, &state.storage.tmp_dir())
+                            .await
+                            .unwrap_or_else(|e| {
+                                tracing::warn!("Kein Vorschaubild für {id}: {e:#}");
+                                false
+                            })
+                    }
+                    Err(e) => tracing::warn!("Keine PDF-Vorschau für {id}: {e:#}"),
                 }
-                Err(e) => tracing::warn!("Keine PDF-Vorschau für {id}: {e:#}"),
             }
         }
-    }
+        (text, pages, err, has_thumb)
+    };
 
     // Datei könnte während der Verarbeitung ersetzt worden sein (neue Version)
     let current: Option<String> = sqlx::query_scalar("SELECT sha256 FROM documents WHERE id = ?")
@@ -158,6 +163,30 @@ async fn process(state: &AppState, id: i64) -> anyhow::Result<()> {
         started.elapsed()
     );
     Ok(())
+}
+
+/// Gibt es schon ein fertig verarbeitetes Dokument mit gleichem Inhalt und
+/// gleicher Dateiendung, werden dessen Text, Seitenzahl und Vorschaubild
+/// übernommen statt alles (womöglich per OCR) neu zu berechnen.
+async fn reuse(
+    state: &AppState,
+    doc: &crate::db::DocRow,
+) -> anyhow::Result<Option<(String, Option<i64>, Option<String>, bool)>> {
+    let other: Option<(i64, Option<String>, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT id, content, page_count, has_thumbnail FROM documents \
+         WHERE sha256 = ? AND id <> ? AND extract_status = 'done' AND lower(extension) = lower(?) \
+         ORDER BY id LIMIT 1",
+    )
+    .bind(&doc.sha256)
+    .bind(doc.id)
+    .bind(&doc.extension)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((src, text, pages, src_thumb)) = other else { return Ok(None) };
+    let has_thumb = src_thumb
+        && tokio::fs::copy(state.storage.thumb_path(src), state.storage.thumb_path(doc.id)).await.is_ok();
+    tracing::info!("Dokument {}: Text und Vorschau von Dokument {src} übernommen (gleicher Inhalt)", doc.id);
+    Ok(Some((text.unwrap_or_default(), pages, None, has_thumb)))
 }
 
 /// Scan mit automatischem Namen: Titel und Datum aus dem Inhalt. Der Titel
@@ -242,4 +271,49 @@ async fn name_scans(state: &AppState) -> anyhow::Result<()> {
     }
     tracing::info!("Scans nachträglich benannt: {} von {}", changed.len(), ids.len());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{cleanup_test_state, test_state};
+
+    async fn insert(st: &AppState, sha: &str, ext: &str, status: &str, content: &str) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO documents (title, original_filename, mime, extension, size, sha256, version, created_at, updated_at, \
+             extract_status, content, page_count) VALUES ('t', 'f', 'text/plain', ?, 1, ?, 1, 0, 0, ?, ?, 3) RETURNING id",
+        )
+        .bind(ext)
+        .bind(sha)
+        .bind(status)
+        .bind(content)
+        .fetch_one(&st.pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn reuses_text_of_same_content() {
+        let (st, _rx) = test_state().await;
+        let src = insert(&st, "abc", "pdf", "done", "Erkannter Text").await;
+        let new = insert(&st, "abc", "PDF", "pending", "").await;
+        let doc = crate::db::get_doc(&st.pool, new).await.unwrap().unwrap();
+        let (text, pages, err, thumb) = reuse(&st, &doc).await.unwrap().expect("übernommen");
+        assert_eq!(text, "Erkannter Text");
+        assert_eq!(pages, Some(3));
+        assert!(err.is_none());
+        assert!(!thumb);
+
+        // andere Endung, anderer Inhalt oder Quelle nicht fertig: nichts übernehmen
+        let other_ext = insert(&st, "abc", "txt", "pending", "").await;
+        let other_sha = insert(&st, "xyz", "pdf", "pending", "").await;
+        for id in [other_ext, other_sha] {
+            let d = crate::db::get_doc(&st.pool, id).await.unwrap().unwrap();
+            assert!(reuse(&st, &d).await.unwrap().is_none());
+        }
+        sqlx::query("UPDATE documents SET extract_status = 'failed' WHERE id = ?").bind(src).execute(&st.pool).await.unwrap();
+        let d = crate::db::get_doc(&st.pool, new).await.unwrap().unwrap();
+        assert!(reuse(&st, &d).await.unwrap().is_none());
+        cleanup_test_state(&st);
+    }
 }

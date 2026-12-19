@@ -128,7 +128,9 @@ pub(crate) struct UploadForm {
 
 /// Multipart-Formular lesen: beliebig viele Felder `file`, optional
 /// `collection_ids`, `tag_ids` (kommagetrennt), `tags` (Namen, kommagetrennt),
-/// `title`, `document_date` und `file_mtime` (Unix-Sekunden).
+/// `title`, `document_date`, `file_mtime` (Unix-Sekunden) und `always_new`
+/// (`1`/`true`: gleichen Inhalt nicht als Duplikat erkennen, sondern ein
+/// eigenes Dokument anlegen; die Datei selbst liegt trotzdem nur einmal vor).
 /// `max_bytes`: Höchstgröße pro Datei. `allow_chunked`: statt `file` auch
 /// `upload_id` (in Teilstücken hochgeladene Datei, siehe `api::uploads`).
 pub(crate) async fn read_upload_form(
@@ -166,6 +168,7 @@ pub(crate) async fn read_upload_form(
                     f.date = Some(field.text().await?).filter(|d| util::valid_date(d))
                 }
                 "file_mtime" => f.file_mtime = parse_mtime(&field.text().await?),
+                "always_new" => f.always_new = parse_flag(&field.text().await?),
                 _ => {}
             }
         }
@@ -204,6 +207,11 @@ async fn chunked_upload(
         .await
         .map_err(|e| AppError::bad_request(format!("{filename}: {e}")))?;
     Ok(Upload { staged, filename, mime })
+}
+
+/// Ja/Nein-Feld aus dem Formular (`1`, `true`, `ja`, `on`)
+fn parse_flag(s: &str) -> bool {
+    matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "ja" | "yes" | "on")
 }
 
 /// Änderungsdatum aus dem Formular (Unix-Sekunden); Unsinniges wird ignoriert
@@ -273,13 +281,17 @@ pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<
             (id, false)
         };
         if duplicate && !link_duplicates {
-            results.push((id, duplicate));
+            results.push((id, duplicate, Vec::new()));
             continue;
         }
         // Zuordnungen auch bei Duplikaten ergänzen
+        let mut linked = Vec::new();
         for c in &collections {
-            sqlx::query("INSERT OR IGNORE INTO document_collections (document_id, collection_id) SELECT ?, id FROM collections WHERE id = ?")
+            let r = sqlx::query("INSERT OR IGNORE INTO document_collections (document_id, collection_id) SELECT ?, id FROM collections WHERE id = ?")
                 .bind(id).bind(c).execute(&st.pool).await?;
+            if duplicate && r.rows_affected() > 0 {
+                linked.push(*c);
+            }
         }
         for t in &tags {
             sqlx::query("INSERT OR IGNORE INTO document_tags (document_id, tag_id) SELECT ?, id FROM tags WHERE id = ?")
@@ -289,19 +301,19 @@ pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<
         if !duplicate {
             let _ = st.jobs.send(id);
         }
-        results.push((id, duplicate));
+        results.push((id, duplicate, linked));
     }
     st.reindex(&touched).await?;
 
-    let all: Vec<i64> = results.iter().map(|(id, _)| *id).collect();
+    let all: Vec<i64> = results.iter().map(|(id, _, _)| *id).collect();
     let summaries = db::summaries(&st.pool, &all).await?;
     Ok(results
         .into_iter()
-        .filter_map(|(id, duplicate)| {
+        .filter_map(|(id, duplicate, linked_collections)| {
             summaries
                 .iter()
                 .find(|s| s.id == id)
-                .map(|s| UploadResult { document: s.clone(), duplicate })
+                .map(|s| UploadResult { document: s.clone(), duplicate, linked_collections })
         })
         .collect())
 }
@@ -784,4 +796,79 @@ pub async fn text(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<
         .await?;
     let content = content.ok_or_else(AppError::not_found)?;
     Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], content).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{cleanup_test_state, test_state};
+
+    async fn staged(st: &AppState, data: &'static [u8], filename: &str) -> Upload {
+        let stream = futures_util::stream::iter([Ok::<_, std::io::Error>(axum::body::Bytes::from_static(data))]);
+        let staged = st.storage.stage(stream, usize::MAX).await.unwrap();
+        Upload { staged, filename: filename.into(), mime: "application/octet-stream".into() }
+    }
+
+    async fn collection(st: &AppState, name: &str) -> i64 {
+        sqlx::query_scalar("INSERT INTO collections (parent_id, name, color, created_at) VALUES (NULL, ?, '', 0) RETURNING id")
+            .bind(name)
+            .fetch_one(&st.pool)
+            .await
+            .unwrap()
+    }
+
+    fn form(u: Upload, collections: Vec<i64>, always_new: bool) -> UploadForm {
+        UploadForm { uploads: vec![u], collections, link_duplicates: true, always_new, ..Default::default() }
+    }
+
+    #[test]
+    fn flags() {
+        for yes in ["1", "true", "TRUE", " ja ", "on"] {
+            assert!(parse_flag(yes), "{yes}");
+        }
+        for no in ["", "0", "false", "nein", "x"] {
+            assert!(!parse_flag(no), "{no}");
+        }
+    }
+
+    /// Gleicher Inhalt ohne `always_new`: vorhandenes Dokument, neu zugeordnete
+    /// Sammlung wird gemeldet. Mit `always_new`: eigenes Dokument mit eigenem
+    /// Namen, Datei aber nur einmal gespeichert.
+    #[tokio::test]
+    async fn same_content_duplicate_or_own_document() {
+        let (st, _rx) = test_state().await;
+        let thesis = collection(&st, "Uni").await;
+        let show = collection(&st, "Diashow").await;
+
+        let first = store_uploads(&st, form(staged(&st, b"", "BachelorThesis.bbl").await, vec![thesis], false)).await.unwrap();
+        assert!(!first[0].duplicate);
+        let old = first[0].document.id;
+
+        // bisheriges Verhalten (Weboberfläche): vorhandenes Dokument verknüpft
+        let dup = store_uploads(&st, form(staged(&st, b"", "Diashow.pdf").await, vec![show], false)).await.unwrap();
+        assert!(dup[0].duplicate);
+        assert_eq!(dup[0].document.id, old);
+        assert_eq!(dup[0].document.original_filename, "BachelorThesis.bbl");
+        assert_eq!(dup[0].linked_collections, vec![show]);
+        // schon zugeordnet: nichts neu verknüpft
+        let again = store_uploads(&st, form(staged(&st, b"", "x.txt").await, vec![show], false)).await.unwrap();
+        assert!(again[0].duplicate);
+        assert!(again[0].linked_collections.is_empty());
+
+        // Laufwerk bzw. „Eigenes Dokument“: neues Dokument mit eigenem Namen
+        let own = store_uploads(&st, form(staged(&st, b"", "Diashow.pdf").await, vec![show], true)).await.unwrap();
+        assert!(!own[0].duplicate);
+        assert_ne!(own[0].document.id, old);
+        assert_eq!(own[0].document.original_filename, "Diashow.pdf");
+        assert_eq!(own[0].document.collection_ids, vec![show]);
+        let sha = db::get_doc(&st.pool, old).await.unwrap().unwrap().sha256;
+        assert_eq!(db::get_doc(&st.pool, own[0].document.id).await.unwrap().unwrap().sha256, sha);
+        assert!(st.storage.file_path(&sha).exists());
+
+        // Eins löschen: die Datei wird vom anderen noch gebraucht
+        delete_docs(&st, &[old]).await.unwrap();
+        assert!(db::sha_in_use(&st.pool, &sha).await.unwrap());
+        assert!(st.storage.file_path(&sha).exists());
+        cleanup_test_state(&st);
+    }
 }

@@ -17,6 +17,19 @@ pub struct UploadItem {
     pub status: String,
     pub message: String,
     pub doc_id: Option<i64>,
+    /// Datei und Ziel, um ein Duplikat doch als eigenes Dokument hochzuladen
+    pub retry: Option<UploadRetry>,
+}
+
+/// Erkanntes Duplikat: was nötig ist, um es doch als eigenes Dokument anzulegen
+#[derive(Clone, Debug, PartialEq)]
+pub struct UploadRetry {
+    pub file: web_sys::File,
+    pub target: Option<i64>,
+    /// Vorhandenes Dokument mit gleichem Inhalt
+    pub existing: i64,
+    /// Sammlungen, denen das vorhandene Dokument durch den Upload neu zugeordnet wurde
+    pub linked: Vec<i64>,
 }
 
 /// Ziel des Freigabe-Dialogs. Ohne Dokument und Sammlung: alle Freigaben verwalten.
