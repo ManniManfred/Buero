@@ -238,6 +238,12 @@ fn DetailBody(
     let open_doc = s.clone();
     let ext =shared::extension_of(&s.original_filename).to_ascii_lowercase();
     let tupfer_ext = ext.clone();
+    let dia_btn = crate::components::diashow::is_media(&kind).then(|| view! {
+        <button title="Bilder und Videos der Liste ab diesem als Diashow zeigen (Vollbild)"
+            on:click=move |_| { c.diashow_play.set(true); c.diashow.set(Some(id)); }>
+            <Icon name="play" />"Diashow"
+        </button>
+    });
     let noten_btn = crate::components::notenleser::is_score(&s.original_filename).then(|| view! {
         <button class="primary" title="In der Noten-Ansicht lesen und abspielen (Vollbild, Blättern systemweise)"
             on:click=move |_| c.noten.set(Some(id))>
@@ -281,6 +287,7 @@ fn DetailBody(
         </div>
         <div class="actions">
             {noten_btn}
+            {dia_btn}
             {office_btn}
             {tupfer_btn}
             {text_btn}

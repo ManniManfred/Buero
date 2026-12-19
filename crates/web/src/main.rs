@@ -356,5 +356,9 @@ fn Main() -> impl IntoView {
         <Show when=move || c.noten.with(Option::is_some)>
             <components::notenleser::NotenLeser />
         </Show>
+        // Ebenso: die Diashow wechselt die Bilder selbst
+        <Show when=move || c.diashow.with(Option::is_some)>
+            <components::diashow::Diashow />
+        </Show>
     }
 }

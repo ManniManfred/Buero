@@ -72,6 +72,10 @@ pub struct Ctx {
     pub tupfer_doc: RwSignal<Option<i64>>,
     /// MuseScore-Dokument in der Noten-Ansicht (0 = erstes Lied der Sammlung)
     pub noten: RwSignal<Option<i64>>,
+    /// Bild bzw. Video in der Diashow (0 = erstes der Liste)
+    pub diashow: RwSignal<Option<i64>>,
+    /// Diashow gleich abspielen (beim Öffnen per Knopf; nicht Teil der Adresse)
+    pub diashow_play: RwSignal<bool>,
     /// Dokument, das gerade im Text-/Markdown-Editor geöffnet ist
     pub text_doc: RwSignal<Option<i64>>,
     /// Titel für Editoren, wenn das Dokument (noch) nicht in der Liste steht
@@ -119,6 +123,8 @@ impl Ctx {
             office_doc: RwSignal::new(None),
             tupfer_doc: RwSignal::new(None),
             noten: RwSignal::new(None),
+            diashow: RwSignal::new(None),
+            diashow_play: RwSignal::new(false),
             text_doc: RwSignal::new(None),
             editor_title: RwSignal::new(String::new()),
             scan: RwSignal::new(false),
@@ -165,7 +171,12 @@ impl Ctx {
     }
 
     fn query_string(&self, offset: usize) -> String {
-        let mut parts = vec![format!("limit={PAGE}"), format!("offset={offset}")];
+        self.list_query(PAGE, offset)
+    }
+
+    /// Abfrage der angezeigten Liste (Suche, Sammlung, Filter, Sortierung) für `/api/documents`
+    pub fn list_query(&self, limit: usize, offset: usize) -> String {
+        let mut parts = vec![format!("limit={limit}"), format!("offset={offset}")];
         let enc = |s: &str| String::from(js_sys::encode_uri_component(s));
         let q = self.query.get_untracked();
         if !q.trim().is_empty() {

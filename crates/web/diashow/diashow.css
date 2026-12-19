@@ -1,0 +1,69 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Diashow (index.js): Vollbild über allem, auch der Titelleiste des Desktop-Clients */
+
+.ds-root {
+  position: fixed; inset: 0; z-index: 95; overflow: hidden; outline: none;
+  background: #000; color: #eee; font-family: inherit;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.ds-root:fullscreen { width: 100%; height: 100%; }
+
+.ds-stage { position: absolute; inset: 0; overflow: hidden; touch-action: none; }
+.ds-track { position: absolute; inset: 0; will-change: transform; }
+.ds-track.ds-anim { transition: transform .25s cubic-bezier(.2, .7, .3, 1); }
+.ds-slide { position: absolute; inset: 0; }
+.ds-frame { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.ds-frame.ds-anim { transition: transform .2s ease-out; }
+.ds-frame img, .ds-frame video {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block;
+}
+.ds-frame video { background: #000; }
+/* Vorschaubild, bis das Bild geladen ist */
+.ds-thumb { filter: blur(6px); }
+.ds-full { opacity: 0; transition: opacity .25s; }
+.ds-slide.ds-loaded .ds-full { opacity: 1; }
+.ds-slide.ds-loaded .ds-thumb { visibility: hidden; }
+.ds-fail { display: none; position: absolute; inset: 0; align-items: center; justify-content: center; color: #aaa; }
+.ds-slide.ds-failed .ds-fail { display: flex; }
+
+/* Leisten (schweben über dem Bild, blenden sich aus) */
+.ds-top, .ds-bar {
+  position: absolute; left: 0; right: 0; z-index: 2; display: flex; align-items: center; gap: 4px;
+  padding: 6px 10px; background: rgba(0, 0, 0, .55); backdrop-filter: blur(6px);
+  transition: opacity .25s, transform .25s;
+}
+.ds-top { top: 0; padding-top: max(6px, env(safe-area-inset-top)); }
+.ds-bar { bottom: 0; justify-content: center; padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+.ds-root.ds-hide .ds-top { opacity: 0; transform: translateY(-100%); pointer-events: none; }
+.ds-root.ds-hide .ds-bar { opacity: 0; transform: translateY(100%); pointer-events: none; }
+.ds-root.ds-hide .ds-stage { cursor: none; }
+.ds-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.ds-counter { font-variant-numeric: tabular-nums; opacity: .8; padding: 0 8px; white-space: nowrap; }
+.ds-btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 0;
+  border: none; border-radius: 8px; background: transparent; color: inherit; cursor: pointer;
+}
+.ds-btn svg { width: 22px; height: 22px; }
+.ds-btn:hover { background: rgba(255, 255, 255, .14); }
+.ds-b-play { width: 48px; height: 48px; border-radius: 50%; background: rgba(255, 255, 255, .14); }
+.ds-b-play svg { width: 24px; height: 24px; }
+.ds-btn.ds-on { color: var(--accent, #5b8cff); background: rgba(255, 255, 255, .1); }
+.ds-sep { width: 1px; height: 24px; background: rgba(255, 255, 255, .25); margin: 0 6px; }
+.ds-duration { display: inline-flex; align-items: center; gap: 4px; padding: 0 4px; }
+.ds-duration svg { width: 20px; height: 20px; }
+.ds-duration select {
+  font: inherit; color: inherit; background: rgba(255, 255, 255, .1); border: 1px solid rgba(255, 255, 255, .25);
+  border-radius: 6px; padding: 4px 6px;
+}
+.ds-duration option { color: #000; }
+
+/* Fortschritt bis zum nächsten Bild */
+.ds-progress {
+  position: absolute; left: 0; top: 0; z-index: 3; height: 3px; width: 0;
+  background: var(--accent, #5b8cff); opacity: 0; transition-property: none;
+}
+.ds-progress.ds-progress-run { width: 100%; opacity: .9; transition-property: width; transition-timing-function: linear; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-track.ds-anim, .ds-frame.ds-anim, .ds-full, .ds-top, .ds-bar { transition: none; }
+}

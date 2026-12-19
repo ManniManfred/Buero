@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Manfred Roßkamp
 
-//! Kleine JavaScript-Helfer: Zwischenablage, Euro-Office-Editor, Tupfer Designer, Noten- und PDF-Ansicht.
+//! Kleine JavaScript-Helfer: Zwischenablage, Euro-Office-Editor, Tupfer Designer, Noten- und PDF-Ansicht, Diashow.
 
 use wasm_bindgen::prelude::*;
 
@@ -197,6 +197,38 @@ export function pdf_close(id) {
   }
 }
 
+// Diashow (crates/web/diashow/): wird erst beim ersten Öffnen geladen. Nur eine zugleich.
+// itemsJson: [{id, title, kind, url, thumb}]; onChange(id) bei jedem Wechsel.
+let diashowView = null;
+let diashowRequest = 0;
+
+export function diashow_open(root, itemsJson, index, play, onChange, onClose, onError) {
+  diashow_close();
+  const request = ++diashowRequest;
+  const base = location.pathname.startsWith("/s/") ? new URL("/", location.href) : document.baseURI;
+  import(new URL("diashow/index.js", base).href)
+    .then((m) => {
+      if (request !== diashowRequest) return;
+      diashowView = m.open(root, {
+        items: JSON.parse(itemsJson), index, play,
+        onChange: (id) => onChange(id),
+        onClose: () => onClose(),
+      });
+    })
+    .catch((e) => {
+      if (request === diashowRequest) onError("Diashow konnte nicht geladen werden: " + (e && e.message ? e.message : e));
+    });
+}
+
+export function diashow_close() {
+  diashowRequest++;
+  if (diashowView) {
+    const view = diashowView;
+    diashowView = null;
+    try { view.destroy(); } catch (e) { console.warn(e); }
+  }
+}
+
 export function office_close() {
   if (editor) {
     try { editor.destroyEditor(); } catch (e) {}
@@ -240,6 +272,16 @@ extern "C" {
         on_error: &js_sys::Function,
     ) -> u32;
     pub fn pdf_close(id: u32);
+    pub fn diashow_open(
+        root: &web_sys::Element,
+        items_json: &str,
+        index: usize,
+        play: bool,
+        on_change: &js_sys::Function,
+        on_close: &js_sys::Function,
+        on_error: &js_sys::Function,
+    );
+    pub fn diashow_close();
 }
 
 /// Text in die Zwischenablage kopieren; `true` bei Erfolg.

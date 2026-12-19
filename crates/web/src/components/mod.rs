@@ -5,6 +5,7 @@ pub mod activity;
 pub mod blink;
 pub mod dashboard;
 pub mod desktop;
+pub mod diashow;
 pub mod detail;
 pub mod drive;
 pub mod editor;

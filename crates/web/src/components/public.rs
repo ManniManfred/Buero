@@ -20,6 +20,7 @@ use serde::Serialize;
 use shared::{ApiError, PublicDocument, PublicShare, ShareKey, ShareUnlock};
 use wasm_bindgen::prelude::*;
 
+use crate::components::diashow::{is_media, PublicDiashow, Slide};
 use crate::components::notenleser::{is_score, natural_cmp};
 use crate::icons::{Icon, KindIcon};
 use crate::js::{notenleser_close, notenleser_open};
@@ -384,6 +385,19 @@ fn ShareView(
     };
 
     let single = (!p.is_collection).then(|| p.documents.first().cloned()).flatten();
+    // Bilder und Videos der Freigabe für die Diashow (in der Reihenfolge der Liste)
+    let media: Vec<i64> = p.documents.iter().filter(|d| is_media(&d.kind)).map(|d| d.id).collect();
+    let slides = StoredValue::new(
+        p.documents.iter().filter(|d| is_media(&d.kind)).map(|d| Slide {
+            id: d.id,
+            title: d.title.clone(),
+            kind: d.kind.clone(),
+            url: file_url(d.id, "file", ""),
+            thumb: if d.has_thumbnail { file_url(d.id, "thumbnail", "") } else { String::new() },
+        }).collect::<Vec<_>>(),
+    );
+    let dia = RwSignal::new(None::<usize>);
+    let media_count = media.len();
     let upload_input = NodeRef::<leptos::html::Input>::new();
     let uploading = RwSignal::new(false);
 
@@ -441,6 +455,12 @@ fn ShareView(
                     {if p.is_collection { view! { <Icon name="folder" /> }.into_any() } else { view! { <Icon name="file" /> }.into_any() }}
                     {p.title.clone()}
                 </h1>
+                {(media_count >= 2).then(|| view! {
+                    <button class="primary" title="Alle Bilder und Videos als Diashow zeigen (Vollbild)"
+                        on:click=move |_| dia.set(Some(0))>
+                        <Icon name="play" />"Diashow"
+                    </button>
+                })}
                 <span class="muted small">
                     {[
                         p.is_collection.then(|| format!("{} Dokument(e)", p.documents.len())),
@@ -503,6 +523,12 @@ fn ShareView(
                                         </button>
                                     }
                                 })}
+                                {media.iter().position(|&m| m == d.id).map(|i| view! {
+                                    <button class="primary" title="Im Vollbild ansehen (weiter mit Wischen)"
+                                        on:click=move |_| dia.set(Some(i))>
+                                        <Icon name="play" />"Ansehen"
+                                    </button>
+                                })}
                                 <a class="button" href=open target="_blank" rel="noopener"><Icon name="external" />"Öffnen"</a>
                                 <a class="button" href=download><Icon name="download" />"Herunterladen"</a>
                             </div>
@@ -511,6 +537,9 @@ fn ShareView(
                 }).collect_view()}
             </ul>
             {(p.is_collection && p.documents.is_empty()).then(|| view! { <p class="muted center">"Diese Sammlung ist noch leer."</p> })}
+            {move || dia.get().map(|i| view! {
+                <PublicDiashow slides=slides.get_value() index=i on_close=Callback::new(move |_| dia.set(None)) />
+            })}
         </main>
     }
 }

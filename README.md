@@ -181,6 +181,13 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Aufziehen mit zwei Fingern, Doppeltippen oder Strg+Mausrad vergrößert,
   Drehen, Seitenübersicht mit Vorschaubildern, Sprung zu einer Seitenzahl; die
   zuletzt gelesene Seite merkt sich der Browser je Dokument.
+- **Diashow** für Bilder und Videos (Knopf „Diashow“ über der Liste, in der
+  Detailansicht und auf Freigabeseiten): alle Bilder und Videos der angezeigten
+  Liste (Sammlung, Suche, Filter, Sortierung) im Vollbild. Wischen, Tippen an den
+  Rand oder Pfeiltasten wechseln, Leertaste startet/hält den automatischen
+  Wechsel (3 s bis 1 min je Bild), Videos laufen bis zum Ende; zufällige
+  Reihenfolge, Zoom mit zwei Fingern/Doppeltippen, nach unten wischen schließt.
+  Der Bildschirm bleibt während der Diashow an.
 - Vorschau (PDF, Bilder, Text), Vorschaubilder in der Liste, Dokumentdatum,
   Notizen, Hell/Dunkel-Modus, Tastenkürzel (`/` = Suche, `Esc` = schließen).
 
@@ -421,6 +428,11 @@ Die PDF-Ansicht ist Teil der Weboberfläche (`crates/web/pdfansicht/`, eigenes
 JavaScript plus [pdf.js](https://github.com/mozilla/pdf.js) aus `pdfjs-dist`,
 ohne eigenen Build-Schritt). Sie wird erst geladen, wenn ein PDF angezeigt wird.
 Version und Aktualisierung von pdf.js: [`crates/web/pdfansicht/HERKUNFT.md`](crates/web/pdfansicht/HERKUNFT.md).
+
+### Diashow
+
+Die Diashow ist reines JavaScript in `crates/web/diashow/` (ohne Abhängigkeiten,
+ohne Build-Schritt) und wird erst beim Öffnen geladen.
 
 ### Noten-Ansicht (MuseScore)
 

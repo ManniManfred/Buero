@@ -121,6 +121,8 @@ fn FilterBar() -> impl IntoView {
                     </button>
                 })
             }}
+            // Bilder und Videos der Liste als Diashow
+            <crate::components::diashow::DiashowButton />
             {move || c.unfiled.get().then(|| view! {
                 <span class="chip removable" on:click=move |_| c.unfiled.set(false)><Icon name="inbox" class="sm" />"Eingang"<Icon name="x" class="sm" /></span>
             })}
