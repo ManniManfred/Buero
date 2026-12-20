@@ -207,7 +207,7 @@ export class Reader {
 	versionLabel() { return this.version ? 'Büro ' + this.version : '' }
 
 	updateToolButtons() {
-		const auto = this.nav ? this.nav.autoDetection : true
+		const auto = this.nav ? this.nav.autoDetection : this.settings.systemwise
 		this.detectionButton.textContent = auto ? 'System' : 'Seitenweise'
 		this.detectionButton.classList.toggle('nl-accent', auto)
 		this.detectionButton.title = auto ? 'Systemweise blättern (umschalten auf seitenweise)' : 'Seitenweise blättern (umschalten auf systemweise)'
@@ -486,6 +486,7 @@ export class Reader {
 			this.displayName = file.name
 			// Every page of an engraved score knows its systems; nothing has to be detected.
 			this.nav = new ScoreNavigator(doc, async () => ({ systems: [], staves: [] }))
+			this.nav.autoDetection = this.settings.systemwise
 			this.nav.twoSystemsMinimum = this.settings.twoSystemsMinimum
 			this.updateViewport()
 			if (startAtEnd) await this.nav.goToEnd()
@@ -743,6 +744,7 @@ export class Reader {
 	toggleDetection() {
 		if (!this.doc) return
 		this.nav.autoDetection = !this.nav.autoDetection
+		this.saveSettings({ systemwise: this.nav.autoDetection })
 		this.nav.system = 0
 		this.updateToolButtons()
 		this.toast(this.nav.autoDetection ? 'Systemweise blättern' : 'Seitenweise blättern')

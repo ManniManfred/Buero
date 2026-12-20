@@ -28,7 +28,8 @@ Bei Fehlerkorrekturen im NotenLeser lassen sich diese Dateien einfach neu kopier
   Dateiauswahl und Startseite. Die Liste der Lieder (z. B. die MuseScore-Dokumente
   einer Sammlung) kommt von Büro; „✕“ bzw. Esc schließt die Ansicht.
 - `web/ui.js`: nur noch die Dialoge für Einstellungen und Stimmen.
-- `web/settings.js`: Einstellungen im `localStorage` (`buero.notenleser`).
+- `web/settings.js`: Einstellungen im `localStorage` (`buero.notenleser`); voreingestellt ohne Vollbild
+  und seitenweise (`systemwise`, merkt sich der Knopf „System“/„Seitenweise“).
 - `notenleser.css`: ohne Startseite, Dateiauswahl und Zusammenstellungen.
 - `index.js` (neu): Einstieg für Büro.
 

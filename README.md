@@ -171,8 +171,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   inzwischen jemand anderes gespeichert, fragt der Designer nach.
 - **Noten lesen** (MuseScore, `.mscz`/`.mscx`): „Noten lesen“ in der
   Detailansicht oder bei einer Sammlung öffnet die Noten im Vollbild, gesetzt
-  mit der Notenschrift Leland. Geblättert wird **System für System** (auch über
-  Seitengrenzen) per Wischen, Pfeiltasten, Mausrad, Bluetooth-Blätterpedal oder
+  mit der Notenschrift Leland, anfangs ohne Vollbild. Geblättert wird
+  **seitenweise** oder – umschaltbar, die Wahl bleibt gespeichert – **System für
+  System** (auch über Seitengrenzen) per Wischen, Pfeiltasten, Mausrad, Bluetooth-Blätterpedal oder
   Handbewegung vor der Frontkamera; Wischen nach oben/unten wechselt zum
   nächsten Lied der Sammlung (nach Titel sortiert). Abspielen mit markiertem
   Takt und automatischem Weiterblättern, Taktbereiche in Schleife, einzelne
