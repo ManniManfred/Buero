@@ -25,7 +25,7 @@ use tantivy::tokenizer::{
 };
 use tantivy::{DocAddress, Index, IndexReader, IndexWriter, Order, ReloadPolicy, TantivyDocument, Term};
 
-const SCHEMA_VERSION: &str = "8";
+const SCHEMA_VERSION: &str = "9";
 const TOKENIZER: &str = "de_stem";
 
 #[derive(Clone, Copy)]
@@ -47,6 +47,8 @@ struct Fields {
     unfiled: Field,
     created: Field,
     date: Field,
+    /// Sortierschlüssel des Titels (siehe [`title_key`])
+    title_sort: Field,
 }
 
 pub struct SearchIndex {
@@ -151,6 +153,7 @@ fn schema() -> (Schema, Fields) {
         unfiled: b.add_u64_field("unfiled", INDEXED),
         created: b.add_i64_field("created", INDEXED | FAST),
         date: b.add_i64_field("date", INDEXED | FAST),
+        title_sort: b.add_text_field("title_sort", FAST),
     };
     (b.build(), f)
 }
@@ -230,6 +233,7 @@ impl SearchIndex {
         doc.add_u64(f.unfiled, d.collection_ids.is_empty() as u64);
         doc.add_i64(f.created, d.created);
         doc.add_i64(f.date, d.date);
+        doc.add_text(f.title_sort, title_key(&d.title));
         doc
     }
 
@@ -502,6 +506,24 @@ impl SearchIndex {
                 let (n, docs) = searcher.search(&query, &(Count, top))?;
                 (n, docs.into_iter().map(|(s, a)| (Some(s), a)).collect())
             }
+            "title_asc" | "title_desc" => {
+                let asc = sort == "title_asc";
+                let top = top.custom_score(move |seg: &tantivy::SegmentReader| {
+                    let col = seg.fast_fields().str("title_sort").ok().flatten();
+                    move |doc: tantivy::DocId| {
+                        let mut key = String::new();
+                        if let Some(col) = &col {
+                            if let Some(ord) = col.term_ords(doc).next() {
+                                let _ = col.ord_to_str(ord, &mut key);
+                            }
+                        }
+                        // TopDocs nimmt die größten Werte: aufsteigend also umgekehrt
+                        if asc { TitleOrder::Asc(std::cmp::Reverse(key)) } else { TitleOrder::Desc(key) }
+                    }
+                });
+                let (n, docs) = searcher.search(&query, &(Count, top))?;
+                (n, docs.into_iter().map(|(_, a)| (None, a)).collect())
+            }
             other => {
                 let (field, order) = match other {
                     "oldest" => ("created", Order::Asc),
@@ -650,6 +672,49 @@ fn digraphs(s: &str) -> String {
         out.push(c);
         prev = Some(c);
     }
+    out
+}
+
+/// Sortierwert für die Titel-Sortierung (je Abfrage nur eine Richtung)
+#[derive(Clone, PartialEq, PartialOrd)]
+enum TitleOrder {
+    Asc(std::cmp::Reverse<String>),
+    Desc(String),
+}
+
+/// Sortierschlüssel eines Titels: ohne Groß-/Kleinschreibung und Umlaute,
+/// Zahlen natürlich sortiert („2“ vor „10“, „01“ vor „08“).
+fn title_key(title: &str) -> String {
+    let mut out = String::with_capacity(title.len() + 16);
+    let mut digits = String::new();
+    let flush = |digits: &mut String, out: &mut String| {
+        if digits.is_empty() {
+            return;
+        }
+        let trimmed = digits.trim_start_matches('0');
+        let n = if trimmed.is_empty() { "0" } else { trimmed };
+        // Länge (zweistellig) vor der Zahl: kürzere Zahlen sind kleiner
+        out.push_str(&format!("{:02}", n.len().min(99)));
+        out.push_str(n);
+        digits.clear();
+    };
+    for c in title.trim().chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_digit() {
+            digits.push(c);
+            continue;
+        }
+        flush(&mut digits, &mut out);
+        match c {
+            'ä' => out.push('a'),
+            'ö' => out.push('o'),
+            'ü' => out.push('u'),
+            'ß' => out.push_str("ss"),
+            'é' | 'è' | 'ê' => out.push('e'),
+            'á' | 'à' | 'â' => out.push('a'),
+            _ => out.push(c),
+        }
+    }
+    flush(&mut digits, &mut out);
     out
 }
 
@@ -849,6 +914,44 @@ mod tests {
         assert_eq!(find(vec![20], false), [2, 4]);
         // Nur direkt in 20: Mail2 liegt in 21 – nicht sichtbar, Anhang2 auch nicht (liegt in 21)
         assert_eq!(find(vec![21], true), [4]);
+    }
+
+    #[test]
+    fn title_keys() {
+        let mut t = vec!["10", "Bild 2", "08", "bild 10", "01", "Äpfel", "Zebra", "2"];
+        t.sort_by_key(|x| title_key(x));
+        assert_eq!(t, ["01", "2", "08", "10", "Äpfel", "Bild 2", "bild 10", "Zebra"]);
+    }
+
+    #[test]
+    fn sort_by_title() {
+        let dir = std::env::temp_dir().join(format!("buero-search-{}", rand::random::<u64>()));
+        let (idx, _) = SearchIndex::open(&dir).unwrap();
+        idx.upsert(&[doc(1, "08"), doc(2, "01"), doc(3, "10"), doc(4, "2")]).unwrap();
+        idx.commit().unwrap();
+        let find = |sort: &str| -> Vec<i64> {
+            idx.search(&Query_ {
+                text: String::new(),
+                collections: vec![],
+                direct: false,
+                hide_children: false,
+                tags: vec![],
+                kind: String::new(),
+                unfiled: false,
+                exclude_collections: vec![],
+                any_collections: vec![],
+                sort: sort.into(),
+                offset: 0,
+                limit: 10,
+            })
+            .unwrap()
+            .ids
+            .into_iter()
+            .map(|x| x.0)
+            .collect()
+        };
+        assert_eq!(find("title_asc"), [2, 4, 1, 3]);
+        assert_eq!(find("title_desc"), [3, 1, 4, 2]);
     }
 
     #[test]

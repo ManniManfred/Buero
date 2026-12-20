@@ -439,8 +439,8 @@ fn tool_defs(perm: Perm) -> Value {
                     "tag_id": { "type": "integer" },
                     "kind": { "type": "string", "enum": ["pdf","image","word","spreadsheet","presentation","text","markdown","email","audio","video","other"] },
                     "unfiled": { "type": "boolean", "description": "Nur Dokumente ohne Sammlung (Eingang)" },
-                    "sort": { "type": "string", "enum": ["relevance","newest","oldest","date_desc","date_asc"],
-                              "description": "date_* = fachliches Dokumentdatum" },
+                    "sort": { "type": "string", "enum": ["relevance","newest","oldest","date_desc","date_asc","title_asc","title_desc"],
+                              "description": "date_* = fachliches Dokumentdatum, title_* = Titel (Zahlen natürlich sortiert)" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 },
                     "offset": { "type": "integer", "minimum": 0, "default": 0 }
                 }

@@ -152,7 +152,7 @@ pub struct SearchParams {
     /// Nur Dokumente ohne Sammlung ("Eingang")
     #[serde(default)]
     pub unfiled: bool,
-    /// relevance | newest | oldest | date_desc | date_asc
+    /// relevance | newest | oldest | date_desc | date_asc | title_asc | title_desc
     #[serde(default)]
     pub sort: String,
     #[serde(default)]

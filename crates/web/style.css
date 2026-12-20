@@ -458,8 +458,12 @@ a.button:hover { border-color: var(--accent); }
 
 /* Smartphone */
 .mobile-only { display: none !important; }
+/* Sortierung im Seitenmenü: nur auf dem Smartphone (sonst in der Werkzeugleiste) */
+.mobile-sort { display: none; padding: 0 8px; }
+.mobile-sort .sort { width: 100%; }
 @media (max-width: 900px) {
   .mobile-only { display: inline-flex !important; }
+  .mobile-sort { display: block; }
   .main, .detail { height: calc(100dvh - var(--tb)); }
   .dashboard-head h2 { flex: 1; }
   .dashboard-head { gap: 8px; }

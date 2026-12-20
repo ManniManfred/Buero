@@ -197,6 +197,11 @@ pub fn Sidebar() -> impl IntoView {
                 </div>
             </nav>
 
+            <div class="mobile-sort">
+                <div class="section-head"><span>"Sortierung"</span></div>
+                <crate::components::toolbar::SortSelect />
+            </div>
+
             <div class="section-head" class:drop-target=move || root_over.get()
                 title="Sammlungen lassen sich im Baum per Drag & Drop verschieben; hierher ziehen = ganz nach oben"
                 on:dragover=move |ev| {

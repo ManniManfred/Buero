@@ -299,10 +299,14 @@ async function filterOffline(index, q) {
 
   const sort = q.get("sort") || (text ? "relevance" : "newest");
   const date = (s) => s.document_date || "";
+  // Titel ohne Groß-/Kleinschreibung, Zahlen natürlich („2“ vor „10“) – wie auf dem Server
+  const byTitle = (a, b) => (a.title || "").localeCompare(b.title || "", "de", { numeric: true, sensitivity: "base" });
   const cmp = {
     oldest: (a, b) => a.created_at - b.created_at,
     date_desc: (a, b) => date(b).localeCompare(date(a)) || b.created_at - a.created_at,
     date_asc: (a, b) => date(a).localeCompare(date(b)) || a.created_at - b.created_at,
+    title_asc: (a, b) => byTitle(a, b) || a.created_at - b.created_at,
+    title_desc: (a, b) => byTitle(b, a) || b.created_at - a.created_at,
     relevance: (a, b) => (score.get(b.id) || 0) - (score.get(a.id) || 0) || b.created_at - a.created_at,
   }[sort] || ((a, b) => b.created_at - a.created_at);
   docs.sort(cmp);

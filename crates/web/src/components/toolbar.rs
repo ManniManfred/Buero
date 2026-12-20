@@ -21,6 +21,25 @@ pub fn Toolbar() -> impl IntoView {
     }
 }
 
+/// Auswahl der Sortierung (Werkzeugleiste; auf dem Smartphone im Seitenmenü)
+#[component]
+pub fn SortSelect() -> impl IntoView {
+    let c = ctx();
+    view! {
+        <select class="sort" title="Sortierung" aria-label="Sortierung"
+            on:change=move |ev| c.sort.set(event_target_value(&ev)) prop:value=move || c.sort.get()>
+            <option value="">"Sortierung: automatisch"</option>
+            <option value="relevance">"Relevanz"</option>
+            <option value="newest">"Neueste zuerst"</option>
+            <option value="oldest">"Älteste zuerst"</option>
+            <option value="date_desc">"Dokumentdatum ↓"</option>
+            <option value="date_asc">"Dokumentdatum ↑"</option>
+            <option value="title_asc">"Titel A–Z"</option>
+            <option value="title_desc">"Titel Z–A"</option>
+        </select>
+    }
+}
+
 /// Suche, Sortierung und Hochladen
 #[component]
 pub fn SearchRow() -> impl IntoView {
@@ -52,14 +71,7 @@ pub fn SearchRow() -> impl IntoView {
                     </button>
                 </Show>
             </div>
-            <select class="sort" on:change=move |ev| c.sort.set(event_target_value(&ev)) prop:value=move || c.sort.get()>
-                <option value="">"Sortierung: automatisch"</option>
-                <option value="relevance">"Relevanz"</option>
-                <option value="newest">"Neueste zuerst"</option>
-                <option value="oldest">"Älteste zuerst"</option>
-                <option value="date_desc">"Dokumentdatum ↓"</option>
-                <option value="date_asc">"Dokumentdatum ↑"</option>
-            </select>
+            <SortSelect />
             <button title=if crate::api::is_desktop() { "Dokument mit dem Scanner oder der Kamera scannen" } else { "Dokument mit der Kamera scannen" }
                 on:click=move |_| c.scan.set(true)>
                 <Icon name="camera" /><span class="btn-text">"Scannen"</span>
