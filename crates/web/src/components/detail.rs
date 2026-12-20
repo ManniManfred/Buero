@@ -295,6 +295,27 @@ fn DetailBody(
             <button on:click=move |_| open_external(&download_url)><Icon name="download" />"Herunterladen"</button>
             <button title="Bearbeitete Datei als neue Version hochladen"
                 on:click=move |_| { if let Some(i) = version_input.get() { i.click(); } }><Icon name="history" />"Neue Version"</button>
+            {
+                let o = crate::offline::offline();
+                o.supported.then(|| {
+                    let pinned = move || o.state.with(|s| s.pinned_docs.contains(&id));
+                    let stored = move || o.state.with(|s| s.docs.contains(&id));
+                    view! {
+                        <button class:active=pinned
+                            title=move || if pinned() {
+                                "Offline gespeichert – klicken, um es nicht mehr offline zu speichern"
+                            } else if stored() {
+                                "Offline gespeichert über eine Sammlung – klicken, um es zusätzlich einzeln zu speichern"
+                            } else {
+                                "In diesem Browser speichern, um es auch ohne Verbindung zu öffnen"
+                            }
+                            on:click=move |_| crate::offline::set_doc(c, id, !pinned())>
+                            {move || view! { <Icon name=if pinned() || stored() { "check" } else { "cloud-download" } /> }}
+                            {move || if pinned() || stored() { "Offline" } else { "Offline speichern" }}
+                        </button>
+                    }
+                })
+            }
             <button title="Link zum Teilen erstellen" on:click=move |_| c.share_target.set(Some(ShareTarget {
                 document_id: Some(id), collection_id: None, name: share_name.clone(),
             }))><Icon name="link" />"Freigeben"</button>

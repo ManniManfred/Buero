@@ -63,6 +63,16 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   - Treffer-Ausschnitte mit Hervorhebung
   - Durchsucht Titel, Dateiname, Notiz, Tags, Sammlungsnamen und Inhalt (unterschiedlich gewichtet)
   - Kombinierbar mit Filtern (Sammlung, Tags, Dateiart, „Eingang“) und Sortierung
+- **Offline im Browser**: Einzelne Dokumente („Offline speichern“ in der
+  Detailansicht) oder ganze Sammlungen samt Untersammlungen (✎ → „Offline
+  verfügbar machen“) werden im Browser gespeichert. Ohne Verbindung startet die
+  Oberfläche trotzdem (Service Worker `crates/web/sw.js`), zeigt Sammlungen,
+  Liste, Vorschau (auch PDF-, Bild- und Notenansicht) und Download der
+  gespeicherten Dokumente; die Suche läuft dann über Titel, Dateiname und
+  erkannten Text. Mit Verbindung werden neue und geänderte Dokumente beim Start
+  nachgeladen; Übersicht, Speicherbedarf und „Alle löschen“ unter
+  Einstellungen → Offline. Abmelden löscht die Offline-Daten. Braucht HTTPS
+  (oder `localhost`); im Desktop-Client gibt es dafür den Sync-Ordner.
 - **Zurück-Taste und Lesezeichen**: Die Ansicht steht in der Adresse
   (z. B. `#/sammlung/12/dokument/345?q=rechnung`). Die Zurück- und Vor-Taste
   des Browsers (auf dem Handy die Zurück-Geste) wechseln zwischen Sammlungen,

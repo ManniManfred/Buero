@@ -12,6 +12,7 @@ mod icons;
 mod js;
 mod markdown;
 mod nav;
+mod offline;
 mod state;
 mod util;
 
@@ -54,6 +55,7 @@ fn App() -> impl IntoView {
     let c = Ctx::new();
     provide_context(c);
     player::provide();
+    offline::provide();
     let phase = RwSignal::new(Phase::Loading);
 
     let check = move || {
@@ -221,6 +223,8 @@ fn Main() -> impl IntoView {
     c.load_meta();
     // Ansicht <-> Adresse und Browser-Verlauf (vor der ersten Suche)
     nav::init(c);
+    // Offline gespeicherte Dokumente auf Stand bringen
+    offline::start(c);
 
     // Filter/Sortierung geändert -> sofort suchen; Suchtext -> kurz entprellt
     Effect::new(move |_| {
@@ -319,6 +323,7 @@ fn Main() -> impl IntoView {
     });
 
     view! {
+        <offline::OfflineBanner />
         <div class="layout" class:with-detail=move || c.selected.get().is_some()
             class:has-player=move || player::player().doc.get().is_some()>
             <Sidebar />

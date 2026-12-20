@@ -135,6 +135,9 @@ fn ResultRow(doc: DocumentSummary) -> impl IntoView {
             <div class="row-body">
                 <div class="row-title">
                     <span class="title">{doc.title.clone()}</span>
+                    {move || crate::offline::offline().has_doc(id).then(|| view! {
+                        <span class="offline-mark" title="Offline verfügbar"><Icon name="cloud-download" class="sm" /></span>
+                    })}
                     {(!status.is_empty()).then(|| view! { <span class="badge" class:bad=doc.extract_status == "failed">{status}</span> })}
                 </div>
                 {parent.map(|(pid, ptitle)| view! {

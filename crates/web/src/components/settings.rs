@@ -17,6 +17,7 @@ enum Pane {
     General,
     Appearance,
     Sync,
+    Offline,
     Shares,
     Mail,
     Camera,
@@ -32,6 +33,8 @@ impl Pane {
         let mut v = vec![Pane::General, Pane::Appearance];
         if is_desktop() {
             v.push(Pane::Sync);
+        } else {
+            v.push(Pane::Offline);
         }
         v.extend([Pane::Shares, Pane::Mail, Pane::Camera, Pane::Mcp, Pane::Backup, Pane::Maintenance, Pane::Search, Pane::About]);
         v
@@ -42,6 +45,7 @@ impl Pane {
             Pane::General => "Allgemein",
             Pane::Appearance => "Erscheinungsbild",
             Pane::Sync => "Sync-Ordner",
+            Pane::Offline => "Offline",
             Pane::Shares => "Freigaben",
             Pane::Mail => "E-Mail",
             Pane::Camera => "Kameras",
@@ -58,6 +62,7 @@ impl Pane {
             Pane::General => "settings",
             Pane::Appearance => "image",
             Pane::Sync => "folder",
+            Pane::Offline => "cloud-download",
             Pane::Shares => "link",
             Pane::Mail => "email",
             Pane::Camera => "video",
@@ -95,6 +100,7 @@ pub fn Settings() -> impl IntoView {
                             Pane::General => view! { <GeneralPane /> }.into_any(),
                             Pane::Appearance => view! { <AppearancePane /> }.into_any(),
                             Pane::Sync => view! { <crate::components::drive::DriveSection /> }.into_any(),
+                            Pane::Offline => view! { <crate::offline::OfflineSection /> }.into_any(),
                             Pane::Shares => view! { <SharesPane /> }.into_any(),
                             Pane::Mail => view! { <crate::components::mail::MailSection /> }.into_any(),
                             Pane::Camera => view! { <crate::components::blink::BlinkSection /> }.into_any(),
@@ -145,6 +151,7 @@ fn GeneralPane() -> impl IntoView {
                     if is_desktop() {
                         crate::components::drive::sync(c, false);
                     }
+                    crate::offline::clear().await;
                     c.api.set_token(None);
                     let _ = window().location().reload();
                 });
@@ -163,6 +170,7 @@ fn GeneralPane() -> impl IntoView {
                             if is_desktop() {
                                 crate::components::drive::sync(c, false);
                             }
+                            crate::offline::clear().await;
                             c.api.set_token(None);
                             let _ = window().location().reload();
                         }

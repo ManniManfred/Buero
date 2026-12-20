@@ -824,3 +824,20 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 .task-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-time { flex-shrink: 0; }
 .tasks-panel p { margin: 6px 4px 2px; }
+
+/* Offline-Modus (src/offline.rs) */
+.offline-banner {
+  position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 60;
+  display: flex; align-items: center; gap: 6px; max-width: calc(100vw - 24px);
+  background: #fef3c7; color: #78350f; border: 1px solid #f59e0b; border-top: none;
+  border-radius: 0 0 8px 8px; padding: 3px 12px; font-size: 12.5px; box-shadow: var(--shadow);
+}
+@media (prefers-color-scheme: dark) {
+  .offline-banner { background: #3b2a06; color: #fcd34d; border-color: #92400e; }
+}
+.offline-mark { color: var(--accent); display: inline-flex; align-items: center; flex: none; }
+.offline-progress { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.offline-progress progress { width: 70px; height: 6px; }
+.offline-list { list-style: none; padding: 0; margin: 0 0 10px; }
+.offline-list li { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
+.actions button.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }

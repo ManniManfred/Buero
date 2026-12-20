@@ -270,6 +270,7 @@ pub fn Sidebar() -> impl IntoView {
                 }).collect_view()}
             </div>
             <div class="sidebar-foot muted small">
+                <crate::offline::OfflineProgress />
                 <crate::components::tasks::TaskIndicator />
                 {move || {
                     let s = c.stats.get();
@@ -406,6 +407,9 @@ fn tree_level(
                         {col.ai_locked.then(|| view! {
                             <span class="ai-lock" title="Für den KI-Zugang (MCP) gesperrt – samt Untersammlungen"><Icon name="lock" class="sm" /></span>
                         })}
+                        {move || crate::offline::offline().state.with(|s| s.pinned_collections.contains(&id)).then(|| view! {
+                            <span class="offline-mark" title="Offline verfügbar (samt Untersammlungen)"><Icon name="cloud-download" class="sm" /></span>
+                        })}
                         <span class="count">{col.document_count}</span>
                         <span class="row-actions">
                             <button class="icon" title="Sammlung freigeben" on:click={
@@ -439,23 +443,43 @@ fn edit_collection(c: Ctx, id: i64, name: String) {
         let locked = c.collections.with_untracked(|cs| cs.iter().any(|x| x.id == id && x.ai_locked));
         let color = c.collections.with_untracked(|cs| cs.iter().find(|x| x.id == id).and_then(|x| x.color.clone())).unwrap_or_default();
         let lock = if locked { choice("lock", "Für KI-Zugang freigeben", "lock") } else { choice("lock", "Für KI-Zugang sperren", "lock") };
-        let Some(action) = dialog::menu(
-            format!("Sammlung „{name}“"),
-            vec![
-                choice("rename", "Umbenennen", "pencil"),
-                choice("color", "Farbe ändern", "tag"),
-                choice("move", "Verschieben", "folder"),
-                lock,
-                Choice { danger: true, ..choice("delete", "Löschen", "trash") },
-            ],
-        )
-        .ask()
-        .await
-        else {
+        let o = crate::offline::offline();
+        let pinned = o.state.with_untracked(|s| s.pinned_collections.contains(&id));
+        let mut choices = vec![
+            choice("rename", "Umbenennen", "pencil"),
+            choice("color", "Farbe ändern", "tag"),
+            choice("move", "Verschieben", "folder"),
+            lock,
+        ];
+        if o.supported {
+            choices.push(if pinned {
+                choice("offline", "Nicht mehr offline speichern", "cloud-download")
+            } else {
+                choice("offline", "Offline verfügbar machen", "cloud-download")
+            });
+        }
+        choices.push(Choice { danger: true, ..choice("delete", "Löschen", "trash") });
+        let Some(action) = dialog::menu(format!("Sammlung „{name}“"), choices).ask().await else {
             return;
         };
         let mut body = CollectionInput::default();
         match action.value.as_str() {
+            "offline" => {
+                if pinned {
+                    crate::offline::set_collection(c, id, false);
+                } else {
+                    let d = dialog::confirm(
+                        format!("„{name}“ offline verfügbar machen?"),
+                        "Alle Dokumente der Sammlung samt Untersammlungen werden in diesem Browser gespeichert \
+                         und bleiben ohne Verbindung lesbar. Neue und geänderte Dokumente werden automatisch nachgeladen.",
+                    )
+                    .ok("Offline speichern");
+                    if d.ask_ok().await {
+                        crate::offline::set_collection(c, id, true);
+                    }
+                }
+                return;
+            }
             "lock" => {
                 let d = if locked {
                     dialog::confirm(

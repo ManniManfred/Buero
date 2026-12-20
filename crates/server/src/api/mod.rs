@@ -98,6 +98,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/health", get(|| async { "ok" }))
         .route("/api/public/branding", get(branding::get))
         .route("/api/public/branding/logo", get(branding::logo))
+        .route("/api/public/web-files", get(web_files))
         .route("/api/auth/status", get(auth::status))
         .route("/api/auth/login", post(auth::login))
         .route("/api/desktop", get(desktop::list))
@@ -146,6 +147,54 @@ pub fn router(state: AppState) -> Router {
         .layer(cors())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// Eintrag der Dateiliste der Weboberfläche
+#[derive(serde::Serialize)]
+struct WebFile {
+    path: String,
+    size: u64,
+    mtime: u64,
+}
+
+/// Alle Dateien der Weboberfläche (ohne vorkomprimierte `.br`/`.gz`-Fassungen): Der
+/// Service Worker lädt sie vor, damit die Oberfläche samt PDF-, Noten- und Bildansicht
+/// offline läuft. Größe und Änderungszeit zeigen ihm, was sich seit dem letzten Mal geändert hat.
+async fn web_files(State(st): State<AppState>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let root = st.config.web_dir.clone();
+    let files = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let mut dirs = vec![root.clone()];
+        while let Some(dir) = dirs.pop() {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            for e in rd.flatten() {
+                let path = e.path();
+                let Ok(meta) = e.metadata() else { continue };
+                if meta.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let Some(rel) = path.strip_prefix(&root).ok().and_then(|r| r.to_str()) else { continue };
+                let rel = rel.replace('\\', "/");
+                let hidden = rel.split('/').any(|part| part.starts_with('.'));
+                if hidden || rel.ends_with(".br") || rel.ends_with(".gz") || rel == "sw.js" || rel.ends_with(".md") {
+                    continue;
+                }
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs());
+                out.push(WebFile { path: rel, size: meta.len(), mtime });
+            }
+        }
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        out
+    })
+    .await
+    .unwrap_or_default();
+    ([(axum::http::header::CACHE_CONTROL, "no-cache")], Json(files)).into_response()
 }
 
 /// Zwischenspeichern der Dateien des Tupfer Designers (wie in dessen Nextcloud-App): Dateien mit Kennung im
