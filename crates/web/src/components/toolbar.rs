@@ -21,6 +21,22 @@ pub fn Toolbar() -> impl IntoView {
     }
 }
 
+/// Mögliche Sortierungen (Wert, Beschriftung)
+const SORTS: [(&str, &str); 8] = [
+    ("", "Sortierung: automatisch"),
+    ("relevance", "Relevanz"),
+    ("newest", "Neueste zuerst"),
+    ("oldest", "Älteste zuerst"),
+    ("date_desc", "Dokumentdatum ↓"),
+    ("date_asc", "Dokumentdatum ↑"),
+    ("title_asc", "Titel A–Z"),
+    ("title_desc", "Titel Z–A"),
+];
+
+fn sort_options() -> impl IntoView {
+    SORTS.iter().map(|(v, l)| view! { <option value=*v>{*l}</option> }).collect_view()
+}
+
 /// Auswahl der Sortierung (Werkzeugleiste; auf dem Smartphone im Seitenmenü)
 #[component]
 pub fn SortSelect() -> impl IntoView {
@@ -28,15 +44,29 @@ pub fn SortSelect() -> impl IntoView {
     view! {
         <select class="sort" title="Sortierung" aria-label="Sortierung"
             on:change=move |ev| c.sort.set(event_target_value(&ev)) prop:value=move || c.sort.get()>
-            <option value="">"Sortierung: automatisch"</option>
-            <option value="relevance">"Relevanz"</option>
-            <option value="newest">"Neueste zuerst"</option>
-            <option value="oldest">"Älteste zuerst"</option>
-            <option value="date_desc">"Dokumentdatum ↓"</option>
-            <option value="date_asc">"Dokumentdatum ↑"</option>
-            <option value="title_asc">"Titel A–Z"</option>
-            <option value="title_desc">"Titel Z–A"</option>
+            {sort_options()}
         </select>
+    }
+}
+
+/// Sortierung als Symbol-Knopf für schmale Bildschirme: Antippen öffnet die
+/// Auswahl des Systems (unsichtbares `<select>` über dem Symbol)
+#[component]
+fn SortButton() -> impl IntoView {
+    let c = ctx();
+    let label = move || {
+        let s = c.sort.get();
+        let l = SORTS.iter().find(|(v, _)| *v == s).map_or("", |(_, l)| *l);
+        format!("Sortierung: {}", l.trim_start_matches("Sortierung: "))
+    };
+    view! {
+        <label class="sort-btn mobile-only" class:active=move || !c.sort.with(String::is_empty) title=label>
+            <Icon name="sort" />
+            <select aria-label=label
+                on:change=move |ev| c.sort.set(event_target_value(&ev)) prop:value=move || c.sort.get()>
+                {sort_options()}
+            </select>
+        </label>
     }
 }
 
@@ -72,6 +102,7 @@ pub fn SearchRow() -> impl IntoView {
                 </Show>
             </div>
             <SortSelect />
+            <SortButton />
             <button title=if crate::api::is_desktop() { "Dokument mit dem Scanner oder der Kamera scannen" } else { "Dokument mit der Kamera scannen" }
                 on:click=move |_| c.scan.set(true)>
                 <Icon name="camera" /><span class="btn-text">"Scannen"</span>
