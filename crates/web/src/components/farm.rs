@@ -3,8 +3,8 @@
 
 //! Landwirtschaft: Schläge (Feldstücke) und Tiere. Dokumente lassen sich ihnen
 //! zuordnen (Detailansicht, Mehrfachauswahl, Drag & Drop auf die Seitenleiste)
-//! und die Liste danach filtern. Ein- und ausschalten unter
-//! Einstellungen → Betrieb.
+//! und die Liste danach filtern. Verwaltet werden sie im Bereich „Betrieb“
+//! (Reiter Schläge und Tiere), ein- und ausschalten unter Einstellungen → Betrieb.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -127,7 +127,7 @@ async fn create(c: Ctx, input: FarmObjectInput) -> Option<FarmObject> {
     }
 }
 
-/// Neuer Schlag bzw. neues Tier nur mit Namen (Einzelheiten in den Einstellungen)
+/// Neuer Schlag bzw. neues Tier nur mit Namen (Einzelheiten im Bereich „Betrieb“)
 async fn quick_create(c: Ctx, kind: &'static str, name: Option<String>) -> Option<FarmObject> {
     let (title, label) = if kind == FARM_FIELD {
         ("Neuer Schlag", "Name des Schlags, z. B. „Hinterm Hof“")
@@ -452,10 +452,10 @@ pub fn FarmEditor(id: i64, detail: RwSignal<Option<DocumentDetail>>) -> impl Int
 // Einstellungen → Betrieb
 // ---------------------------------------------------------------------------
 
+/// Nur der Schalter; verwaltet werden Schläge und Tiere im Bereich „Betrieb“
 #[component]
 pub fn FarmSection() -> impl IntoView {
     let c = ctx();
-    spawn_local(async move { c.load_farm().await });
     let enabled = move || c.features.with(|f| f.farm);
     let set_enabled = move |on: bool| {
         spawn_local(async move {
@@ -466,6 +466,9 @@ pub fn FarmSection() -> impl IntoView {
                         c.load_farm().await;
                     } else {
                         c.farm_filter.set(Vec::new());
+                        if c.farm_dashboard.get_untracked() {
+                            c.farm_dashboard.set(false);
+                        }
                     }
                 }
                 Err(e) => c.notify(e, true),
@@ -478,7 +481,8 @@ pub fn FarmSection() -> impl IntoView {
         <p class="muted small">
             "Für landwirtschaftliche Betriebe: Dokumente lassen sich Schlägen (Feldstücken) und Tieren zuordnen – "
             "z. B. Bodenproben, Lieferscheine für Saatgut und Dünger, Tierarztrechnungen oder Rinderpässe. "
-            "In der Seitenleiste erscheinen dann „Schläge“ und „Tiere“ zum Filtern; Dokumente lassen sich dorthin ziehen. "
+            "In der Navigation erscheint dann der Bereich „Betrieb“ mit Übersicht, Schlägen, Tieren sowie Import und Export; "
+            "in der Seitenleiste lassen sich Dokumente nach Schlägen und Tieren filtern und dorthin ziehen. "
             "Die Suche findet Dokumente auch über Name und Nummer (Ohrmarke, Feldblock)."
         </p>
         <label class="check">
@@ -486,84 +490,186 @@ pub fn FarmSection() -> impl IntoView {
             "Schläge und Tiere verwenden"
         </label>
         <Show when=enabled>
-            <FarmTable kind=FARM_FIELD />
-            <FarmTable kind=FARM_ANIMAL />
+            <div class="button-row">
+                <button on:click=move |_| c.open_farm("schlaege")><Icon name="sprout" class="sm" />"Schläge verwalten"</button>
+                <button on:click=move |_| c.open_farm("tiere")><Icon name="paw" class="sm" />"Tiere verwalten"</button>
+                <button on:click=move |_| c.open_farm("austausch")><Icon name="exchange" class="sm" />"Import / Export"</button>
+            </div>
         </Show>
     }
 }
 
+// ---------------------------------------------------------------------------
+// Bereich „Betrieb“: Reiter „Schläge“ und „Tiere“
+// ---------------------------------------------------------------------------
+
+/// Spalte, nach der die Tabelle sortiert ist
+#[derive(Clone, Copy, PartialEq)]
+enum SortBy {
+    Name,
+    Number,
+    /// Schlag: Fläche; Tier: Tierart
+    Third,
+    /// Schlag: Kultur; Tier: Geschlecht
+    Fourth,
+    Birth,
+    Docs,
+}
+
+fn sort_rows(rows: &mut [FarmObject], by: SortBy, desc: bool) {
+    rows.sort_by(|a, b| {
+        let ord = match by {
+            SortBy::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            SortBy::Number => norm(&a.number).cmp(&norm(&b.number)),
+            SortBy::Third if a.is_field() => a.area.unwrap_or(-1.0).total_cmp(&b.area.unwrap_or(-1.0)),
+            SortBy::Third => a.species.to_lowercase().cmp(&b.species.to_lowercase()),
+            SortBy::Fourth if a.is_field() => a.crop.to_lowercase().cmp(&b.crop.to_lowercase()),
+            SortBy::Fourth => a.sex.cmp(&b.sex),
+            SortBy::Birth => a.birth_date.cmp(&b.birth_date),
+            SortBy::Docs => a.document_count.cmp(&b.document_count),
+        };
+        let ord = ord.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        if desc { ord.reverse() } else { ord }
+    });
+}
+
+/// Alle Schläge bzw. Tiere als Tabelle: suchen, sortieren, anlegen, bearbeiten
 #[component]
-fn FarmTable(kind: &'static str) -> impl IntoView {
+pub fn FarmTable(kind: &'static str) -> impl IntoView {
     let c = ctx();
+    spawn_local(async move { c.load_farm().await });
+    let field = kind == FARM_FIELD;
     let editing = RwSignal::new(None::<i64>);
     let show_archived = RwSignal::new(false);
     let filter = RwSignal::new(String::new());
+    let sort = RwSignal::new((SortBy::Name, false));
     let all = Memo::new(move |_| c.farm.with(|v| v.iter().filter(|o| o.kind == kind).cloned().collect::<Vec<_>>()));
     let archived_count = move || all.with(|v| v.iter().filter(|o| o.archived).count());
     let has_archived = move || archived_count() > 0;
-    let rows = move || {
+    let rows = Memo::new(move |_| {
         let f = norm(filter.get().trim());
         let arch = show_archived.get();
-        all.get().into_iter().filter(|o| (arch || !o.archived) && matches(o, &f)).collect::<Vec<_>>()
-    };
-    let total_area = move || {
-        all.with(|v| v.iter().filter(|o| !o.archived).filter_map(|o| o.area).sum::<f64>())
+        let mut rows: Vec<FarmObject> = all.get().into_iter().filter(|o| (arch || !o.archived) && matches(o, &f)).collect();
+        let (by, desc) = sort.get();
+        sort_rows(&mut rows, by, desc);
+        rows
+    });
+    let active = move || all.with(|v| v.iter().filter(|o| !o.archived).count());
+    let total_area = move || all.with(|v| v.iter().filter(|o| !o.archived).filter_map(|o| o.area).sum::<f64>());
+    let cols = if field { 6 } else { 7 };
+
+    let th = move |label: &'static str, by: SortBy, class: &'static str| {
+        view! {
+            <th class=class>
+                <button class="link th-sort" class:active=move || sort.get().0 == by
+                    on:click=move |_| sort.update(|s| *s = if s.0 == by { (by, !s.1) } else { (by, by == SortBy::Docs) })>
+                    {label}
+                    <span class="sort-mark">{move || match sort.get() { (b, false) if b == by => "▲", (b, true) if b == by => "▼", _ => "" }}</span>
+                </button>
+            </th>
+        }
     };
 
     view! {
-        <hr />
-        <div class="farm-table-head">
-            <h3><Icon name=icon(kind) />{plural(kind)}
-                <span class="muted small">{move || {
-                    let n = all.with(|v| v.iter().filter(|o| !o.archived).count());
-                    let area = total_area();
-                    if kind == FARM_FIELD && area > 0.0 { format!(" {n} · {} ha", format_area(area)) } else { format!(" {n}") }
-                }}</span>
-            </h3>
-            <button on:click=move |_| editing.set(Some(0))><Icon name="plus" class="sm" />
-                {if kind == FARM_FIELD { "Neuer Schlag" } else { "Neues Tier" }}</button>
+        <div class="card farm-card">
+            <div class="farm-table-head">
+                <h3><Icon name=icon(kind) />{plural(kind)}
+                    <span class="muted small">{move || {
+                        let area = total_area();
+                        if field && area > 0.0 { format!(" {} · {} ha", active(), format_area(area)) } else { format!(" {}", active()) }
+                    }}</span>
+                </h3>
+                <div class="tree-search farm-search">
+                    <Icon name="search" class="sm" />
+                    <input type="search" spellcheck="false"
+                        placeholder=if field { "Name, Feldblock, Kultur …" } else { "Name, Ohrmarke, Tierart …" }
+                        prop:value=move || filter.get() on:input=move |ev| filter.set(event_target_value(&ev))
+                        on:keydown=move |ev| if ev.key() == "Escape" { ev.stop_propagation(); filter.set(String::new()); } />
+                </div>
+                <button class="primary" on:click=move |_| editing.set(Some(0))><Icon name="plus" class="sm" />
+                    <span class="btn-text">{if field { "Neuer Schlag" } else { "Neues Tier" }}</span></button>
+            </div>
+            <Show when=move || editing.get() == Some(0)>
+                <FarmForm kind=kind object=None editing=editing />
+            </Show>
+            <Show when=move || !all.with(Vec::is_empty)
+                fallback=move || view! {
+                    <Show when=move || editing.get() != Some(0)>
+                        <p class="muted small">
+                            {if field { "Noch keine Schläge. " } else { "Noch keine Tiere. " }}
+                            "Mit „"{if field { "Neuer Schlag" } else { "Neues Tier" }}"“ anlegen oder unter "
+                            <button class="link" on:click=move |_| c.farm_tab.set("austausch".into())>"Import / Export"</button>
+                            {if field { " aus dem Flächenverzeichnis übernehmen." } else { " aus HI-Tier oder dem Herdenprogramm übernehmen." }}
+                        </p>
+                    </Show>
+                }>
+                <div class="table-scroll">
+                    <table class="farm-grid">
+                        <thead><tr>
+                            {th("Name", SortBy::Name, "")}
+                            {th(if field { "Feldblock" } else { "Ohrmarke" }, SortBy::Number, "opt")}
+                            {if field {
+                                view! { {th("Fläche", SortBy::Third, "num")}{th("Kultur", SortBy::Fourth, "")} }.into_any()
+                            } else {
+                                view! { {th("Tierart", SortBy::Third, "")}{th("Geschl.", SortBy::Fourth, "opt")}{th("Geboren", SortBy::Birth, "opt")} }.into_any()
+                            }}
+                            {th("Dok.", SortBy::Docs, "num")}
+                            <th></th>
+                        </tr></thead>
+                        <tbody>
+                            {move || rows.get().into_iter().map(|o| {
+                                let oid = o.id;
+                                let o2 = o.clone();
+                                let open = move || editing.get() == Some(oid);
+                                let toggle = move |_| editing.update(|e| *e = if *e == Some(oid) { None } else { Some(oid) });
+                                view! {
+                                    <tr class="farm-grid-row" class:archived=o.archived class:open=open on:click=toggle>
+                                        <td class="ellipsis"><Icon name=icon(&o.kind) class="sm" />" "{o.name.clone()}
+                                            {o.archived.then(|| view! { <span class="muted small">{if field { " abgegeben" } else { " abgegangen" }}</span> })}
+                                        </td>
+                                        <td class="opt mono">{o.number.clone()}</td>
+                                        {if field {
+                                            view! {
+                                                <td class="num">{o.area.map(|a| format!("{} ha", format_area(a))).unwrap_or_default()}</td>
+                                                <td>{o.crop.clone()}</td>
+                                            }.into_any()
+                                        } else {
+                                            view! {
+                                                <td>{o.species.clone()}</td>
+                                                <td class="opt">{o.sex.clone()}</td>
+                                                <td class="opt">{o.birth_date.as_deref().map(crate::util::format_date).unwrap_or_default()}</td>
+                                            }.into_any()
+                                        }}
+                                        <td class="num">
+                                            <button class="link small" title="Dokumente anzeigen" on:click=move |ev| {
+                                                ev.stop_propagation();
+                                                c.farm_filter.set(vec![oid]);
+                                                c.dashboard.set(false);
+                                            }>{o.document_count}</button>
+                                        </td>
+                                        <td class="num"><Icon name="pencil" class="sm" /></td>
+                                    </tr>
+                                    <Show when=open>
+                                        <tr class="farm-grid-edit"><td colspan=cols>
+                                            <FarmForm kind=kind object=Some(o2.clone()) editing=editing />
+                                        </td></tr>
+                                    </Show>
+                                }
+                            }).collect_view()}
+                        </tbody>
+                    </table>
+                </div>
+                <Show when=move || rows.with(Vec::is_empty)>
+                    <p class="muted small">"Nichts gefunden."</p>
+                </Show>
+            </Show>
+            <Show when=has_archived>
+                <label class="check small">
+                    <input type="checkbox" prop:checked=move || show_archived.get() on:change=move |ev| show_archived.set(event_target_checked(&ev)) />
+                    {move || format!("{} anzeigen ({})", if field { "Abgegebene" } else { "Abgegangene" }, archived_count())}
+                </label>
+            </Show>
         </div>
-        <Show when=move || editing.get() == Some(0)>
-            <FarmForm kind=kind object=None editing=editing />
-        </Show>
-        <Show when=move || all.with(|v| v.len() > SIDEBAR_LIMIT)>
-            <input type="search" placeholder="Suchen …" prop:value=move || filter.get() on:input=move |ev| filter.set(event_target_value(&ev)) />
-        </Show>
-        <ul class="farm-rows">
-            {move || rows().into_iter().map(|o| {
-                let oid = o.id;
-                let o2 = o.clone();
-                view! {
-                    <li class:archived=o.archived>
-                        <div class="farm-row" on:click=move |_| editing.update(|e| *e = if *e == Some(oid) { None } else { Some(oid) })>
-                            <Icon name=icon(&o.kind) class="sm" />
-                            <span class="ellipsis grow">
-                                {o.name.clone()}
-                                <span class="muted small">" "{details(&o)}</span>
-                            </span>
-                            <button class="link small" title="Dokumente anzeigen" on:click=move |ev| {
-                                ev.stop_propagation();
-                                c.farm_filter.set(vec![oid]);
-                                c.show_settings.set(false);
-                            }>{format!("{} Dok.", o.document_count)}</button>
-                            <Icon name="pencil" class="sm" />
-                        </div>
-                        <Show when=move || editing.get() == Some(oid)>
-                            <FarmForm kind=kind object=Some(o2.clone()) editing=editing />
-                        </Show>
-                    </li>
-                }
-            }).collect_view()}
-        </ul>
-        <Show when=move || all.with(Vec::is_empty) && editing.get() != Some(0)>
-            <p class="muted small">{if kind == FARM_FIELD { "Noch keine Schläge." } else { "Noch keine Tiere." }}</p>
-        </Show>
-        <Show when=has_archived>
-            <label class="check small">
-                <input type="checkbox" prop:checked=move || show_archived.get() on:change=move |ev| show_archived.set(event_target_checked(&ev)) />
-                {move || format!("{} anzeigen ({})", if kind == FARM_FIELD { "Abgegebene" } else { "Abgegangene" }, archived_count())}
-            </label>
-        </Show>
     }
 }
 

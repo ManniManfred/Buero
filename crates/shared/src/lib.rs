@@ -1075,3 +1075,40 @@ pub struct FarmDashboard {
     pub unassigned: Vec<DocumentBrief>,
     pub unassigned_count: i64,
 }
+
+/// Was ein Import mit einer Zeile macht bzw. gemacht hat
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct FarmImportRow {
+    /// Zeile in der Datei (ab 1, Kopfzeile mitgezählt)
+    pub line: usize,
+    /// `new`, `update`, `same` oder `error`
+    pub action: String,
+    /// Vorhandener Schlag bzw. vorhandenes Tier (bei `update` und `same`)
+    pub id: Option<i64>,
+    pub name: String,
+    pub number: String,
+    /// Kurzinfo bzw. geänderte Felder („Fläche 2,5 → 2,75“)
+    pub details: String,
+    /// Fehler oder Hinweis (z. B. unbekanntes Geschlecht)
+    pub message: String,
+}
+
+/// Ergebnis von `POST /api/farm/import` (Vorschau oder Übernahme)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct FarmImport {
+    /// [`FARM_FIELD`] oder [`FARM_ANIMAL`] (erkannt oder vorgegeben)
+    pub kind: String,
+    /// Erkanntes Format, z. B. „CSV (Semikolon)“ oder „Excel“
+    pub format: String,
+    /// Erkannte Spalten: „Spalte in der Datei → Feld“
+    pub columns: Vec<String>,
+    /// Spalten, mit denen nichts geschieht
+    pub ignored: Vec<String>,
+    pub rows: Vec<FarmImportRow>,
+    pub created: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    pub failed: usize,
+    /// `false` = nur Vorschau, nichts gespeichert
+    pub applied: bool,
+}

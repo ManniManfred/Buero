@@ -158,8 +158,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Die Sammlungsauswahl eines Schlüssels ist ein aufklappbarer Baum mit Suchfeld.
 - **Datensicherung**: Backup als tar-Archiv herunterladen und wieder einspielen,
   direkt in der Oberfläche.
-- **Landwirtschaft: Schläge und Tiere** (Einstellungen → Betrieb, standardmäßig
-  aus): Dokumente lassen sich **Schlägen** (Feldstücke mit Feldblock/FLIK,
+- **Landwirtschaft: Schläge und Tiere** (Bereich „Betrieb“; einschalten unter
+  Einstellungen → Betrieb, standardmäßig aus): Dokumente lassen sich **Schlägen** (Feldstücke mit Feldblock/FLIK,
   Fläche und Kultur) und **Tieren** (Ohrmarke, Tierart/Rasse, Geschlecht,
   Geburtsdatum) zuordnen – z. B. Bodenproben und Lieferscheine einem Schlag,
   Tierarztrechnungen und Pässe einem Tier. Ein Dokument kann zu beliebig vielen
@@ -171,9 +171,25 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Dokumente auch über Name und Nummer, Ohrmarken auch ohne Leerzeichen
   (`DE0123456789`), Feldsuche `farm:`. Abgegebene Schläge und abgegangene Tiere
   bleiben mit ihren Dokumenten erhalten, verschwinden aber aus der Seitenleiste.
-  Verwaltung (anlegen, bearbeiten, löschen, Gesamtfläche) unter
-  Einstellungen → Betrieb; die API liegt unter `/api/farm`.
-  Die **Betriebs-Übersicht** („Betrieb“ in der Seitenleiste, `#/betrieb`)
+  Eingeschaltet wird unter Einstellungen → Betrieb; verwaltet wird im eigenen
+  **Bereich „Betrieb“** in der Navigation mit den Reitern Übersicht, Schläge,
+  Tiere und Import/Export (`#/betrieb`, `#/betrieb/schlaege`, `#/betrieb/tiere`,
+  `#/betrieb/austausch`). Schläge und Tiere stehen dort als Tabelle (suchen,
+  nach jeder Spalte sortieren, anlegen, bearbeiten, löschen, Gesamtfläche);
+  die API liegt unter `/api/farm`.
+  **Import/Export**: Schläge und Tiere aus CSV (Semikolon, Komma oder Tab;
+  UTF-8 oder Windows-1252) oder Excel/OpenDocument übernehmen – die Spalten
+  werden an den Überschriften erkannt, passend z. B. für den
+  Bestandsregister-Auszug aus **HI-Tier** (LOM, Geburtsdatum, Geschlecht 1/2,
+  Rasse, Abgangsdatum), das Flächen- bzw. Schlagverzeichnis aus dem
+  **Agrarantrag** (Schlag-Nr., Name, FLIK, Fläche in ha/a/m², Kultur oder
+  Nutzcode) und den Export von Herden- und Ackerschlagprogrammen. Erst zeigt
+  eine Vorschau, was neu angelegt, geändert oder wegen Fehlern übersprungen
+  wird, dann wird übernommen. Tiere werden an der Ohrmarke wiedererkannt,
+  Schläge am Namen; leere Zellen ändern nichts. Herunterladen als CSV für Excel
+  (lässt sich bearbeitet wieder einlesen). API: `POST /api/farm/import?kind=field|animal&apply=0|1`
+  (Datei als Anfragekörper), `GET /api/farm/export/{field|animal}`.
+  Die **Betriebs-Übersicht** (Reiter „Übersicht“, `#/betrieb`)
   zeigt Schläge, Gesamtfläche und Fläche je Kultur, den Tierbestand je Art
   (weiblich, männlich, kastriert, unter einem Jahr), Schläge und Tiere ohne
   Dokumente (Klick filtert die Liste), die zuletzt zugeordneten Dokumente und
