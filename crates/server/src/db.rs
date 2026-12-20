@@ -73,6 +73,7 @@ impl DocRow {
             has_thumbnail: self.has_thumbnail,
             collection_ids,
             tag_ids,
+            farm_ids: Vec::new(),
             parent_id: self.parent_id,
             parent_title: None,
             child_count: 0,
@@ -139,6 +140,7 @@ pub async fn summaries(pool: &SqlitePool, ids: &[i64]) -> sqlx::Result<Vec<Docum
     }
     let mut colls = memberships(pool, "document_collections", "collection_id", ids).await?;
     let mut tags = memberships(pool, "document_tags", "tag_id", ids).await?;
+    let mut farm = memberships(pool, "document_farm", "object_id", ids).await?;
     // Unterdokumente zählen, Titel der übergeordneten Dokumente
     let mut children: HashMap<i64, i64> = HashMap::new();
     let parents: Vec<i64> = rows.values().filter_map(|r| r.parent_id).collect();
@@ -166,6 +168,7 @@ pub async fn summaries(pool: &SqlitePool, ids: &[i64]) -> sqlx::Result<Vec<Docum
         .filter_map(|id| {
             rows.get(id).map(|r| {
                 let mut s = r.summary(colls.remove(id).unwrap_or_default(), tags.remove(id).unwrap_or_default());
+                s.farm_ids = farm.remove(id).unwrap_or_default();
                 s.child_count = children.get(id).copied().unwrap_or(0);
                 s.parent_title = r.parent_id.and_then(|p| parent_titles.get(&p).cloned());
                 if let Some((sender, sent)) = senders.remove(id) {
@@ -264,6 +267,14 @@ pub async fn index_docs(pool: &SqlitePool, ids: &[i64]) -> sqlx::Result<Vec<Inde
             .await?
             .into_iter()
             .collect();
+    // Schläge und Tiere: Name und Nummer (Ohrmarke, Feldblock) sind durchsuchbar
+    let farm_names: HashMap<i64, Vec<String>> =
+        sqlx::query_as::<_, (i64, String, String)>("SELECT id, name, number FROM farm_objects")
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .map(|(id, name, number)| (id, farm_search_terms(&name, &number)))
+            .collect();
     let mut out = Vec::with_capacity(ids.len());
     for chunk in ids.chunks(200) {
         let mut qb = QueryBuilder::<Sqlite>::new(
@@ -280,11 +291,13 @@ pub async fn index_docs(pool: &SqlitePool, ids: &[i64]) -> sqlx::Result<Vec<Inde
         parents.dedup();
         let parent_colls = memberships(pool, "document_collections", "collection_id", &parents).await?;
         let tags = memberships(pool, "document_tags", "tag_id", chunk).await?;
+        let farm = memberships(pool, "document_farm", "object_id", chunk).await?;
         for (id, title, filename, description, content, ext, mime, created, date, parent) in rows {
             let parent_direct = parent.and_then(|p| parent_colls.get(&p).cloned()).unwrap_or_default();
             let direct = colls.get(&id).cloned().unwrap_or_default();
             let all = with_ancestors(&tree, &direct);
             let tag_ids = tags.get(&id).cloned().unwrap_or_default();
+            let farm_ids = farm.get(&id).cloned().unwrap_or_default();
             out.push(IndexDoc {
                 id,
                 title,
@@ -296,6 +309,8 @@ pub async fn index_docs(pool: &SqlitePool, ids: &[i64]) -> sqlx::Result<Vec<Inde
                 direct_collection_ids: direct,
                 tag_names: tag_ids.iter().filter_map(|t| tag_names.get(t).cloned()).collect(),
                 tag_ids,
+                farm_names: farm_ids.iter().filter_map(|o| farm_names.get(o)).flatten().cloned().collect(),
+                farm_ids,
                 kind: shared::kind_for(&ext, &mime).to_string(),
                 created,
                 date: date.as_deref().and_then(util::date_to_ts).unwrap_or(created),
@@ -306,6 +321,28 @@ pub async fn index_docs(pool: &SqlitePool, ids: &[i64]) -> sqlx::Result<Vec<Inde
         }
     }
     Ok(out)
+}
+
+/// Suchbegriffe für einen Schlag bzw. ein Tier: Name, Nummer und die Nummer
+/// ohne Leerzeichen (Ohrmarke „DE 01 234 56789“ auch als „DE0123456789“)
+fn farm_search_terms(name: &str, number: &str) -> Vec<String> {
+    let mut out = vec![name.to_string()];
+    let number = number.trim();
+    if !number.is_empty() {
+        out.push(number.to_string());
+        let compact: String = number.chars().filter(|c| !c.is_whitespace()).collect();
+        if compact != number {
+            out.push(compact);
+        }
+    }
+    out
+}
+
+pub async fn docs_with_farm_object(pool: &SqlitePool, object: i64) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar("SELECT document_id FROM document_farm WHERE object_id = ?")
+        .bind(object)
+        .fetch_all(pool)
+        .await
 }
 
 pub async fn all_doc_ids(pool: &SqlitePool) -> sqlx::Result<Vec<i64>> {

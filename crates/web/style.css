@@ -153,6 +153,33 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft
 .chip.removable:hover { border-color: var(--danger); }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 
+/* Landwirtschaft: Schläge und Tiere */
+.chip.farm { --farm: #3f8f3a; border-color: color-mix(in srgb, var(--farm) 45%, transparent); color: var(--farm); }
+@media (prefers-color-scheme: dark) { .chip.farm { --farm: #7cc576; } }
+.farm-list { display: flex; flex-direction: column; }
+.farm-list > button.link, .farm-list > p { margin: 2px 8px; text-align: left; }
+.farm-item .label { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.farm-item .label > .ellipsis:not(.farm-info) { flex-shrink: 0; max-width: 70%; }
+.farm-item .label > .ellipsis:last-child { flex-shrink: 1; max-width: none; }
+.farm-item .farm-info { font-size: 11px; font-weight: 400; flex: 1 1 0; min-width: 0; }
+.farm-item.archived { opacity: .6; }
+.farm-table-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.farm-table-head h3 { display: flex; align-items: center; gap: 6px; margin: 0; }
+.farm-rows { list-style: none; padding: 0; margin: 8px 0; }
+.farm-rows > li { border-bottom: 1px solid var(--border); }
+.farm-rows > li.archived .farm-row { opacity: .6; }
+.farm-row { display: flex; align-items: center; gap: 8px; padding: 6px 4px; cursor: pointer; }
+.farm-row:hover { background: var(--bg); }
+.farm-form { display: flex; flex-direction: column; gap: 8px; padding: 8px 4px 12px; }
+.farm-form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
+.hbar-row.static { cursor: default; }
+.hbar.farm-bar { background: #3f8f3a; }
+@media (prefers-color-scheme: dark) { .hbar.farm-bar { background: #7cc576; } }
+.farm-stock { width: 100%; }
+.farm-stock th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; }
+.farm-stock td, .farm-stock th { padding: 4px 8px 4px 0; }
+.farm-doc-chips { justify-content: flex-end; flex-wrap: nowrap; overflow: hidden; }
+
 /* Ergebnisse */
 .results { overflow-y: auto; flex: 1; padding: 0 16px 24px; }
 .result-head { padding: 0 10px 4px; }

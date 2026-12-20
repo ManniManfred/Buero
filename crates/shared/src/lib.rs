@@ -84,6 +84,9 @@ pub struct DocumentSummary {
     pub has_thumbnail: bool,
     pub collection_ids: Vec<i64>,
     pub tag_ids: Vec<i64>,
+    /// Zugeordnete Schläge und Tiere (Landwirtschaft)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub farm_ids: Vec<i64>,
     /// Übergeordnetes Dokument (bei Unterdokumenten, z. B. Mail-Anhängen)
     #[serde(default)]
     pub parent_id: Option<i64>,
@@ -147,6 +150,9 @@ pub struct SearchParams {
     /// Kommagetrennte Tag-IDs (UND-verknüpft)
     #[serde(default)]
     pub tags: String,
+    /// Kommagetrennte IDs von Schlägen bzw. Tieren (UND-verknüpft)
+    #[serde(default)]
+    pub farm: String,
     #[serde(default)]
     pub kind: String,
     /// Nur Dokumente ohne Sammlung ("Eingang")
@@ -205,6 +211,9 @@ pub struct DocumentUpdate {
     pub document_date: Option<String>,
     pub collection_ids: Option<Vec<i64>>,
     pub tag_ids: Option<Vec<i64>>,
+    /// Schläge und Tiere (Landwirtschaft)
+    #[serde(default)]
+    pub farm_ids: Option<Vec<i64>>,
     /// Sammlungsänderungen auch auf alle Unterdokumente anwenden
     #[serde(default)]
     pub with_children: bool,
@@ -221,6 +230,11 @@ pub struct BulkUpdate {
     pub add_tags: Vec<i64>,
     #[serde(default)]
     pub remove_tags: Vec<i64>,
+    /// Schläge und Tiere zuordnen bzw. entfernen (nur die gewählten Dokumente)
+    #[serde(default)]
+    pub add_farm: Vec<i64>,
+    #[serde(default)]
+    pub remove_farm: Vec<i64>,
     #[serde(default)]
     pub delete: bool,
     /// Sammlungsänderungen bzw. Löschen auch für alle Unterdokumente
@@ -454,6 +468,9 @@ pub struct Features {
     /// ohne sie spielt die Ansicht mit einfachen synthetischen Klängen
     #[serde(default)]
     pub notenleser_sounds: bool,
+    /// Landwirtschaft: Schläge und Tiere (Einstellungen → Betrieb)
+    #[serde(default)]
+    pub farm: bool,
 }
 
 /// Eigener Titel und eigenes Logo der Oberfläche (ohne Anmeldung lesbar)
@@ -907,4 +924,154 @@ pub struct BlinkRecordInput {
     /// Kameraname ("" = Standard aus den Einstellungen)
     pub camera: String,
     pub seconds: Option<i64>,
+}
+
+// ---------------------------------------------------------------------------
+// Landwirtschaft: Schläge und Tiere
+// ---------------------------------------------------------------------------
+
+/// Art eines Betriebsobjekts: Schlag (Feldstück)
+pub const FARM_FIELD: &str = "field";
+/// Art eines Betriebsobjekts: Tier
+pub const FARM_ANIMAL: &str = "animal";
+
+/// Schlag oder Tier, dem Dokumente zugeordnet werden
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct FarmObject {
+    pub id: i64,
+    /// [`FARM_FIELD`] oder [`FARM_ANIMAL`]
+    pub kind: String,
+    pub name: String,
+    /// Schlag: Feldblock / FLIK; Tier: Ohrmarke
+    pub number: String,
+    /// Schlag: Fläche in Hektar
+    pub area: Option<f64>,
+    /// Schlag: aktuelle Kultur
+    pub crop: String,
+    /// Tier: Tierart / Rasse
+    pub species: String,
+    /// Tier: leer, „weiblich“, „männlich“ oder „kastriert“
+    pub sex: String,
+    /// Tier: Geburtsdatum `YYYY-MM-DD`
+    pub birth_date: Option<String>,
+    pub note: String,
+    /// Schlag abgegeben bzw. Tier abgegangen
+    pub archived: bool,
+    pub document_count: i64,
+}
+
+impl FarmObject {
+    pub fn is_field(&self) -> bool {
+        self.kind == FARM_FIELD
+    }
+
+    /// Name, bei Bedarf mit Nummer: „Berta (DE 01 234 56789)“
+    pub fn label(&self) -> String {
+        if self.number.trim().is_empty() || self.name.contains(self.number.trim()) {
+            self.name.clone()
+        } else {
+            format!("{} ({})", self.name, self.number.trim())
+        }
+    }
+}
+
+/// Anlegen bzw. Ändern eines Schlags oder Tiers (alle Felder werden übernommen)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct FarmObjectInput {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub number: String,
+    #[serde(default)]
+    pub area: Option<f64>,
+    #[serde(default)]
+    pub crop: String,
+    #[serde(default)]
+    pub species: String,
+    #[serde(default)]
+    pub sex: String,
+    #[serde(default)]
+    pub birth_date: Option<String>,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+impl From<&FarmObject> for FarmObjectInput {
+    fn from(o: &FarmObject) -> Self {
+        FarmObjectInput {
+            kind: o.kind.clone(),
+            name: o.name.clone(),
+            number: o.number.clone(),
+            area: o.area,
+            crop: o.crop.clone(),
+            species: o.species.clone(),
+            sex: o.sex.clone(),
+            birth_date: o.birth_date.clone(),
+            note: o.note.clone(),
+            archived: o.archived,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FarmEnabled {
+    pub enabled: bool,
+}
+
+/// Fläche je Kultur (nur bewirtschaftete Schläge)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct CropStat {
+    /// Leer = ohne Angabe
+    pub crop: String,
+    pub fields: i64,
+    pub area: f64,
+}
+
+/// Bestand je Tierart (ohne abgegangene Tiere)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SpeciesStat {
+    /// Leer = ohne Angabe
+    pub species: String,
+    pub count: i64,
+    pub female: i64,
+    pub male: i64,
+    pub castrated: i64,
+    /// Jünger als ein Jahr (laut Geburtsdatum)
+    pub young: i64,
+}
+
+/// Dokument mit seinen Schlägen bzw. Tieren
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FarmDocument {
+    #[serde(flatten)]
+    pub doc: DocumentBrief,
+    pub farm_ids: Vec<i64>,
+}
+
+/// Betriebs-Übersicht (`GET /api/farm/dashboard`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct FarmDashboard {
+    /// Bewirtschaftete Schläge und ihre Fläche in Hektar
+    pub fields: i64,
+    pub area: f64,
+    /// Schläge ohne Flächenangabe
+    pub fields_without_area: i64,
+    pub crops: Vec<CropStat>,
+    pub animals: i64,
+    pub species: Vec<SpeciesStat>,
+    /// Abgegebene Schläge bzw. abgegangene Tiere
+    pub archived_fields: i64,
+    pub archived_animals: i64,
+    /// Schläge und Tiere ohne ein einziges Dokument (höchstens 12)
+    pub without_documents: Vec<FarmObject>,
+    pub without_documents_count: i64,
+    /// Zuletzt hinzugefügte Dokumente mit Schlag oder Tier
+    pub recent: Vec<FarmDocument>,
+    /// Neue Dokumente der letzten 30 Tage ohne Schlag oder Tier (höchstens 8)
+    pub unassigned: Vec<DocumentBrief>,
+    pub unassigned_count: i64,
 }

@@ -29,6 +29,7 @@ fn size(b: u64) -> String {
 fn show_docs(c: Ctx, f: impl FnOnce()) {
     c.collection.set(None);
     c.tag_filter.set(Vec::new());
+    c.farm_filter.set(Vec::new());
     c.kind.set(String::new());
     c.unfiled.set(false);
     f();

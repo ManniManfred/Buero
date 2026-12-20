@@ -33,6 +33,7 @@ pub async fn list(
         direct: p.direct,
         hide_children: p.hide_children,
         tags: parse_ids(&p.tags),
+        farm: parse_ids(&p.farm),
         kind: p.kind.clone(),
         unfiled: p.unfiled,
         exclude_collections: Vec::new(),
@@ -539,6 +540,13 @@ pub async fn update(
                 .bind(id).bind(t).execute(&mut *tx).await?;
         }
     }
+    if let Some(os) = &u.farm_ids {
+        sqlx::query("DELETE FROM document_farm WHERE document_id = ?").bind(id).execute(&mut *tx).await?;
+        for o in os {
+            sqlx::query("INSERT OR IGNORE INTO document_farm (document_id, object_id) SELECT ?, id FROM farm_objects WHERE id = ?")
+                .bind(id).bind(o).execute(&mut *tx).await?;
+        }
+    }
     sqlx::query("UPDATE documents SET updated_at = ? WHERE id = ?").bind(now()).bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
     let mut touched = children;
@@ -604,7 +612,7 @@ pub async fn bulk(State(st): State<AppState>, Json(mut b): Json<BulkUpdate>) -> 
         return Ok(StatusCode::NO_CONTENT);
     }
     let mut tx = st.pool.begin().await?;
-    // Sammlungen auch für Unterdokumente, Tags nur für die gewählten Dokumente
+    // Sammlungen auch für Unterdokumente, Tags, Schläge und Tiere nur für die gewählten Dokumente
     for &id in b.ids.iter().chain(children.iter()) {
         for c in &b.add_collections {
             sqlx::query("INSERT OR IGNORE INTO document_collections (document_id, collection_id) SELECT d.id, c.id FROM documents d, collections c WHERE d.id = ? AND c.id = ?")
@@ -624,6 +632,14 @@ pub async fn bulk(State(st): State<AppState>, Json(mut b): Json<BulkUpdate>) -> 
         for t in &b.remove_tags {
             sqlx::query("DELETE FROM document_tags WHERE document_id = ? AND tag_id = ?")
                 .bind(id).bind(t).execute(&mut *tx).await?;
+        }
+        for o in &b.add_farm {
+            sqlx::query("INSERT OR IGNORE INTO document_farm (document_id, object_id) SELECT d.id, o.id FROM documents d, farm_objects o WHERE d.id = ? AND o.id = ?")
+                .bind(id).bind(o).execute(&mut *tx).await?;
+        }
+        for o in &b.remove_farm {
+            sqlx::query("DELETE FROM document_farm WHERE document_id = ? AND object_id = ?")
+                .bind(id).bind(o).execute(&mut *tx).await?;
         }
     }
     tx.commit().await?;
@@ -869,6 +885,85 @@ mod tests {
         delete_docs(&st, &[old]).await.unwrap();
         assert!(db::sha_in_use(&st.pool, &sha).await.unwrap());
         assert!(st.storage.file_path(&sha).exists());
+        cleanup_test_state(&st);
+    }
+
+    /// Schläge und Tiere: zuordnen (einzeln und mehrfach), filtern, über die
+    /// Ohrmarke finden, Umbenennen und Löschen wirken auf den Suchindex.
+    #[tokio::test]
+    async fn farm_objects_filter_and_search() {
+        use shared::{FarmObjectInput, FARM_ANIMAL, FARM_FIELD};
+        let (st, _rx) = test_state().await;
+        let up = |data: &'static [u8], name: &'static str| {
+            let st = st.clone();
+            async move { store_uploads(&st, form(staged(&st, data, name).await, vec![], false)).await.unwrap()[0].document.id }
+        };
+        let vet = up(b"Rechnung Tierarzt", "tierarzt.txt").await;
+        let soil = up(b"Bodenprobe", "boden.txt").await;
+        let other = up(b"Stromrechnung", "strom.txt").await;
+
+        let field = crate::api::farm::create(
+            State(st.clone()),
+            Json(FarmObjectInput { kind: FARM_FIELD.into(), name: "Hinterm Hof".into(), area: Some(2.5), ..Default::default() }),
+        )
+        .await
+        .unwrap()
+        .0;
+        let cow = crate::api::farm::create(
+            State(st.clone()),
+            Json(FarmObjectInput { kind: FARM_ANIMAL.into(), name: "Berta".into(), number: "DE 01 234 56789".into(), ..Default::default() }),
+        )
+        .await
+        .unwrap()
+        .0;
+
+        // einzeln (Detailansicht) und per Mehrfachauswahl
+        let _ = update(State(st.clone()), Path(vet), Json(DocumentUpdate { farm_ids: Some(vec![cow.id]), ..Default::default() })).await.unwrap();
+        bulk(State(st.clone()), Json(BulkUpdate { ids: vec![soil, vet], add_farm: vec![field.id], ..Default::default() })).await.unwrap();
+        let summary = db::summary(&st.pool, vet).await.unwrap().unwrap();
+        assert_eq!(summary.farm_ids, vec![field.id, cow.id]);
+
+        let find = |farm: String, q: &'static str| {
+            let st = st.clone();
+            async move {
+                let p = SearchParams { farm, q: q.into(), ..Default::default() };
+                let mut ids: Vec<i64> = list(State(st), Query(p)).await.unwrap().0.items.iter().map(|d| d.id).collect();
+                ids.sort_unstable();
+                ids
+            }
+        };
+        assert_eq!(find(field.id.to_string(), "").await, vec![vet, soil]);
+        assert_eq!(find(format!("{},{}", field.id, cow.id), "").await, vec![vet]);
+        assert_eq!(find(String::new(), "Berta").await, vec![vet]);
+        assert_eq!(find(String::new(), "DE0123456789").await, vec![vet], "Ohrmarke ohne Leerzeichen");
+        assert_eq!(find(String::new(), "\"DE 01 234 56789\"").await, vec![vet]);
+        assert!(!find(String::new(), "").await.is_empty());
+
+        // Umbenennen: neuer Name auffindbar
+        let mut input = FarmObjectInput::from(&cow);
+        input.name = "Liesel".into();
+        let _ = crate::api::farm::update(State(st.clone()), Path(cow.id), Json(input)).await.unwrap();
+        assert_eq!(find(String::new(), "Liesel").await, vec![vet]);
+        assert!(find(String::new(), "Berta").await.is_empty());
+
+        // Entfernen per Mehrfachauswahl, Löschen des Schlags: Dokumente bleiben
+        bulk(State(st.clone()), Json(BulkUpdate { ids: vec![vet], remove_farm: vec![field.id], ..Default::default() })).await.unwrap();
+        assert_eq!(find(field.id.to_string(), "").await, vec![soil]);
+        crate::api::farm::delete(State(st.clone()), Path(field.id)).await.unwrap();
+        assert!(find(field.id.to_string(), "").await.is_empty());
+        assert!(db::summary(&st.pool, soil).await.unwrap().unwrap().farm_ids.is_empty());
+        let objects = crate::api::farm::list(State(st.clone())).await.unwrap().0;
+        assert_eq!(objects.len(), 1);
+        assert_eq!(objects[0].document_count, 1);
+
+        // Betriebs-Übersicht: das Tierarzt-Dokument ist zugeordnet, die anderen neu und ohne
+        let d = crate::api::farm::dashboard(State(st.clone())).await.unwrap().0;
+        assert_eq!((d.animals, d.fields), (1, 0));
+        assert_eq!(d.recent.iter().map(|r| (r.doc.id, r.farm_ids.clone())).collect::<Vec<_>>(), vec![(vet, vec![cow.id])]);
+        let mut unassigned: Vec<i64> = d.unassigned.iter().map(|b| b.id).collect();
+        unassigned.sort_unstable();
+        assert_eq!(unassigned, vec![soil, other]);
+        assert_eq!(d.unassigned_count, 2);
         cleanup_test_state(&st);
     }
 }

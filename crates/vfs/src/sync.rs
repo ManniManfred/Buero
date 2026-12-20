@@ -1022,6 +1022,7 @@ mod tests {
             has_thumbnail: false,
             collection_ids: colls,
             tag_ids: vec![],
+            farm_ids: vec![],
             parent_id: None,
             parent_title: None,
             child_count: 0,

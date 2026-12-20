@@ -7,9 +7,9 @@
 //! Lesezeichen und Neuladen landen an derselben Stelle.
 //!
 //! Aufbau der Adresse (Teile in dieser Reihenfolge, alle optional):
-//! `#/uebersicht` · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` ·
+//! `#/uebersicht` bzw. `#/betrieb` (Betriebs-Übersicht) · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` ·
 //! `/text/<id>` · `/office/<id>` · `/tupfer/<id>` · `/noten/<id>` · `/diashow/<id>` · `/einstellungen` · `/scannen`,
-//! dahinter `?q=…&tags=1,2&art=pdf&sort=…&unter=1`.
+//! dahinter `?q=…&tags=1,2&bezug=3,4&art=pdf&sort=…&unter=1` (`bezug`: Schläge bzw. Tiere).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -22,12 +22,15 @@ use crate::state::Ctx;
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Route {
     dashboard: bool,
+    /// Betriebs-Übersicht statt der allgemeinen (nur mit `dashboard`)
+    farm_dashboard: bool,
     // Liste (in der Übersicht nicht Teil der Adresse)
     unfiled: bool,
     collection: Option<i64>,
     include_sub: bool,
     query: String,
     tags: Vec<i64>,
+    farm: Vec<i64>,
     kind: String,
     sort: String,
     // Ebenen darüber
@@ -47,6 +50,7 @@ impl Route {
         let dashboard = c.dashboard.get();
         let mut r = Route {
             dashboard,
+            farm_dashboard: dashboard && c.farm_dashboard.get(),
             doc: c.selected.get(),
             text: c.text_doc.get(),
             office: c.office_doc.get(),
@@ -63,6 +67,7 @@ impl Route {
             r.include_sub = r.collection.is_some() && c.include_sub.get();
             r.query = c.query.get().trim().to_string();
             r.tags = c.tag_filter.get();
+            r.farm = c.farm_filter.get();
             r.kind = c.kind.get();
             r.sort = c.sort.get();
         }
@@ -108,7 +113,7 @@ impl Route {
             h.push_str(&s);
         };
         if self.dashboard {
-            seg("uebersicht".into());
+            seg(if self.farm_dashboard { "betrieb" } else { "uebersicht" }.into());
         }
         if self.unfiled {
             seg("eingang".into());
@@ -142,6 +147,9 @@ impl Route {
         if !self.tags.is_empty() {
             q.push(format!("tags={}", self.tags.iter().map(i64::to_string).collect::<Vec<_>>().join(",")));
         }
+        if !self.farm.is_empty() {
+            q.push(format!("bezug={}", self.farm.iter().map(i64::to_string).collect::<Vec<_>>().join(",")));
+        }
         if !self.kind.is_empty() {
             q.push(format!("art={}", enc(&self.kind)));
         }
@@ -167,6 +175,10 @@ impl Route {
             let mut id = || parts.next().and_then(|s| s.parse::<i64>().ok());
             match p {
                 "uebersicht" => r.dashboard = true,
+                "betrieb" => {
+                    r.dashboard = true;
+                    r.farm_dashboard = true;
+                }
                 "eingang" => r.unfiled = true,
                 "einstellungen" => r.settings = true,
                 "scannen" => r.scan = true,
@@ -188,6 +200,7 @@ impl Route {
             match k {
                 "q" => r.query = dec(v).trim().to_string(),
                 "tags" => r.tags = v.split(',').filter_map(|t| t.parse().ok()).collect(),
+                "bezug" => r.farm = v.split(',').filter_map(|t| t.parse().ok()).collect(),
                 "art" => r.kind = dec(v),
                 "sort" => r.sort = dec(v),
                 "unter" => r.include_sub = v == "1",
@@ -196,7 +209,7 @@ impl Route {
         }
         if r.dashboard {
             // Die Übersicht hat keine Liste: Filter in der Adresse gelten nicht
-            r = Route { dashboard: true, ..r.base_layers_only() };
+            r = Route { dashboard: true, farm_dashboard: r.farm_dashboard, ..r.base_layers_only() };
         }
         if r.collection.is_none() {
             r.include_sub = false;
@@ -237,8 +250,12 @@ impl Route {
                 c.query.set(self.query.clone());
             }
             set(c.tag_filter, &self.tags);
+            set(c.farm_filter, &self.farm);
             set(c.kind, &self.kind);
             set(c.sort, &self.sort);
+        }
+        if self.dashboard {
+            set(c.farm_dashboard, &self.farm_dashboard);
         }
         set(c.dashboard, &self.dashboard);
         set(c.selected, &self.doc);

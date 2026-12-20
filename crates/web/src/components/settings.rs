@@ -21,6 +21,7 @@ enum Pane {
     Shares,
     Mail,
     Camera,
+    Farm,
     Mcp,
     Backup,
     Maintenance,
@@ -36,7 +37,7 @@ impl Pane {
         } else {
             v.push(Pane::Offline);
         }
-        v.extend([Pane::Shares, Pane::Mail, Pane::Camera, Pane::Mcp, Pane::Backup, Pane::Maintenance, Pane::Search, Pane::About]);
+        v.extend([Pane::Shares, Pane::Mail, Pane::Camera, Pane::Farm, Pane::Mcp, Pane::Backup, Pane::Maintenance, Pane::Search, Pane::About]);
         v
     }
 
@@ -49,6 +50,7 @@ impl Pane {
             Pane::Shares => "Freigaben",
             Pane::Mail => "E-Mail",
             Pane::Camera => "Kameras",
+            Pane::Farm => "Betrieb",
             Pane::Mcp => "KI-Zugang",
             Pane::Backup => "Datensicherung",
             Pane::Maintenance => "Wartung",
@@ -66,6 +68,7 @@ impl Pane {
             Pane::Shares => "link",
             Pane::Mail => "email",
             Pane::Camera => "video",
+            Pane::Farm => "sprout",
             Pane::Mcp => "lock",
             Pane::Backup => "save",
             Pane::Maintenance => "rotate",
@@ -104,6 +107,7 @@ pub fn Settings() -> impl IntoView {
                             Pane::Shares => view! { <SharesPane /> }.into_any(),
                             Pane::Mail => view! { <crate::components::mail::MailSection /> }.into_any(),
                             Pane::Camera => view! { <crate::components::blink::BlinkSection /> }.into_any(),
+                            Pane::Farm => view! { <crate::components::farm::FarmSection /> }.into_any(),
                             Pane::Mcp => view! { <crate::components::mcp::McpSection /> }.into_any(),
                             Pane::Backup => view! { <BackupSection /> }.into_any(),
                             Pane::Maintenance => view! { <MaintenancePane /> }.into_any(),
@@ -320,7 +324,7 @@ fn SearchTips() -> impl IntoView {
         <ul class="small tips">
             <li><code>"rechnung strom"</code>" – alle Wörter müssen vorkommen, das letzte auch als Wortanfang"</li>
             <li><code>"\"kaution 1500\""</code>" – genaue Wortfolge"</li>
-            <li><code>"title:vertrag"</code>" – nur im Titel (auch: tags:, filename:, content:)"</li>
+            <li><code>"title:vertrag"</code>" – nur im Titel (auch: tags:, filename:, content:, farm:)"</li>
             <li><code>"versicherung -kfz"</code>" – Wort ausschließen"</li>
             <li><code>"miete OR pacht"</code>" – eines von beiden"</li>
             <li>"Tippfehler werden automatisch toleriert, wenn es keine exakten Treffer gibt."</li>

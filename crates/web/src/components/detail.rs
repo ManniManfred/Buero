@@ -44,7 +44,7 @@ fn open_document(c: Ctx, s: &DocumentSummary, url: &str) {
     });
 }
 
-fn save(c: Ctx, id: i64, upd: DocumentUpdate, detail: RwSignal<Option<DocumentDetail>>) {
+pub(crate) fn save(c: Ctx, id: i64, upd: DocumentUpdate, detail: RwSignal<Option<DocumentDetail>>) {
     spawn_local(async move {
         match c.api.send::<_, DocumentSummary>("PATCH", &format!("/api/documents/{id}"), &upd).await {
             Ok(s) => {
@@ -395,6 +395,7 @@ fn DetailBody(
 
             <div class="field-label">"Tags"</div>
             <TagEditor id=id detail=detail />
+            <crate::components::farm::FarmEditor id=id detail=detail />
 
             <crate::components::links::LinksSection id=id title=s.title.clone() />
 

@@ -105,7 +105,7 @@ pub async fn dashboard(State(st): State<AppState>) -> AppResult<Json<Dashboard>>
     }))
 }
 
-async fn briefs(pool: &sqlx::SqlitePool, order: &str) -> AppResult<Vec<DocumentBrief>> {
+pub(crate) async fn briefs(pool: &sqlx::SqlitePool, order: &str) -> AppResult<Vec<DocumentBrief>> {
     let rows: Vec<(i64, String, String, String, i64, i64)> = sqlx::query_as(&format!(
         "SELECT id, title, extension, mime, size, created_at FROM documents {order}"
     ))

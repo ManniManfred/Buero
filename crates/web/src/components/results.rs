@@ -36,7 +36,7 @@ pub fn Results() -> impl IntoView {
                             }
                         } />
                 </div>
-                <For each=move || c.results.get() key=|d| (d.id, d.updated_at, d.extract_status.clone(), d.snippet.clone(), d.collection_ids.clone(), d.tag_ids.clone(), d.parent_id, d.child_count) let:doc>
+                <For each=move || c.results.get() key=|d| (d.id, d.updated_at, d.extract_status.clone(), d.snippet.clone(), d.collection_ids.clone(), d.tag_ids.clone(), d.farm_ids.clone(), d.parent_id, d.child_count) let:doc>
                     <ResultRow doc=doc />
                 </For>
                 <Show when=move || (c.results.with(|r| r.len()) as u64) < c.total.get()>
@@ -67,6 +67,7 @@ fn ResultRow(doc: DocumentSummary) -> impl IntoView {
     let kind = doc.kind.clone();
     let collections = doc.collection_ids.clone();
     let tags = doc.tag_ids.clone();
+    let farm = doc.farm_ids.clone();
     let snippet = doc.snippet.clone();
     let drop_target = RwSignal::new(false);
     let parent = doc.parent_id.map(|p| (p, doc.parent_title.clone().unwrap_or_default()));
@@ -177,6 +178,7 @@ fn ResultRow(doc: DocumentSummary) -> impl IntoView {
                                 }>"#"{move || tag().map(|t| t.name).unwrap_or_default()}</span>
                         }
                     }).collect_view()}
+                    <crate::components::farm::FarmRowChips ids=farm />
                 </div>
                 {(child_count > 0).then(|| view! { <crate::components::links::ChildToggle id=id count=child_count /> })}
             </div>

@@ -59,9 +59,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   - Deutsche Wortstämme (`Rechnungen` findet `Rechnung`), Umlaute egal (`kundigung` = `Kündigung`, `kuendigung` = `Kündigung`)
   - Zusammengeschriebene Namen werden zerlegt: `versiegelte flächen` findet `VersiegelteFlaechen`, `rechnung 2024` findet `Rechnung2024`
   - Automatisch tippfehlertolerant, wenn es keine exakten Treffer gibt
-  - Phrasen `"kaution 1500"`, Ausschluss `-kfz`, `OR`, Feldsuche `title:`, `tags:`, `filename:`, `content:`
+  - Phrasen `"kaution 1500"`, Ausschluss `-kfz`, `OR`, Feldsuche `title:`, `tags:`, `filename:`, `content:` (und `farm:` für Schläge und Tiere)
   - Treffer-Ausschnitte mit Hervorhebung
-  - Durchsucht Titel, Dateiname, Notiz, Tags, Sammlungsnamen und Inhalt (unterschiedlich gewichtet)
+  - Durchsucht Titel, Dateiname, Notiz, Tags, Schläge und Tiere, Sammlungsnamen und Inhalt (unterschiedlich gewichtet)
   - Kombinierbar mit Filtern (Sammlung, Tags, Dateiart, „Eingang“) und Sortierung
 - **Offline im Browser**: Einzelne Dokumente („Offline speichern“ in der
   Detailansicht) oder ganze Sammlungen samt Untersammlungen (✎ → „Offline
@@ -158,6 +158,28 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Die Sammlungsauswahl eines Schlüssels ist ein aufklappbarer Baum mit Suchfeld.
 - **Datensicherung**: Backup als tar-Archiv herunterladen und wieder einspielen,
   direkt in der Oberfläche.
+- **Landwirtschaft: Schläge und Tiere** (Einstellungen → Betrieb, standardmäßig
+  aus): Dokumente lassen sich **Schlägen** (Feldstücke mit Feldblock/FLIK,
+  Fläche und Kultur) und **Tieren** (Ohrmarke, Tierart/Rasse, Geschlecht,
+  Geburtsdatum) zuordnen – z. B. Bodenproben und Lieferscheine einem Schlag,
+  Tierarztrechnungen und Pässe einem Tier. Ein Dokument kann zu beliebig vielen
+  gehören. Zuordnen in der Detailansicht (Name oder Ohrmarke eintippen, Neues
+  wird auf Nachfrage angelegt), per Mehrfachauswahl oder per Drag & Drop auf
+  den Eintrag in der Seitenleiste. Dort erscheinen „Schläge“ und „Tiere“ zum
+  Filtern (mehrere = UND, kombinierbar mit Suche, Sammlung und Tags; ab mehr als
+  acht Einträgen mit Suchfeld, Adresse z. B. `#/?bezug=3,7`). Die Suche findet
+  Dokumente auch über Name und Nummer, Ohrmarken auch ohne Leerzeichen
+  (`DE0123456789`), Feldsuche `farm:`. Abgegebene Schläge und abgegangene Tiere
+  bleiben mit ihren Dokumenten erhalten, verschwinden aber aus der Seitenleiste.
+  Verwaltung (anlegen, bearbeiten, löschen, Gesamtfläche) unter
+  Einstellungen → Betrieb; die API liegt unter `/api/farm`.
+  Die **Betriebs-Übersicht** („Betrieb“ in der Seitenleiste, `#/betrieb`)
+  zeigt Schläge, Gesamtfläche und Fläche je Kultur, den Tierbestand je Art
+  (weiblich, männlich, kastriert, unter einem Jahr), Schläge und Tiere ohne
+  Dokumente (Klick filtert die Liste), die zuletzt zugeordneten Dokumente und
+  neue Dokumente der letzten 30 Tage ohne Schlag oder Tier – diese lassen sich
+  direkt auf einen Eintrag in der Seitenleiste ziehen. Daten:
+  `GET /api/farm/dashboard`.
 - **Kamera-Aufnahmen auf Zuruf** (Blink): Ein Aufruf vom Handy (oder einem
   anderen Gerät) lässt einen Helfer im Heimnetz die Live-Ansicht einer Blink-Kamera kurz aufnehmen – Länge
   einstellbar, Standard 10 Sekunden – und legt das Video in einer wählbaren

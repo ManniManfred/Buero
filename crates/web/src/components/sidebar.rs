@@ -149,7 +149,9 @@ pub fn Sidebar() -> impl IntoView {
         c.collection.track();
         c.unfiled.track();
         c.dashboard.track();
+        c.farm_dashboard.track();
         c.kind.track();
+        c.farm_filter.track();
         if prev.is_some() {
             c.sidebar_open.set(false);
         }
@@ -159,6 +161,7 @@ pub fn Sidebar() -> impl IntoView {
         c.collection.set(None);
         c.unfiled.set(false);
         c.tag_filter.set(Vec::new());
+        c.farm_filter.set(Vec::new());
         c.kind.set(String::new());
     };
     let select_unfiled = move |_| {
@@ -181,10 +184,18 @@ pub fn Sidebar() -> impl IntoView {
                 </span>
             </div>
             <nav>
-                <div class="nav-item" class:active=move || c.dashboard.get() on:click=move |_| c.dashboard.set(true)
+                <div class="nav-item" class:active=move || c.dashboard.get() && !c.farm_dashboard.get()
+                    on:click=move |_| { c.farm_dashboard.set(false); c.dashboard.set(true); }
                     title="Speicherplatz und Kennzahlen">
                     <span class="label"><Icon name="dashboard" />"Übersicht"</span>
                 </div>
+                <Show when=move || c.features.with(|f| f.farm)>
+                    <div class="nav-item" class:active=move || c.dashboard.get() && c.farm_dashboard.get()
+                        on:click=move |_| { c.farm_dashboard.set(true); c.dashboard.set(true); }
+                        title="Flächen, Tierbestand und Dokumente des Betriebs">
+                        <span class="label"><Icon name="sprout" />"Betrieb"</span>
+                    </div>
+                </Show>
                 <div class="nav-item" class:active=move || !c.dashboard.get() && c.collection.get().is_none() && !c.unfiled.get()
                     on:click=select_all>
                     <span class="label"><Icon name="layers" />"Alle Dokumente"</span>
@@ -257,6 +268,8 @@ pub fn Sidebar() -> impl IntoView {
                     <TagFilterChip tag=t />
                 </For>
             </div>
+
+            <crate::components::farm::FarmSidebar />
 
             <div class="section-head"><span>"Dateiart"</span></div>
             <div class="kinds">

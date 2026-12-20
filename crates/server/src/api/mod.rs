@@ -20,7 +20,8 @@ mod blink;
 mod branding;
 pub(crate) mod backup;
 mod collections;
-mod dashboard;
+pub(crate) mod dashboard;
+pub(crate) mod farm;
 pub(crate) mod links;
 mod mail;
 mod mcp;
@@ -64,6 +65,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::patch(collections::update).delete(collections::delete),
         )
         .route("/api/tags", get(tags::list).post(tags::create))
+        .route("/api/farm", get(farm::list).post(farm::create))
+        .route("/api/farm/enabled", axum::routing::put(farm::set_enabled))
+        .route("/api/farm/dashboard", get(farm::dashboard))
+        .route("/api/farm/{id}", axum::routing::patch(farm::update).delete(farm::delete))
         .route("/api/tags/{id}", axum::routing::patch(tags::update).delete(tags::delete))
         .route("/api/shares", get(shares::list).post(shares::create))
         .route("/api/shares/{id}", axum::routing::delete(shares::delete))

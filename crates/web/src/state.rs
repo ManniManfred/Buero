@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::{Collection, DocumentSummary, Features, ListResponse, Stats, Tag};
+use shared::{Collection, DocumentSummary, FarmObject, Features, ListResponse, Stats, Tag};
 
 use crate::api::Api;
 
@@ -45,6 +45,8 @@ pub struct Ctx {
     pub api: Api,
     pub collections: RwSignal<Vec<Collection>>,
     pub tags: RwSignal<Vec<Tag>>,
+    /// Landwirtschaft: Schläge und Tiere (auch abgegebene)
+    pub farm: RwSignal<Vec<FarmObject>>,
     pub stats: RwSignal<Stats>,
 
     pub query: RwSignal<String>,
@@ -52,6 +54,8 @@ pub struct Ctx {
     /// Bei gewählter Sammlung auch Dokumente aus Untersammlungen zeigen
     pub include_sub: RwSignal<bool>,
     pub tag_filter: RwSignal<Vec<i64>>,
+    /// Filter nach Schlägen bzw. Tieren (UND-verknüpft)
+    pub farm_filter: RwSignal<Vec<i64>>,
     pub kind: RwSignal<String>,
     pub unfiled: RwSignal<bool>,
     pub sort: RwSignal<String>,
@@ -70,6 +74,8 @@ pub struct Ctx {
     pub show_settings: RwSignal<bool>,
     /// Übersicht (Dashboard) statt der Dokumentliste
     pub dashboard: RwSignal<bool>,
+    /// Bei `dashboard`: die Betriebs-Übersicht (Schläge und Tiere) statt der allgemeinen
+    pub farm_dashboard: RwSignal<bool>,
     /// Desktop-Client: Ergebnis der Update-Suche
     pub update: RwSignal<Option<crate::components::update::UpdateInfo>>,
     pub update_dismissed: RwSignal<bool>,
@@ -107,11 +113,13 @@ impl Ctx {
             api: Api::new(),
             collections: RwSignal::new(Vec::new()),
             tags: RwSignal::new(Vec::new()),
+            farm: RwSignal::new(Vec::new()),
             stats: RwSignal::new(Stats::default()),
             query: RwSignal::new(String::new()),
             collection: RwSignal::new(None),
             include_sub: RwSignal::new(false),
             tag_filter: RwSignal::new(Vec::new()),
+            farm_filter: RwSignal::new(Vec::new()),
             kind: RwSignal::new(String::new()),
             unfiled: RwSignal::new(false),
             sort: RwSignal::new(String::new()),
@@ -127,6 +135,7 @@ impl Ctx {
             toast: RwSignal::new(None),
             show_settings: RwSignal::new(false),
             dashboard: RwSignal::new(false),
+            farm_dashboard: RwSignal::new(false),
             update: RwSignal::new(None),
             update_dismissed: RwSignal::new(false),
             refresh: RwSignal::new(0),
@@ -180,7 +189,24 @@ impl Ctx {
                     c.features.set(v);
                 }
             }
+            if c.features.get_untracked().farm {
+                c.load_farm().await;
+            }
         });
+    }
+
+    /// Schläge und Tiere neu laden
+    pub async fn load_farm(&self) {
+        if let Ok(v) = self.api.get::<Vec<FarmObject>>("/api/farm").await {
+            if v != self.farm.get_untracked() {
+                self.farm.set(v);
+            }
+        }
+    }
+
+    /// Name eines Schlags bzw. Tiers (mit Nummer)
+    pub fn farm_label(&self, id: i64) -> String {
+        self.farm.with_untracked(|v| v.iter().find(|o| o.id == id).map(FarmObject::label)).unwrap_or_default()
     }
 
     fn query_string(&self, offset: usize) -> String {
@@ -208,13 +234,17 @@ impl Ctx {
                 tags.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(",")
             ));
         }
+        let farm = self.farm_filter.get_untracked();
+        if !farm.is_empty() {
+            parts.push(format!("farm={}", farm.iter().map(i64::to_string).collect::<Vec<_>>().join(",")));
+        }
         let k = self.kind.get_untracked();
         if !k.is_empty() {
             parts.push(format!("kind={k}"));
         }
         // Beim Stöbern erscheinen Unterdokumente unter ihrem Dokument; bei
-        // Suche oder Filter nach Dateiart/Tag einzeln
-        if q.trim().is_empty() && k.is_empty() && tags.is_empty() {
+        // Suche oder Filter nach Dateiart/Tag/Schlag/Tier einzeln
+        if q.trim().is_empty() && k.is_empty() && tags.is_empty() && farm.is_empty() {
             parts.push("hide_children=true".into());
         }
         if self.unfiled.get_untracked() {

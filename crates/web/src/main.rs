@@ -231,6 +231,7 @@ fn Main() -> impl IntoView {
         c.collection.track();
         c.include_sub.track();
         c.tag_filter.track();
+        c.farm_filter.track();
         c.kind.track();
         c.unfiled.track();
         c.sort.track();
@@ -257,6 +258,7 @@ fn Main() -> impl IntoView {
     Effect::new(move |prev: Option<()>| {
         c.collection.track();
         c.tag_filter.track();
+        c.farm_filter.track();
         c.kind.track();
         c.unfiled.track();
         c.query.track();
@@ -329,7 +331,11 @@ fn Main() -> impl IntoView {
             <Sidebar />
             <main class="main">
                 <Show when=move || !c.dashboard.get()
-                    fallback=|| view! { <crate::components::dashboard::DashboardView /> }>
+                    fallback=move || if c.farm_dashboard.get() {
+                        view! { <crate::components::farm_dashboard::FarmDashboardView /> }.into_any()
+                    } else {
+                        view! { <crate::components::dashboard::DashboardView /> }.into_any()
+                    }>
                     <Toolbar />
                     <Results />
                 </Show>

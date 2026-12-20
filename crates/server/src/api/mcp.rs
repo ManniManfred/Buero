@@ -702,6 +702,7 @@ async fn search(st: &AppState, lock: &Access, args: &Value) -> Result<Value, Str
         direct: false,
         hide_children: false,
         tags: int(args, "tag_id").into_iter().collect(),
+        farm: Vec::new(),
         kind: string(args, "kind"),
         unfiled: args.get("unfiled").and_then(Value::as_bool).unwrap_or(false),
         exclude_collections: lock.locked_roots.clone(),
