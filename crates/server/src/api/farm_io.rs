@@ -42,9 +42,9 @@ const MAX_ROWS: usize = 20_000;
 // Datei lesen
 // ---------------------------------------------------------------------------
 
-struct Table {
-    format: String,
-    rows: Vec<Vec<String>>,
+pub(super) struct Table {
+    pub(super) format: String,
+    pub(super) rows: Vec<Vec<String>>,
 }
 
 /// UTF-8 (mit oder ohne BOM), sonst Windows-1252 (ältere Excel- und HI-Tier-Ausgaben)
@@ -91,7 +91,7 @@ fn detect_delimiter(text: &str) -> char {
 }
 
 /// CSV nach RFC 4180 (Anführungszeichen, verdoppelte Anführungszeichen, Zeilenumbrüche in Feldern)
-fn parse_csv(text: &str, delim: char) -> Vec<Vec<String>> {
+pub(super) fn parse_csv(text: &str, delim: char) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut field = String::new();
@@ -367,7 +367,7 @@ fn parse_number(s: &str) -> Option<f64> {
 }
 
 /// Datum: `JJJJ-MM-TT`, `TT.MM.JJJJ`, `T.M.JJ`, `JJJJMMTT` (Uhrzeit dahinter wird ignoriert)
-fn parse_date(s: &str) -> Option<String> {
+pub(super) fn parse_date(s: &str) -> Option<String> {
     let s = s.trim().split([' ', 'T']).next().unwrap_or("").trim();
     let iso = if s.contains('.') {
         let mut p = s.split('.');
@@ -526,7 +526,7 @@ impl Patch {
 }
 
 /// Für den Abgleich: Ohrmarken und Feldblöcke ohne Leerzeichen, groß
-fn key_number(s: &str) -> String {
+pub(super) fn key_number(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_uppercase).collect()
 }
 
@@ -605,13 +605,13 @@ fn summary(i: &FarmObjectInput) -> String {
 }
 
 /// Was mit einer Zeile geschieht (geplant)
-enum Plan {
+pub(super) enum Plan {
     New(FarmObjectInput),
     Update(i64, FarmObjectInput),
 }
 
 /// Datei gegen den vorhandenen Bestand abgleichen
-fn plan(table: &Table, kind_param: Option<&str>, existing: &[FarmObject]) -> AppResult<(FarmImport, Vec<Option<Plan>>)> {
+pub(super) fn plan(table: &Table, kind_param: Option<&str>, existing: &[FarmObject]) -> AppResult<(FarmImport, Vec<Option<Plan>>)> {
     let Some(header) = find_header(&table.rows) else {
         return Err(AppError::bad_request(
             "Keine bekannten Spalten gefunden. Erwartet wird eine Überschriftenzeile, z. B. „Name“, „Ohrmarke“, \
@@ -773,10 +773,14 @@ pub async fn import(State(st): State<AppState>, Query(q): Query<ImportQuery>, bo
     let existing = list(State(st.clone())).await?.0;
     let kind = q.kind.as_deref().map(str::trim).filter(|k| !k.is_empty());
     let (mut result, plans) = plan(&table, kind, &existing)?;
-    if q.apply.as_deref() != Some("1") {
-        return Ok(Json(result));
+    if q.apply.as_deref() == Some("1") {
+        apply(&st, &mut result, plans).await?;
     }
+    Ok(Json(result))
+}
 
+/// Geplante Änderungen speichern (eine Transaktion) und den Suchindex nachziehen
+pub(super) async fn apply(st: &AppState, result: &mut FarmImport, plans: Vec<Option<Plan>>) -> AppResult<()> {
     let mut tx = st.pool.begin().await?;
     let mut changed = Vec::new();
     for (row, plan) in result.rows.iter_mut().zip(plans) {
@@ -833,7 +837,7 @@ pub async fn import(State(st): State<AppState>, Query(q): Query<ImportQuery>, bo
     docs.dedup();
     st.reindex(&docs).await?;
     result.applied = true;
-    Ok(Json(result))
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

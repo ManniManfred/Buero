@@ -925,3 +925,4 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 .offline-list { list-style: none; padding: 0; margin: 0 0 10px; }
 .offline-list li { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
 .actions button.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.farm-hit { margin-bottom: 14px; }

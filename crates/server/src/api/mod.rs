@@ -22,6 +22,7 @@ pub(crate) mod backup;
 mod collections;
 pub(crate) mod dashboard;
 pub(crate) mod farm;
+mod farm_hit;
 mod farm_io;
 pub(crate) mod links;
 mod mail;
@@ -71,6 +72,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/farm/dashboard", get(farm::dashboard))
         .route("/api/farm/import", post(farm_io::import).layer(DefaultBodyLimit::max(farm_io::MAX_IMPORT)))
         .route("/api/farm/export/{kind}", get(farm_io::export))
+        .route("/api/farm/hit", get(farm_hit::get_settings).put(farm_hit::put_settings))
+        .route("/api/farm/hit/fetch", post(farm_hit::fetch))
         .route("/api/farm/export-link/{kind}", post(farm_io::export_link))
         .route("/api/farm/{id}", axum::routing::patch(farm::update).delete(farm::delete))
         .route("/api/tags/{id}", axum::routing::patch(tags::update).delete(tags::delete))

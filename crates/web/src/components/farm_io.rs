@@ -7,7 +7,7 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::{FarmImport, FarmImportRow, FARM_ANIMAL, FARM_FIELD};
+use shared::{FarmImport, FarmImportRow, HitFetch, HitSettings, HitSettingsInput, FARM_ANIMAL, FARM_FIELD};
 
 use crate::api::is_desktop;
 use crate::icons::Icon;
@@ -46,15 +46,17 @@ pub fn FarmExchange() -> impl IntoView {
     let preview = RwSignal::new(None::<FarmImport>);
     let busy = RwSignal::new(false);
     let show = RwSignal::new("changes");
+    // Woher die Vorschau stammt: "file" oder "hit"
+    let source = RwSignal::new("file");
+    // HI-Tier: PIN nur für diese Sitzung (wenn nicht gespeichert) und Zeitraum
+    let hit_pin = RwSignal::new(String::new());
+    let hit_since = RwSignal::new(String::new());
 
     let file = move || input.get_untracked().and_then(|i| i.files()).and_then(|f| f.get(0));
-    let run = move |apply: bool| {
-        let Some(f) = file() else { return };
-        let k = kind.get_untracked();
-        busy.set(true);
+    // Antwort von Vorschau bzw. Übernahme verarbeiten
+    let handle = move |res: Result<FarmImport, String>| {
         spawn_local(async move {
-            let path = format!("/api/farm/import?kind={k}&apply={}", if apply { 1 } else { 0 });
-            match c.api.post_file::<FarmImport>(&path, &f).await {
+            match res {
                 Ok(r) if r.applied => {
                     let mut parts = Vec::new();
                     if r.created > 0 {
@@ -73,6 +75,7 @@ pub fn FarmExchange() -> impl IntoView {
                     if let Some(i) = input.get_untracked() {
                         i.set_value("");
                     }
+                    let _ = hit_pin.try_set(String::new());
                     c.farm_tab.set(tab.into());
                 }
                 Ok(r) => {
@@ -90,6 +93,29 @@ pub fn FarmExchange() -> impl IntoView {
             let _ = busy.try_set(false);
         });
     };
+    let run = move |apply: bool| {
+        let Some(f) = file() else { return };
+        let k = kind.get_untracked();
+        busy.set(true);
+        source.set("file");
+        spawn_local(async move {
+            let path = format!("/api/farm/import?kind={k}&apply={}", if apply { 1 } else { 0 });
+            handle(c.api.post_file::<FarmImport>(&path, &f).await);
+        });
+    };
+    let run_hit = move |apply: bool| {
+        let body = HitFetch { pin: hit_pin.get_untracked(), since: hit_since.get_untracked(), apply };
+        busy.set(true);
+        source.set("hit");
+        if !apply {
+            if let Some(i) = input.get_untracked() {
+                i.set_value("");
+            }
+            file_name.set(String::new());
+            show.set("changes");
+        }
+        spawn_local(async move { handle(c.api.send::<_, FarmImport>("POST", "/api/farm/hit/fetch", &body).await) });
+    };
     let on_file = move |_| {
         let Some(f) = file() else { return };
         file_name.set(f.name());
@@ -99,6 +125,7 @@ pub fn FarmExchange() -> impl IntoView {
     };
     let reset = move || {
         preview.set(None);
+        hit_pin.set(String::new());
         file_name.set(String::new());
         kind.set(String::new());
         if let Some(i) = input.get_untracked() {
@@ -117,7 +144,7 @@ pub fn FarmExchange() -> impl IntoView {
                     "zugeordnete Dokumente bleiben erhalten."
                 </p>
                 <ul class="muted small farm-sources">
-                    <li><strong>"HI-Tier"</strong>": Bestandsregister als CSV herunterladen (Ohrmarke/LOM, Geburtsdatum, Geschlecht, Rasse, Abgang)"</li>
+                    <li><strong>"HI-Tier"</strong>": Bestandsregister als CSV herunterladen (Ohrmarke/LOM, Geburtsdatum, Geschlecht, Rasse, Abgang) – oder unten direkt abrufen"</li>
                     <li><strong>"Agrarantrag"</strong>": Flächen- bzw. Schlagverzeichnis als CSV oder Excel (Schlag-Nr., Name, Feldblock/FLIK, Fläche, Kultur bzw. Nutzcode)"</li>
                     <li><strong>"Herden- und Ackerschlagprogramme"</strong>": deren CSV- bzw. Excel-Export"</li>
                     <li><strong>"Diese Anwendung"</strong>": die Dateien von „Herunterladen“ rechts, z. B. nach dem Bearbeiten in Excel"</li>
@@ -161,6 +188,8 @@ pub fn FarmExchange() -> impl IntoView {
             </div>
         </div>
 
+        <HitCard busy=busy pin=hit_pin since=hit_since fetch=Callback::new(move |_| run_hit(false)) />
+
         {move || preview.get().map(|r| {
             let what = if r.kind == FARM_FIELD { "Schläge" } else { "Tiere" };
             let changes = r.created + r.updated;
@@ -175,7 +204,8 @@ pub fn FarmExchange() -> impl IntoView {
                     <div class="farm-table-head">
                         <h3>{format!("Vorschau: {what}")}<span class="muted small">{format!(" · {}", r.format)}</span></h3>
                         <div class="button-row">
-                            <button class="primary" disabled=move || busy.get() || changes == 0 on:click=move |_| run(true)>
+                            <button class="primary" disabled=move || busy.get() || changes == 0
+                                on:click=move |_| if source.get_untracked() == "hit" { run_hit(true) } else { run(true) }>
                                 {if changes == 0 { "Nichts zu übernehmen".to_string() } else { format!("{changes} übernehmen") }}
                             </button>
                             <button on:click=move |_| reset()>"Abbrechen"</button>
@@ -233,5 +263,150 @@ pub fn FarmExchange() -> impl IntoView {
                 </div>
             }
         })}
+    }
+}
+
+/// Betriebsnummer gegliedert: `276091311400001` → `09 131 140 0001`
+fn format_bnr(bnr: &str) -> String {
+    match bnr.strip_prefix("276") {
+        Some(n) if n.len() == 12 => format!("{} {} {} {}", &n[..2], &n[2..5], &n[5..8], &n[8..]),
+        _ => bnr.to_string(),
+    }
+}
+
+/// HI-Tier: Zugang einrichten und Bestandsregister abrufen (Vorschau wie beim Datei-Import)
+#[component]
+fn HitCard(busy: RwSignal<bool>, pin: RwSignal<String>, since: RwSignal<String>, fetch: Callback<()>) -> impl IntoView {
+    let c = ctx();
+    let settings = RwSignal::new(None::<HitSettings>);
+    let editing = RwSignal::new(false);
+    // Formular
+    let bnr = RwSignal::new(String::new());
+    let mbn = RwSignal::new(String::new());
+    let new_pin = RwSignal::new(String::new());
+    let save_pin = RwSignal::new(false);
+    let test = RwSignal::new(false);
+
+    let fill = move |s: &HitSettings| {
+        bnr.set(format_bnr(&s.bnr));
+        mbn.set(if s.mbn.is_empty() { "0".into() } else { s.mbn.clone() });
+        new_pin.set(String::new());
+        save_pin.set(s.has_pin);
+        test.set(s.test);
+        since.set(s.last_sync.clone().unwrap_or_default());
+    };
+    spawn_local(async move {
+        match c.api.get::<HitSettings>("/api/farm/hit").await {
+            Ok(s) => {
+                fill(&s);
+                let _ = editing.try_set(s.bnr.is_empty());
+                let _ = settings.try_set(Some(s));
+            }
+            Err(e) => c.notify(e, true),
+        }
+    });
+    let save = move || {
+        let had = settings.with_untracked(|s| s.as_ref().is_some_and(|s| s.has_pin));
+        let p = new_pin.get_untracked();
+        let pin_change = match (save_pin.get_untracked(), p.trim().is_empty()) {
+            (true, false) => Some(p.clone()),
+            (false, _) if had => Some(String::new()),
+            _ => None,
+        };
+        let body = HitSettingsInput { bnr: bnr.get_untracked(), mbn: mbn.get_untracked(), pin: pin_change, test: test.get_untracked() };
+        spawn_local(async move {
+            match c.api.send::<_, HitSettings>("PUT", "/api/farm/hit", &body).await {
+                Ok(s) => {
+                    // nicht gespeicherte PIN gilt für die Abrufe dieser Sitzung
+                    if !s.has_pin && !p.trim().is_empty() {
+                        pin.set(p);
+                    }
+                    fill(&s);
+                    settings.set(Some(s));
+                    editing.set(false);
+                }
+                Err(e) => c.notify(e, true),
+            }
+        });
+    };
+    let has_pin = move || settings.with(|s| s.as_ref().is_some_and(|s| s.has_pin));
+
+    view! {
+        <div class="card dash-card farm-hit">
+            <h3><Icon name="paw" />"HI-Tier: Bestandsregister abrufen"</h3>
+            <p class="muted small">
+                "Holt den Rinderbestand direkt aus der HI-Tier-Datenbank (Ohrmarke, Geburtsdatum, Geschlecht, Rasse, Abgänge) "
+                "und zeigt wie beim Datei-Import erst eine Vorschau. Angemeldet wird mit Betriebsnummer, Mitbenutzerkennung und PIN "
+                "wie auf hi-tier.de. Eigene Namen, Notizen und Tierarten bleiben erhalten."
+            </p>
+            {move || match (settings.get(), editing.get()) {
+                (None, _) => view! { <p class="muted small">"Lade…"</p> }.into_any(),
+                (Some(_), true) => view! {
+                    <form class="farm-form" on:submit=move |ev| { ev.prevent_default(); save(); }>
+                        <div class="farm-form-grid">
+                            <label>"Betriebsnummer"
+                                <input type="text" inputmode="numeric" required placeholder="z. B. 09 123 456 7890" autocomplete="off"
+                                    prop:value=move || bnr.get() on:input=move |ev| bnr.set(event_target_value(&ev)) />
+                            </label>
+                            <label>"Mitbenutzerkennung"
+                                <input type="text" inputmode="numeric" placeholder="0" autocomplete="off"
+                                    prop:value=move || mbn.get() on:input=move |ev| mbn.set(event_target_value(&ev)) />
+                            </label>
+                            <label>"PIN"
+                                <input type="password" autocomplete="new-password"
+                                    placeholder=move || if has_pin() { "gespeichert – leer lassen zum Behalten" } else { "" }
+                                    prop:value=move || new_pin.get() on:input=move |ev| new_pin.set(event_target_value(&ev)) />
+                            </label>
+                        </div>
+                        <label class="check small">
+                            <input type="checkbox" prop:checked=move || save_pin.get() on:change=move |ev| save_pin.set(event_target_checked(&ev)) />
+                            "PIN auf dem Server speichern (sonst bei jedem Abruf eingeben). Wer Zugriff auf diese Anwendung hat, kann dann den Bestand abrufen."
+                        </label>
+                        <label class="check small">
+                            <input type="checkbox" prop:checked=move || test.get() on:change=move |ev| test.set(event_target_checked(&ev)) />
+                            "HI-Tier-Testsystem statt Produktion"
+                        </label>
+                        <div class="button-row">
+                            <button type="submit" class="primary">"Speichern"</button>
+                            <Show when=move || settings.with(|s| s.as_ref().is_some_and(|s| !s.bnr.is_empty()))>
+                                <button type="button" on:click=move |_| { if let Some(s) = settings.get_untracked() { fill(&s); } editing.set(false); }>"Abbrechen"</button>
+                            </Show>
+                        </div>
+                        <p class="muted small">
+                            "HI-Tier erlaubt die Nutzung der Schnittstelle nach Registrierung: unterschriebene Nutzungsvereinbarung an "
+                            <code>"technik@hi-tier.de"</code>" (siehe hi-tier.de → Entwicklung → REST-Service)."
+                        </p>
+                    </form>
+                }.into_any(),
+                (Some(s), false) => view! {
+                    <p class="small">
+                        "Betrieb "<strong>{format_bnr(&s.bnr)}</strong>
+                        {format!(" · Mitbenutzer {}", if s.mbn.is_empty() { "0" } else { &s.mbn })}
+                        {s.test.then_some(" · Testsystem")}
+                        {s.last_sync.as_deref().map(|d| format!(" · zuletzt übernommen am {}", crate::util::format_date(d)))}
+                        " "<button class="link small" on:click=move |_| editing.set(true)>"Ändern"</button>
+                    </p>
+                    <div class="farm-form-grid">
+                        {(!s.has_pin).then(|| view! {
+                            <label class="small">"PIN"
+                                <input type="password" autocomplete="current-password"
+                                    prop:value=move || pin.get() on:input=move |ev| pin.set(event_target_value(&ev)) />
+                            </label>
+                        })}
+                        <label class="small" title="Leer: nur die Tiere, die heute im Betrieb stehen. Mit Datum: auch Tiere, die seitdem abgegangen sind – sie werden als abgegangen markiert.">
+                            "Abgänge einbeziehen seit"
+                            <input type="date" prop:value=move || since.get() on:input=move |ev| since.set(event_target_value(&ev)) />
+                        </label>
+                    </div>
+                    <p class="muted small">"Ohne Datum kommt nur der heutige Bestand. Mit Datum auch die Tiere, die seitdem abgegangen sind (verkauft, geschlachtet, verendet) – sie werden als abgegangen markiert."</p>
+                    <div class="button-row">
+                        <button class="primary" disabled=move || busy.get() || (!has_pin() && pin.with(|p| p.trim().is_empty()))
+                            on:click=move |_| fetch.run(())>
+                            <Icon name="download" class="sm" />{move || if busy.get() { "Rufe ab …" } else { "Bestand abrufen" }}
+                        </button>
+                    </div>
+                }.into_any(),
+            }}
+        </div>
     }
 }

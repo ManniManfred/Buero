@@ -1112,3 +1112,46 @@ pub struct FarmImport {
     /// `false` = nur Vorschau, nichts gespeichert
     pub applied: bool,
 }
+
+/// Zugang zu HI-Tier (`GET /api/farm/hit`); die PIN wird nie ausgeliefert
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HitSettings {
+    /// Betriebsnummer, 15-stellig (leer = nicht eingerichtet)
+    pub bnr: String,
+    /// Mitbenutzerkennung, i. d. R. „0“
+    pub mbn: String,
+    /// PIN ist gespeichert
+    pub has_pin: bool,
+    /// Testsystem statt Produktion
+    pub test: bool,
+    /// Letzter übernommener Abruf (`JJJJ-MM-TT`)
+    pub last_sync: Option<String>,
+}
+
+/// Zugang ändern (`PUT /api/farm/hit`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HitSettingsInput {
+    #[serde(default)]
+    pub bnr: String,
+    #[serde(default)]
+    pub mbn: String,
+    /// `None` = gespeicherte PIN behalten, `""` = löschen, sonst speichern
+    #[serde(default)]
+    pub pin: Option<String>,
+    #[serde(default)]
+    pub test: bool,
+}
+
+/// Bestandsregister abrufen (`POST /api/farm/hit/fetch`): Vorschau oder Übernahme
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HitFetch {
+    /// PIN für diesen Abruf; leer = gespeicherte verwenden
+    #[serde(default)]
+    pub pin: String,
+    /// Abgänge seit diesem Tag einbeziehen (`JJJJ-MM-TT`); leer = nur der heutige Bestand
+    #[serde(default)]
+    pub since: String,
+    /// `false` = nur Vorschau
+    #[serde(default)]
+    pub apply: bool,
+}

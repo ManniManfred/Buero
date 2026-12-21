@@ -189,6 +189,18 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Schläge am Namen; leere Zellen ändern nichts. Herunterladen als CSV für Excel
   (lässt sich bearbeitet wieder einlesen). API: `POST /api/farm/import?kind=field|animal&apply=0|1`
   (Datei als Anfragekörper), `GET /api/farm/export/{field|animal}`.
+  **HI-Tier direkt**: Unter Import/Export lässt sich der Rinderbestand ohne
+  Umweg über eine Datei aus HI-Tier abrufen (REST-Schnittstelle v2,
+  Bestandsregister `#BESTREG`): Betriebsnummer, Mitbenutzerkennung und PIN
+  eintragen (die PIN wahlweise auf dem Server speichern oder bei jedem Abruf
+  eingeben, wahlweise Testsystem). Ohne Datum kommt der heutige Bestand, mit
+  Datum auch die seitdem abgegangenen Tiere (werden als abgegangen markiert;
+  vorbelegt mit dem Tag der letzten Übernahme). Danach dieselbe Vorschau wie
+  beim Datei-Import. Eigene Namen, Notizen und Tierarten bleiben erhalten.
+  HI-Tier setzt für die Nutzung der Schnittstelle eine Registrierung voraus
+  (Nutzungsvereinbarung an technik@hi-tier.de). Der Server braucht Zugang zu
+  `www.hi-tier.de` (und den gleichwertigen `www1`–`www4`). API:
+  `GET`/`PUT /api/farm/hit`, `POST /api/farm/hit/fetch`.
   Die **Betriebs-Übersicht** (Reiter „Übersicht“, `#/betrieb`)
   zeigt Schläge, Gesamtfläche und Fläche je Kultur, den Tierbestand je Art
   (weiblich, männlich, kastriert, unter einem Jahr), Schläge und Tiere ohne
