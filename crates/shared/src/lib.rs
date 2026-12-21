@@ -1075,3 +1075,101 @@ pub struct FarmDashboard {
     pub unassigned: Vec<DocumentBrief>,
     pub unassigned_count: i64,
 }
+
+/// Was ein Import mit einer Zeile macht bzw. gemacht hat
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct FarmImportRow {
+    /// Zeile in der Datei (ab 1, Kopfzeile mitgezählt)
+    pub line: usize,
+    /// `new`, `update`, `same` oder `error`
+    pub action: String,
+    /// Vorhandener Schlag bzw. vorhandenes Tier (bei `update` und `same`)
+    pub id: Option<i64>,
+    pub name: String,
+    pub number: String,
+    /// Kurzinfo bzw. geänderte Felder („Fläche 2,5 → 2,75“)
+    pub details: String,
+    /// Fehler oder Hinweis (z. B. unbekanntes Geschlecht)
+    pub message: String,
+}
+
+/// Ergebnis von `POST /api/farm/import` (Vorschau oder Übernahme)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct FarmImport {
+    /// [`FARM_FIELD`] oder [`FARM_ANIMAL`] (erkannt oder vorgegeben)
+    pub kind: String,
+    /// Erkanntes Format, z. B. „CSV (Semikolon)“ oder „Excel“
+    pub format: String,
+    /// Erkannte Spalten: „Spalte in der Datei → Feld“
+    pub columns: Vec<String>,
+    /// Spalten, mit denen nichts geschieht
+    pub ignored: Vec<String>,
+    pub rows: Vec<FarmImportRow>,
+    pub created: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    pub failed: usize,
+    /// `false` = nur Vorschau, nichts gespeichert
+    pub applied: bool,
+}
+
+/// Zugang zu HI-Tier (`GET /api/farm/hit`); die PIN wird nie ausgeliefert
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HitSettings {
+    /// Betriebsnummer, 15-stellig (leer = nicht eingerichtet)
+    pub bnr: String,
+    /// Mitbenutzerkennung, i. d. R. „0“
+    pub mbn: String,
+    /// PIN ist gespeichert
+    pub has_pin: bool,
+    /// Testsystem statt Produktion
+    pub test: bool,
+    /// Letzter übernommener Abruf (`JJJJ-MM-TT`)
+    pub last_sync: Option<String>,
+    /// Täglich automatisch abrufen und übernehmen (braucht gespeicherte PIN)
+    pub auto: bool,
+    /// Ab dieser Stunde (deutsche Zeit, 0–23)
+    pub auto_hour: i64,
+    /// Letzter automatischer Abruf (Unix-Zeit)
+    pub auto_last_run: Option<i64>,
+    /// Fehler des letzten automatischen Abrufs (leer = erfolgreich)
+    pub auto_error: String,
+    /// Ergebnis des letzten automatischen Abrufs, z. B. „2 neu, 1 geändert“
+    pub auto_result: String,
+}
+
+/// Zugang ändern (`PUT /api/farm/hit`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HitSettingsInput {
+    #[serde(default)]
+    pub bnr: String,
+    #[serde(default)]
+    pub mbn: String,
+    /// `None` = gespeicherte PIN behalten, `""` = löschen, sonst speichern
+    #[serde(default)]
+    pub pin: Option<String>,
+    #[serde(default)]
+    pub test: bool,
+    #[serde(default)]
+    pub auto: bool,
+    #[serde(default = "default_auto_hour")]
+    pub auto_hour: i64,
+}
+
+fn default_auto_hour() -> i64 {
+    5
+}
+
+/// Bestandsregister abrufen (`POST /api/farm/hit/fetch`): Vorschau oder Übernahme
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HitFetch {
+    /// PIN für diesen Abruf; leer = gespeicherte verwenden
+    #[serde(default)]
+    pub pin: String,
+    /// Abgänge seit diesem Tag einbeziehen (`JJJJ-MM-TT`); leer = nur der heutige Bestand
+    #[serde(default)]
+    pub since: String,
+    /// `false` = nur Vorschau
+    #[serde(default)]
+    pub apply: bool,
+}

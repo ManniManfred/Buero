@@ -137,3 +137,22 @@ mod flag_tests {
         assert!(!serde_json::from_str::<P>("{}").unwrap().download);
     }
 }
+
+/// Abstand der deutschen Zeit (Europe/Berlin) zu UTC in Sekunden: MEZ +1 h,
+/// MESZ +2 h (letzter Sonntag im März 01:00 UTC bis letzter Sonntag im Oktober 01:00 UTC)
+pub fn berlin_offset(ts: i64) -> i64 {
+    let year: i64 = fmt_date(ts)[..4].parse().unwrap_or(1970);
+    // letzter Sonntag eines Monats, 01:00 UTC
+    let last_sunday = |month: u32| {
+        let last = date_to_ts(&format!("{year:04}-{month:02}-31")).unwrap_or(0);
+        let weekday = (last.div_euclid(86_400) + 4).rem_euclid(7); // 0 = Sonntag (1.1.1970 war Donnerstag)
+        last - weekday * 86_400 + 3_600
+    };
+    if ts >= last_sunday(3) && ts < last_sunday(10) { 7_200 } else { 3_600 }
+}
+
+/// Deutsche Ortszeit: (`JJJJ-MM-TT`, Stunde)
+pub fn berlin_date_hour(ts: i64) -> (String, i64) {
+    let local = ts + berlin_offset(ts);
+    (fmt_date(local), local.rem_euclid(86_400) / 3_600)
+}

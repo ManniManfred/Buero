@@ -4,6 +4,7 @@
 //! Landwirtschaft: Schläge (Feldstücke) und Tiere. Dokumente werden ihnen
 //! zugeordnet wie Tags (`farm_ids` bzw. `add_farm` / `remove_farm` an den
 //! Dokument-Endpunkten); die Liste lässt sich danach filtern (`farm=…`).
+//! Import und Export: [`super::farm_io`].
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -60,6 +61,13 @@ const SELECT: &str = "SELECT o.id, o.kind, o.name, o.number, o.area, o.crop, o.s
      o.archived, (SELECT COUNT(*) FROM document_farm df WHERE df.object_id = o.id) AS document_count \
      FROM farm_objects o";
 
+/// Hektar mit Dezimalkomma und höchstens zwei Nachkommastellen: „2,5“
+pub(crate) fn format_area(a: f64) -> String {
+    let s = format!("{a:.2}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    s.replace('.', ",")
+}
+
 pub async fn enabled(st: &AppState) -> bool {
     sqlx::query_scalar::<_, bool>("SELECT enabled FROM farm_settings WHERE id = 1")
         .fetch_optional(&st.pool)
@@ -83,7 +91,7 @@ async fn get_one(st: &AppState, id: i64) -> AppResult<FarmObject> {
 }
 
 /// Eingaben prüfen und vereinheitlichen
-fn clean(mut i: FarmObjectInput) -> AppResult<FarmObjectInput> {
+pub(crate) fn clean(mut i: FarmObjectInput) -> AppResult<FarmObjectInput> {
     if i.kind != FARM_FIELD && i.kind != FARM_ANIMAL {
         return Err(AppError::bad_request("Unbekannte Art (erwartet „field“ oder „animal“)"));
     }

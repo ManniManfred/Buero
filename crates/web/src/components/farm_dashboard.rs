@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Manfred Roßkamp
 
-//! Betriebs-Übersicht (`#/betrieb`): Flächen je Kultur, Tierbestand, Schläge
-//! und Tiere ohne Dokumente, zuletzt zugeordnete und neue, noch nicht
+//! Bereich „Betrieb“ (`#/betrieb`) mit den Reitern Übersicht, Schläge, Tiere
+//! und Import/Export. Die Übersicht zeigt Flächen je Kultur, Tierbestand,
+//! Schläge und Tiere ohne Dokumente, zuletzt zugeordnete und neue, noch nicht
 //! zugeordnete Dokumente. Fest aufgebaut; jede Karte ist eine eigene
 //! Komponente.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::{DocumentBrief, FarmDashboard, FarmDocument, FarmObject};
+use shared::{DocumentBrief, FarmDashboard, FarmDocument, FarmObject, FARM_ANIMAL, FARM_FIELD};
 
 use crate::components::farm::{details, format_area, icon};
 use crate::icons::{Icon, KindIcon};
@@ -30,25 +31,26 @@ fn or_unknown(s: &str) -> String {
     if s.trim().is_empty() { "Ohne Angabe".into() } else { s.to_string() }
 }
 
+/// Bereich „Betrieb“ (`#/betrieb/…`): Übersicht, Schläge, Tiere sowie
+/// Import und Export – jeweils ein Reiter.
 #[component]
 pub fn FarmDashboardView() -> impl IntoView {
     let c = ctx();
-    let data = RwSignal::new(None::<Result<FarmDashboard, String>>);
-    let load = move || {
-        spawn_local(async move {
-            let r = c.api.get::<FarmDashboard>("/api/farm/dashboard").await;
-            let _ = data.try_set(Some(r));
-        });
+    let enabled = move || c.features.with(|f| f.farm);
+    let tab = move || c.farm_tab.get();
+    // Reiter; `kind`: dahinter die Zahl der aktiven Schläge bzw. Tiere
+    let tab_button = move |id: &'static str, label: &'static str, icon_name: &'static str, kind: Option<&'static str>| {
+        let count = move |kind: &'static str| c.farm.with(|v| v.iter().filter(|o| o.kind == kind && !o.archived).count());
+        view! {
+            <button role="tab" class:active=move || c.farm_tab.get() == id on:click=move |_| c.farm_tab.set(id.to_string())>
+                <Icon name=icon_name class="sm" />{label}
+                {kind.map(|k| view! { <span class="tab-count">{move || count(k)}</span> })}
+            </button>
+        }
     };
-    // Neu laden, wenn sich Dokumente oder Schläge/Tiere ändern (z. B. Zuordnung in der Detailansicht)
-    Effect::new(move |_| {
-        c.refresh.track();
-        c.farm.track();
-        load();
-    });
 
     view! {
-        <div class="dashboard">
+        <div class="dashboard farm-area">
             <div class="dashboard-head">
                 <button class="icon mobile-only" title="Sammlungen und Filter" aria-label="Sammlungen und Filter"
                     on:click=move |_| c.sidebar_open.set(true)>
@@ -59,40 +61,103 @@ pub fn FarmDashboardView() -> impl IntoView {
                     <Icon name="search" />
                 </button>
                 <h2>"Betrieb"</h2>
-                <button on:click=move |_| { load(); c.load_meta(); } title="Aktualisieren">
+                <button on:click=move |_| { c.reload(); c.load_meta(); } title="Aktualisieren">
                     <Icon name="history" /><span class="btn-text">"Aktualisieren"</span>
                 </button>
             </div>
-            <Show when=move || !c.features.with(|f| f.farm)>
-                <p class="muted">"Schläge und Tiere sind ausgeschaltet. Einschalten unter Einstellungen → Betrieb."</p>
+            <Show when=enabled fallback=move || view! {
+                <div class="card dash-card">
+                    <h3>"Schläge und Tiere sind ausgeschaltet"</h3>
+                    <p class="muted small">"Einschalten unter Einstellungen → Betrieb. Danach lassen sich hier Schläge und Tiere anlegen, "
+                        "aus anderen Programmen übernehmen und ihre Dokumente überblicken."</p>
+                    <div class="button-row">
+                        <button on:click=move |_| c.show_settings.set(true)><Icon name="settings" class="sm" />"Einstellungen öffnen"</button>
+                    </div>
+                </div>
+            }>
+                <div class="tabs farm-tabs" role="tablist">
+                    {tab_button("", "Übersicht", "dashboard", None)}
+                    {tab_button("schlaege", "Schläge", "sprout", Some(FARM_FIELD))}
+                    {tab_button("tiere", "Tiere", "paw", Some(FARM_ANIMAL))}
+                    {tab_button("austausch", "Import / Export", "exchange", None)}
+                </div>
+                {move || match tab().as_str() {
+                    "schlaege" => view! { <crate::components::farm::FarmTable kind=FARM_FIELD /> }.into_any(),
+                    "tiere" => view! { <crate::components::farm::FarmTable kind=FARM_ANIMAL /> }.into_any(),
+                    "austausch" => view! { <crate::components::farm_io::FarmExchange /> }.into_any(),
+                    _ => view! { <FarmOverview /> }.into_any(),
+                }}
             </Show>
-            {move || match data.get() {
-                None => view! { <p class="muted">"Lade…"</p> }.into_any(),
-                Some(Err(e)) => view! { <p class="error-text">{e}</p> }.into_any(),
-                Some(Ok(d)) if d.fields == 0 && d.animals == 0 && d.archived_fields == 0 && d.archived_animals == 0 => view! {
-                    <div class="card dash-card">
-                        <h3>"Noch keine Schläge und Tiere"</h3>
-                        <p class="muted small">
-                            "Lege sie in der Seitenleiste mit + an oder ausführlich (Fläche, Kultur, Ohrmarke …) unter "
-                            "Einstellungen → Betrieb. Danach zeigt diese Übersicht Flächen, Tierbestand und Dokumente."
-                        </p>
-                        <div class="button-row">
-                            <button on:click=move |_| c.show_settings.set(true)><Icon name="settings" class="sm" />"Einstellungen öffnen"</button>
-                        </div>
-                    </div>
-                }.into_any(),
-                Some(Ok(d)) => view! {
-                    <Tiles d=d.clone() />
-                    <div class="dash-grid">
-                        <CropsCard d=d.clone() />
-                        <AnimalsCard d=d.clone() />
-                        <WithoutDocsCard d=d.clone() />
-                        <RecentCard docs=d.recent.clone() />
-                        <UnassignedCard docs=d.unassigned.clone() count=d.unassigned_count />
-                    </div>
-                }.into_any(),
-            }}
         </div>
+    }
+}
+
+/// Reiter „Übersicht“: Flächen, Tierbestand, Lücken und neue Dokumente
+#[component]
+fn FarmOverview() -> impl IntoView {
+    let c = ctx();
+    let data = RwSignal::new(None::<Result<FarmDashboard, String>>);
+    // Neu laden, wenn sich Dokumente oder Schläge/Tiere ändern (z. B. Zuordnung in der Detailansicht)
+    Effect::new(move |_| {
+        c.refresh.track();
+        c.farm.track();
+        spawn_local(async move {
+            let r = c.api.get::<FarmDashboard>("/api/farm/dashboard").await;
+            let _ = data.try_set(Some(r));
+        });
+    });
+
+    // Stand des täglichen HI-Tier-Abrufs
+    let hit_line = move || {
+        c.hit.with(|h| {
+            let h = h.as_ref().filter(|h| h.auto)?;
+            let at = h.auto_last_run?;
+            Some((crate::util::format_ts(at), h.auto_error.clone(), h.auto_result.clone()))
+        })
+    };
+
+    view! {
+        {move || hit_line().map(|(at, err, res)| view! {
+            <p class="small hit-auto-status farm-hit-line">
+                <Icon name="paw" class="sm" />
+                {format!("HI-Tier täglich: zuletzt {at}")}
+                {if err.is_empty() {
+                    view! { <span class="muted">{format!(" – {res}")}</span> }.into_any()
+                } else {
+                    view! { <span class="error-text">{format!(" – fehlgeschlagen: {}", err.trim_start_matches("HI-Tier: "))}</span> }.into_any()
+                }}
+                <button class="link small" on:click=move |_| c.farm_tab.set("austausch".into())>"Einstellungen"</button>
+            </p>
+        })}
+        {move || match data.get() {
+            None => view! { <p class="muted">"Lade…"</p> }.into_any(),
+            Some(Err(e)) => view! { <p class="error-text">{e}</p> }.into_any(),
+            Some(Ok(d)) if d.fields == 0 && d.animals == 0 && d.archived_fields == 0 && d.archived_animals == 0 => view! {
+                <div class="card dash-card">
+                    <h3>"Noch keine Schläge und Tiere"</h3>
+                    <p class="muted small">
+                        "Lege sie in den Reitern „Schläge“ und „Tiere“ an oder übernimm sie aus einer Datei – "
+                        "z. B. dem Bestandsregister aus HI-Tier oder dem Flächenverzeichnis aus dem Agrarantrag. "
+                        "Danach zeigt diese Übersicht Flächen, Tierbestand und Dokumente."
+                    </p>
+                    <div class="button-row">
+                        <button on:click=move |_| c.farm_tab.set("schlaege".into())><Icon name="sprout" class="sm" />"Schläge anlegen"</button>
+                        <button on:click=move |_| c.farm_tab.set("tiere".into())><Icon name="paw" class="sm" />"Tiere anlegen"</button>
+                        <button on:click=move |_| c.farm_tab.set("austausch".into())><Icon name="exchange" class="sm" />"Aus Datei übernehmen"</button>
+                    </div>
+                </div>
+            }.into_any(),
+            Some(Ok(d)) => view! {
+                <Tiles d=d.clone() />
+                <div class="dash-grid">
+                    <CropsCard d=d.clone() />
+                    <AnimalsCard d=d.clone() />
+                    <WithoutDocsCard d=d.clone() />
+                    <RecentCard docs=d.recent.clone() />
+                    <UnassignedCard docs=d.unassigned.clone() count=d.unassigned_count />
+                </div>
+            }.into_any(),
+        }}
     }
 }
 

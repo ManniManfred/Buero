@@ -40,6 +40,12 @@ pub struct ShareTarget {
     pub name: String,
 }
 
+/// localStorage: Zeitpunkt des HI-Tier-Fehlers, dessen Hinweis weggeklickt wurde
+pub const HIT_DISMISSED_KEY: &str = "buero.hit_dismissed";
+
+/// Reiter im Bereich „Betrieb“ (Teil der Adresse `#/betrieb/<reiter>`)
+pub const FARM_TABS: [&str; 3] = ["schlaege", "tiere", "austausch"];
+
 #[derive(Clone, Copy)]
 pub struct Ctx {
     pub api: Api,
@@ -76,6 +82,10 @@ pub struct Ctx {
     pub dashboard: RwSignal<bool>,
     /// Bei `dashboard`: die Betriebs-Übersicht (Schläge und Tiere) statt der allgemeinen
     pub farm_dashboard: RwSignal<bool>,
+    /// Reiter im Bereich „Betrieb“: [`FARM_TABS`] (leer = Übersicht)
+    pub farm_tab: RwSignal<String>,
+    /// HI-Tier-Zugang samt Stand des täglichen Abrufs (nur bei eingeschaltetem Betrieb)
+    pub hit: RwSignal<Option<shared::HitSettings>>,
     /// Desktop-Client: Ergebnis der Update-Suche
     pub update: RwSignal<Option<crate::components::update::UpdateInfo>>,
     pub update_dismissed: RwSignal<bool>,
@@ -136,6 +146,8 @@ impl Ctx {
             show_settings: RwSignal::new(false),
             dashboard: RwSignal::new(false),
             farm_dashboard: RwSignal::new(false),
+            farm_tab: RwSignal::new(String::new()),
+            hit: RwSignal::new(None),
             update: RwSignal::new(None),
             update_dismissed: RwSignal::new(false),
             refresh: RwSignal::new(0),
@@ -166,6 +178,14 @@ impl Ctx {
             },
             std::time::Duration::from_millis(if error { 6000 } else { 3000 }),
         );
+    }
+
+    /// Bereich „Betrieb“ mit einem Reiter öffnen ([`FARM_TABS`], leer = Übersicht)
+    pub fn open_farm(&self, tab: &str) {
+        self.show_settings.set(false);
+        self.farm_tab.set(tab.to_string());
+        self.farm_dashboard.set(true);
+        self.dashboard.set(true);
     }
 
     pub fn reload(&self) {
@@ -202,6 +222,30 @@ impl Ctx {
                 self.farm.set(v);
             }
         }
+        self.load_hit().await;
+    }
+
+    /// Stand des HI-Tier-Abrufs (für den Hinweis bei Fehlern)
+    pub async fn load_hit(&self) {
+        if let Ok(v) = self.api.get::<shared::HitSettings>("/api/farm/hit").await {
+            if self.hit.with_untracked(|h| h.as_ref() != Some(&v)) {
+                self.hit.set(Some(v));
+            }
+        }
+    }
+
+    /// Fehler des letzten täglichen HI-Tier-Abrufs, solange er nicht weggeklickt ist:
+    /// (Zeitpunkt, Meldung)
+    pub fn hit_problem(&self) -> Option<(i64, String)> {
+        if !self.features.with(|f| f.farm) {
+            return None;
+        }
+        self.hit.with(|h| {
+            let h = h.as_ref()?;
+            let at = h.auto_last_run?;
+            let dismissed = crate::api::load(HIT_DISMISSED_KEY).and_then(|v| v.parse::<i64>().ok());
+            (h.auto && !h.auto_error.is_empty() && dismissed != Some(at)).then(|| (at, h.auto_error.clone()))
+        })
     }
 
     /// Name eines Schlags bzw. Tiers (mit Nummer)

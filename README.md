@@ -158,8 +158,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Die Sammlungsauswahl eines Schlüssels ist ein aufklappbarer Baum mit Suchfeld.
 - **Datensicherung**: Backup als tar-Archiv herunterladen und wieder einspielen,
   direkt in der Oberfläche.
-- **Landwirtschaft: Schläge und Tiere** (Einstellungen → Betrieb, standardmäßig
-  aus): Dokumente lassen sich **Schlägen** (Feldstücke mit Feldblock/FLIK,
+- **Landwirtschaft: Schläge und Tiere** (Bereich „Betrieb“; einschalten unter
+  Einstellungen → Betrieb, standardmäßig aus): Dokumente lassen sich **Schlägen** (Feldstücke mit Feldblock/FLIK,
   Fläche und Kultur) und **Tieren** (Ohrmarke, Tierart/Rasse, Geschlecht,
   Geburtsdatum) zuordnen – z. B. Bodenproben und Lieferscheine einem Schlag,
   Tierarztrechnungen und Pässe einem Tier. Ein Dokument kann zu beliebig vielen
@@ -171,9 +171,47 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Dokumente auch über Name und Nummer, Ohrmarken auch ohne Leerzeichen
   (`DE0123456789`), Feldsuche `farm:`. Abgegebene Schläge und abgegangene Tiere
   bleiben mit ihren Dokumenten erhalten, verschwinden aber aus der Seitenleiste.
-  Verwaltung (anlegen, bearbeiten, löschen, Gesamtfläche) unter
-  Einstellungen → Betrieb; die API liegt unter `/api/farm`.
-  Die **Betriebs-Übersicht** („Betrieb“ in der Seitenleiste, `#/betrieb`)
+  Eingeschaltet wird unter Einstellungen → Betrieb; verwaltet wird im eigenen
+  **Bereich „Betrieb“** in der Navigation mit den Reitern Übersicht, Schläge,
+  Tiere und Import/Export (`#/betrieb`, `#/betrieb/schlaege`, `#/betrieb/tiere`,
+  `#/betrieb/austausch`). Schläge und Tiere stehen dort als Tabelle (suchen,
+  nach jeder Spalte sortieren, anlegen, bearbeiten, löschen, Gesamtfläche);
+  die API liegt unter `/api/farm`.
+  **Import/Export**: Schläge und Tiere aus CSV (Semikolon, Komma oder Tab;
+  UTF-8 oder Windows-1252) oder Excel/OpenDocument übernehmen – die Spalten
+  werden an den Überschriften erkannt, passend z. B. für den
+  Bestandsregister-Auszug aus **HI-Tier** (LOM, Geburtsdatum, Geschlecht 1/2,
+  Rasse, Abgangsdatum), das Flächen- bzw. Schlagverzeichnis aus dem
+  **Agrarantrag** (Schlag-Nr., Name, FLIK, Fläche in ha/a/m², Kultur oder
+  Nutzcode) und den Export von Herden- und Ackerschlagprogrammen. Erst zeigt
+  eine Vorschau, was neu angelegt, geändert oder wegen Fehlern übersprungen
+  wird, dann wird übernommen. Tiere werden an der Ohrmarke wiedererkannt,
+  Schläge am Namen; leere Zellen ändern nichts. Herunterladen als CSV für Excel
+  (lässt sich bearbeitet wieder einlesen). API: `POST /api/farm/import?kind=field|animal&apply=0|1`
+  (Datei als Anfragekörper), `GET /api/farm/export/{field|animal}`.
+  **HI-Tier direkt**: Unter Import/Export lässt sich der Rinderbestand ohne
+  Umweg über eine Datei aus HI-Tier abrufen (REST-Schnittstelle v2,
+  Bestandsregister `#BESTREG`): Betriebsnummer, Mitbenutzerkennung und PIN
+  eintragen (die PIN wahlweise auf dem Server speichern oder bei jedem Abruf
+  eingeben, wahlweise Testsystem). Ohne Datum kommt der heutige Bestand, mit
+  Datum auch die seitdem abgegangenen Tiere (werden als abgegangen markiert;
+  vorbelegt mit dem Tag der letzten Übernahme). Danach dieselbe Vorschau wie
+  beim Datei-Import. Eigene Namen, Notizen und Tierarten bleiben erhalten.
+  **Täglich automatisch** (nur mit gespeicherter PIN): ab einer wählbaren
+  Uhrzeit (deutsche Zeit, Sommer-/Winterzeit berücksichtigt) einmal am Tag
+  abrufen und ohne Vorschau übernehmen – Abgänge seit dem letzten übernommenen
+  Abruf eingeschlossen. Ergebnis bzw. Fehler des letzten Laufs stehen unter
+  Import/Export. Ist HI-Tier nicht erreichbar, wird stündlich erneut versucht;
+  lehnt HI-Tier die Anmeldung ab, erst am nächsten Tag (damit die PIN nicht
+  gesperrt wird). Scheitert ein täglicher Lauf, erscheint über jeder Ansicht
+  ein Hinweis (wegklickbar, verschwindet auch nach dem nächsten erfolgreichen
+  Lauf) und „Betrieb“ in der Seitenleiste bekommt einen roten Punkt; die
+  Betriebs-Übersicht zeigt Zeitpunkt und Ergebnis des letzten Laufs.
+  HI-Tier setzt für die Nutzung der Schnittstelle eine Registrierung voraus
+  (Nutzungsvereinbarung an technik@hi-tier.de). Der Server braucht Zugang zu
+  `www.hi-tier.de` (und den gleichwertigen `www1`–`www4`). API:
+  `GET`/`PUT /api/farm/hit`, `POST /api/farm/hit/fetch`.
+  Die **Betriebs-Übersicht** (Reiter „Übersicht“, `#/betrieb`)
   zeigt Schläge, Gesamtfläche und Fläche je Kultur, den Tierbestand je Art
   (weiblich, männlich, kastriert, unter einem Jahr), Schläge und Tiere ohne
   Dokumente (Klick filtert die Liste), die zuletzt zugeordneten Dokumente und

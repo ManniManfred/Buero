@@ -330,6 +330,7 @@ fn Main() -> impl IntoView {
             class:has-player=move || player::player().doc.get().is_some()>
             <Sidebar />
             <main class="main">
+                <crate::components::farm_io::HitNotice />
                 <Show when=move || !c.dashboard.get()
                     fallback=move || if c.farm_dashboard.get() {
                         view! { <crate::components::farm_dashboard::FarmDashboardView /> }.into_any()

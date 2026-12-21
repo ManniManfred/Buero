@@ -150,6 +150,7 @@ pub fn Sidebar() -> impl IntoView {
         c.unfiled.track();
         c.dashboard.track();
         c.farm_dashboard.track();
+        c.farm_tab.track();
         c.kind.track();
         c.farm_filter.track();
         if prev.is_some() {
@@ -190,11 +191,25 @@ pub fn Sidebar() -> impl IntoView {
                     <span class="label"><Icon name="dashboard" />"Übersicht"</span>
                 </div>
                 <Show when=move || c.features.with(|f| f.farm)>
-                    <div class="nav-item" class:active=move || c.dashboard.get() && c.farm_dashboard.get()
-                        on:click=move |_| { c.farm_dashboard.set(true); c.dashboard.set(true); }
+                    <div class="nav-item" class:active=move || c.dashboard.get() && c.farm_dashboard.get() && c.farm_tab.with(String::is_empty)
+                        on:click=move |_| c.open_farm("")
                         title="Flächen, Tierbestand und Dokumente des Betriebs">
                         <span class="label"><Icon name="sprout" />"Betrieb"</span>
+                        <Show when=move || c.hit_problem().is_some()>
+                            <span class="warn-dot" title="Täglicher HI-Tier-Abruf fehlgeschlagen"></span>
+                        </Show>
                     </div>
+                    // Bereich „Betrieb“: Unterpunkte, solange er offen ist
+                    <Show when=move || c.dashboard.get() && c.farm_dashboard.get()>
+                        {[("schlaege", "Schläge", "sprout", Some(shared::FARM_FIELD)), ("tiere", "Tiere", "paw", Some(shared::FARM_ANIMAL)),
+                          ("austausch", "Import / Export", "exchange", None)]
+                            .into_iter().map(|(tab, label, icon, kind)| view! {
+                                <div class="nav-item small sub" class:active=move || c.farm_tab.get() == tab on:click=move |_| c.open_farm(tab)>
+                                    <span class="label"><Icon name=icon />{label}</span>
+                                    {kind.map(|k| view! { <span class="count">{move || c.farm.with(|v| v.iter().filter(|o| o.kind == k && !o.archived).count())}</span> })}
+                                </div>
+                            }).collect_view()}
+                    </Show>
                 </Show>
                 <div class="nav-item" class:active=move || !c.dashboard.get() && c.collection.get().is_none() && !c.unfiled.get()
                     on:click=select_all>

@@ -7,7 +7,7 @@
 //! Lesezeichen und Neuladen landen an derselben Stelle.
 //!
 //! Aufbau der Adresse (Teile in dieser Reihenfolge, alle optional):
-//! `#/uebersicht` bzw. `#/betrieb` (Betriebs-Übersicht) · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` ·
+//! `#/uebersicht` bzw. `#/betrieb[/schlaege|/tiere|/austausch]` (Bereich Betrieb) · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` ·
 //! `/text/<id>` · `/office/<id>` · `/tupfer/<id>` · `/noten/<id>` · `/diashow/<id>` · `/einstellungen` · `/scannen`,
 //! dahinter `?q=…&tags=1,2&bezug=3,4&art=pdf&sort=…&unter=1` (`bezug`: Schläge bzw. Tiere).
 
@@ -24,6 +24,8 @@ struct Route {
     dashboard: bool,
     /// Betriebs-Übersicht statt der allgemeinen (nur mit `dashboard`)
     farm_dashboard: bool,
+    /// Reiter im Bereich Betrieb (leer = Übersicht)
+    farm_tab: String,
     // Liste (in der Übersicht nicht Teil der Adresse)
     unfiled: bool,
     collection: Option<i64>,
@@ -51,6 +53,7 @@ impl Route {
         let mut r = Route {
             dashboard,
             farm_dashboard: dashboard && c.farm_dashboard.get(),
+            farm_tab: if dashboard && c.farm_dashboard.get() { c.farm_tab.get() } else { String::new() },
             doc: c.selected.get(),
             text: c.text_doc.get(),
             office: c.office_doc.get(),
@@ -114,6 +117,9 @@ impl Route {
         };
         if self.dashboard {
             seg(if self.farm_dashboard { "betrieb" } else { "uebersicht" }.into());
+            if self.farm_dashboard && !self.farm_tab.is_empty() {
+                seg(self.farm_tab.clone());
+            }
         }
         if self.unfiled {
             seg("eingang".into());
@@ -170,7 +176,7 @@ impl Route {
         let hash = hash.trim_start_matches('#');
         let (path, query) = hash.split_once('?').unwrap_or((hash, ""));
         let mut r = Route::default();
-        let mut parts = path.split('/').filter(|s| !s.is_empty());
+        let mut parts = path.split('/').filter(|s| !s.is_empty()).peekable();
         while let Some(p) = parts.next() {
             let mut id = || parts.next().and_then(|s| s.parse::<i64>().ok());
             match p {
@@ -178,6 +184,9 @@ impl Route {
                 "betrieb" => {
                     r.dashboard = true;
                     r.farm_dashboard = true;
+                    if let Some(tab) = parts.next_if(|t| crate::state::FARM_TABS.contains(t)) {
+                        r.farm_tab = tab.to_string();
+                    }
                 }
                 "eingang" => r.unfiled = true,
                 "einstellungen" => r.settings = true,
@@ -209,7 +218,7 @@ impl Route {
         }
         if r.dashboard {
             // Die Übersicht hat keine Liste: Filter in der Adresse gelten nicht
-            r = Route { dashboard: true, farm_dashboard: r.farm_dashboard, ..r.base_layers_only() };
+            r = Route { dashboard: true, farm_dashboard: r.farm_dashboard, farm_tab: r.farm_tab.clone(), ..r.base_layers_only() };
         }
         if r.collection.is_none() {
             r.include_sub = false;
@@ -256,6 +265,7 @@ impl Route {
         }
         if self.dashboard {
             set(c.farm_dashboard, &self.farm_dashboard);
+            set(c.farm_tab, &self.farm_tab);
         }
         set(c.dashboard, &self.dashboard);
         set(c.selected, &self.doc);

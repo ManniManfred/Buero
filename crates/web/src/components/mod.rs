@@ -5,6 +5,7 @@ pub mod activity;
 pub mod blink;
 pub mod farm;
 pub mod farm_dashboard;
+pub mod farm_io;
 pub mod dashboard;
 pub mod desktop;
 pub mod diashow;
