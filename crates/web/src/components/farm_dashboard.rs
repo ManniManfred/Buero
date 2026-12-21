@@ -107,7 +107,28 @@ fn FarmOverview() -> impl IntoView {
         });
     });
 
+    // Stand des täglichen HI-Tier-Abrufs
+    let hit_line = move || {
+        c.hit.with(|h| {
+            let h = h.as_ref().filter(|h| h.auto)?;
+            let at = h.auto_last_run?;
+            Some((crate::util::format_ts(at), h.auto_error.clone(), h.auto_result.clone()))
+        })
+    };
+
     view! {
+        {move || hit_line().map(|(at, err, res)| view! {
+            <p class="small hit-auto-status farm-hit-line">
+                <Icon name="paw" class="sm" />
+                {format!("HI-Tier täglich: zuletzt {at}")}
+                {if err.is_empty() {
+                    view! { <span class="muted">{format!(" – {res}")}</span> }.into_any()
+                } else {
+                    view! { <span class="error-text">{format!(" – fehlgeschlagen: {}", err.trim_start_matches("HI-Tier: "))}</span> }.into_any()
+                }}
+                <button class="link small" on:click=move |_| c.farm_tab.set("austausch".into())>"Einstellungen"</button>
+            </p>
+        })}
         {move || match data.get() {
             None => view! { <p class="muted">"Lade…"</p> }.into_any(),
             Some(Err(e)) => view! { <p class="error-text">{e}</p> }.into_any(),

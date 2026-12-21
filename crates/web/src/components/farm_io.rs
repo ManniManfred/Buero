@@ -304,6 +304,7 @@ fn HitCard(busy: RwSignal<bool>, pin: RwSignal<String>, since: RwSignal<String>,
             Ok(s) => {
                 fill(&s);
                 let _ = editing.try_set(s.bnr.is_empty());
+                c.hit.set(Some(s.clone()));
                 let _ = settings.try_set(Some(s));
             }
             Err(e) => c.notify(e, true),
@@ -334,6 +335,7 @@ fn HitCard(busy: RwSignal<bool>, pin: RwSignal<String>, since: RwSignal<String>,
                         pin.set(p);
                     }
                     fill(&s);
+                    c.hit.set(Some(s.clone()));
                     settings.set(Some(s));
                     editing.set(false);
                 }
@@ -451,5 +453,45 @@ fn HitCard(busy: RwSignal<bool>, pin: RwSignal<String>, since: RwSignal<String>,
                 }.into_any(),
             }}
         </div>
+    }
+}
+
+/// Hinweis über der Hauptansicht, wenn der tägliche HI-Tier-Abruf gescheitert
+/// ist – bis er weggeklickt wird oder ein späterer Abruf klappt. Lädt den
+/// Stand alle zehn Minuten neu, damit er auch bei offener Seite erscheint.
+#[component]
+pub fn HitNotice() -> impl IntoView {
+    let c = ctx();
+    let timer = set_interval_with_handle(
+        move || {
+            if c.features.get_untracked().farm {
+                spawn_local(async move { c.load_hit().await });
+            }
+        },
+        std::time::Duration::from_secs(600),
+    )
+    .ok();
+    on_cleanup(move || {
+        if let Some(t) = timer {
+            t.clear();
+        }
+    });
+    let problem = move || c.hit_problem();
+    view! {
+        {move || problem().map(|(at, msg)| view! {
+            <div class="hit-notice" role="alert">
+                <Icon name="paw" class="sm" />
+                <span class="grow">
+                    <strong>"HI-Tier: "</strong>
+                    {format!("Der tägliche Abruf am {} ist fehlgeschlagen – {}", crate::util::format_ts(at), msg.trim_start_matches("HI-Tier: "))}
+                </span>
+                <button class="link small" on:click=move |_| c.open_farm("austausch")>"Ansehen"</button>
+                <button class="icon" title="Hinweis ausblenden" aria-label="Hinweis ausblenden" on:click=move |_| {
+                    crate::api::save(crate::state::HIT_DISMISSED_KEY, Some(&at.to_string()));
+                    // Hinweis und Markierung in der Seitenleiste neu auswerten
+                    c.hit.update(|_| {});
+                }><Icon name="x" class="sm" /></button>
+            </div>
+        })}
     }
 }

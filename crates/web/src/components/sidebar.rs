@@ -195,6 +195,9 @@ pub fn Sidebar() -> impl IntoView {
                         on:click=move |_| c.open_farm("")
                         title="Flächen, Tierbestand und Dokumente des Betriebs">
                         <span class="label"><Icon name="sprout" />"Betrieb"</span>
+                        <Show when=move || c.hit_problem().is_some()>
+                            <span class="warn-dot" title="Täglicher HI-Tier-Abruf fehlgeschlagen"></span>
+                        </Show>
                     </div>
                     // Bereich „Betrieb“: Unterpunkte, solange er offen ist
                     <Show when=move || c.dashboard.get() && c.farm_dashboard.get()>

@@ -203,7 +203,10 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Abruf eingeschlossen. Ergebnis bzw. Fehler des letzten Laufs stehen unter
   Import/Export. Ist HI-Tier nicht erreichbar, wird stündlich erneut versucht;
   lehnt HI-Tier die Anmeldung ab, erst am nächsten Tag (damit die PIN nicht
-  gesperrt wird).
+  gesperrt wird). Scheitert ein täglicher Lauf, erscheint über jeder Ansicht
+  ein Hinweis (wegklickbar, verschwindet auch nach dem nächsten erfolgreichen
+  Lauf) und „Betrieb“ in der Seitenleiste bekommt einen roten Punkt; die
+  Betriebs-Übersicht zeigt Zeitpunkt und Ergebnis des letzten Laufs.
   HI-Tier setzt für die Nutzung der Schnittstelle eine Registrierung voraus
   (Nutzungsvereinbarung an technik@hi-tier.de). Der Server braucht Zugang zu
   `www.hi-tier.de` (und den gleichwertigen `www1`–`www4`). API:
