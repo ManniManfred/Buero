@@ -25,7 +25,7 @@ use super::farm::list;
 use super::farm_io::{apply, key_number, parse_csv, parse_date, plan, Table};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
-use crate::util::{fmt_date, now};
+use crate::util::{berlin_date_hour, now};
 
 /// Abgefragte Spalten des Bestandsregisters
 const COLUMNS: &str = "LOM;LOM_X;GEB_DATR;RASSE_X;GESCHL_X;DAT_EIN;TIER_EINX;DAT_AUS;TIER_AUSX";
@@ -41,14 +41,36 @@ struct Row {
     pin: String,
     test: bool,
     last_sync: Option<String>,
+    auto: bool,
+    auto_hour: i64,
+    auto_last_run: Option<i64>,
+    auto_error: String,
+    auto_result: String,
+    auto_retry: bool,
 }
 
 async fn load(st: &AppState) -> AppResult<Row> {
-    Ok(sqlx::query_as("SELECT bnr, mbn, pin, test, last_sync FROM farm_hit WHERE id = 1").fetch_one(&st.pool).await?)
+    Ok(sqlx::query_as(
+        "SELECT bnr, mbn, pin, test, last_sync, auto, auto_hour, auto_last_run, auto_error, auto_result, auto_retry \
+         FROM farm_hit WHERE id = 1",
+    )
+    .fetch_one(&st.pool)
+    .await?)
 }
 
 fn settings(r: &Row) -> HitSettings {
-    HitSettings { bnr: r.bnr.clone(), mbn: r.mbn.clone(), has_pin: !r.pin.is_empty(), test: r.test, last_sync: r.last_sync.clone() }
+    HitSettings {
+        bnr: r.bnr.clone(),
+        mbn: r.mbn.clone(),
+        has_pin: !r.pin.is_empty(),
+        test: r.test,
+        last_sync: r.last_sync.clone(),
+        auto: r.auto,
+        auto_hour: r.auto_hour,
+        auto_last_run: r.auto_last_run,
+        auto_error: r.auto_error.clone(),
+        auto_result: r.auto_result.clone(),
+    }
 }
 
 /// Betriebsnummer vereinheitlichen: 12 Ziffern (z. B. „09 123 456 7890“) bekommen „276“ davor
@@ -73,15 +95,33 @@ pub async fn put_settings(State(st): State<AppState>, Json(i): Json<HitSettingsI
     if !mbn.chars().all(|c| c.is_ascii_digit()) {
         return Err(AppError::bad_request("Mitbenutzerkennung besteht nur aus Ziffern (i. d. R. 0)"));
     }
-    sqlx::query("UPDATE farm_hit SET bnr = ?, mbn = ?, test = ? WHERE id = 1")
+    if !(0..24).contains(&i.auto_hour) {
+        return Err(AppError::bad_request("Stunde bitte zwischen 0 und 23"));
+    }
+    let pin_stored = match &i.pin {
+        Some(p) => !p.trim().is_empty(),
+        None => !load(&st).await?.pin.is_empty(),
+    };
+    if i.auto && (!pin_stored || bnr.is_empty()) {
+        return Err(AppError::bad_request("Für den täglichen Abruf müssen Betriebsnummer und PIN gespeichert sein"));
+    }
+    let mut tx = st.pool.begin().await?;
+    sqlx::query("UPDATE farm_hit SET bnr = ?, mbn = ?, test = ?, auto = ?, auto_hour = ? WHERE id = 1")
         .bind(&bnr)
         .bind(mbn)
         .bind(i.test)
-        .execute(&st.pool)
+        .bind(i.auto)
+        .bind(i.auto_hour)
+        .execute(&mut *tx)
         .await?;
-    if let Some(pin) = i.pin {
-        sqlx::query("UPDATE farm_hit SET pin = ? WHERE id = 1").bind(pin.trim()).execute(&st.pool).await?;
+    if let Some(pin) = &i.pin {
+        // Neue Zugangsdaten: ein gescheiterter Versuch von früher zählt nicht mehr
+        sqlx::query("UPDATE farm_hit SET pin = ?, auto_error = '', auto_retry = 0 WHERE id = 1")
+            .bind(pin.trim())
+            .execute(&mut *tx)
+            .await?;
     }
+    tx.commit().await?;
     Ok(Json(settings(&load(&st).await?)))
 }
 
@@ -235,19 +275,120 @@ pub async fn fetch(State(st): State<AppState>, Json(f): Json<HitFetch>) -> AppRe
     } else {
         Some(parse_date(since).ok_or_else(|| AppError::bad_request("Ungültiges Datum"))?)
     };
+    Ok(Json(sync(&st, &r, &pin, since.as_deref(), f.apply).await?))
+}
 
-    let csv = fetch_register(&st, &r, &pin, since.as_deref()).await?;
+/// Register holen, mit dem Bestand abgleichen und ggf. übernehmen
+async fn sync(st: &AppState, r: &Row, pin: &str, since: Option<&str>, apply_it: bool) -> AppResult<FarmImport> {
+    let csv = fetch_register(st, r, pin, since).await?;
     let list = animals(&csv).map_err(|e| AppError::new(StatusCode::BAD_GATEWAY, e))?;
-    if list.is_empty() {
-        return Ok(Json(FarmImport { kind: FARM_ANIMAL.into(), format: "HI-Tier, Bestandsregister".into(), ..Default::default() }));
+    let mut result = if list.is_empty() {
+        FarmImport { kind: FARM_ANIMAL.into(), format: "HI-Tier, Bestandsregister".into(), ..Default::default() }
+    } else {
+        let existing = list_all(st).await?;
+        let (mut result, plans) = plan(&to_table(&list, &existing), Some(FARM_ANIMAL), &existing)?;
+        if apply_it {
+            apply(st, &mut result, plans).await?;
+        }
+        result
+    };
+    if apply_it {
+        result.applied = true;
+        sqlx::query("UPDATE farm_hit SET last_sync = ? WHERE id = 1").bind(berlin_date_hour(now()).0).execute(&st.pool).await?;
     }
-    let existing = list_all(&st).await?;
-    let (mut result, plans) = plan(&to_table(&list, &existing), Some(FARM_ANIMAL), &existing)?;
-    if f.apply {
-        apply(&st, &mut result, plans).await?;
-        sqlx::query("UPDATE farm_hit SET last_sync = ? WHERE id = 1").bind(fmt_date(now())).execute(&st.pool).await?;
+    Ok(result)
+}
+
+// ---------------------------------------------------------------------------
+// Täglicher Abruf
+// ---------------------------------------------------------------------------
+
+/// Ist der automatische Abruf jetzt fällig? Einmal am Tag ab `auto_hour`
+/// (deutsche Zeit); nach einem vorübergehenden Fehler stündlich erneut. Nach
+/// abgelehnter Anmeldung erst am nächsten Tag wieder – sonst sperrt HI-Tier
+/// womöglich die PIN.
+fn due(r: &Row, now: i64) -> bool {
+    if !r.auto || r.bnr.is_empty() || r.pin.is_empty() {
+        return false;
     }
-    Ok(Json(result))
+    let (today, hour) = berlin_date_hour(now);
+    if hour < r.auto_hour {
+        return false;
+    }
+    match r.auto_last_run {
+        None => true,
+        Some(last) if berlin_date_hour(last).0 != today => true,
+        Some(last) => r.auto_retry && now - last >= 3_600,
+    }
+}
+
+/// „2 neu, 1 geändert“
+fn summary(r: &FarmImport) -> String {
+    let mut parts = Vec::new();
+    if r.created > 0 {
+        parts.push(format!("{} neu", r.created));
+    }
+    if r.updated > 0 {
+        parts.push(format!("{} geändert", r.updated));
+    }
+    if r.failed > 0 {
+        parts.push(format!("{} mit Fehler übersprungen", r.failed));
+    }
+    if parts.is_empty() { "keine Änderungen".into() } else { parts.join(", ") }
+}
+
+/// Ein automatischer Abruf: Abgänge seit dem letzten übernommenen Abruf
+/// einbeziehen und ohne Vorschau übernehmen; Ergebnis bzw. Fehler merken.
+async fn run_auto(st: &AppState, r: &Row) {
+    let started = now();
+    let result = sync(st, r, &r.pin, r.last_sync.as_deref(), true).await;
+    let (error, text, retry) = match &result {
+        Ok(res) => (String::new(), summary(res), false),
+        // 4xx: Anmeldung oder Anfrage abgelehnt – nicht wiederholen
+        Err(e) => (e.message.clone(), String::new(), !e.status.is_client_error()),
+    };
+    match &result {
+        Ok(_) => tracing::info!("HI-Tier: täglicher Abruf übernommen ({text})"),
+        Err(e) => tracing::warn!("HI-Tier: täglicher Abruf fehlgeschlagen: {}", e.message),
+    }
+    let saved = if result.is_ok() {
+        sqlx::query("UPDATE farm_hit SET auto_last_run = ?, auto_error = '', auto_result = ?, auto_retry = 0 WHERE id = 1")
+            .bind(started)
+            .bind(&text)
+            .execute(&st.pool)
+            .await
+    } else {
+        // Ergebnis des letzten erfolgreichen Abrufs bleibt stehen
+        sqlx::query("UPDATE farm_hit SET auto_last_run = ?, auto_error = ?, auto_retry = ? WHERE id = 1")
+            .bind(started)
+            .bind(&error)
+            .bind(retry)
+            .execute(&st.pool)
+            .await
+    };
+    if let Err(e) = saved {
+        tracing::warn!("HI-Tier: Ergebnis nicht gespeichert: {e}");
+    }
+}
+
+/// Hintergrundaufgabe: jede Minute prüfen, ob der tägliche Abruf fällig ist
+pub fn spawn(st: AppState) {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(45)).await;
+        loop {
+            if super::farm::enabled(&st).await {
+                match load(&st).await {
+                    Ok(r) if due(&r, now()) => run_auto(&st, &r).await,
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("HI-Tier: Einstellungen nicht lesbar: {}", e.message),
+                }
+            }
+            tokio::select! {
+                _ = st.restart.cancelled() => break,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+            }
+        }
+    });
 }
 
 async fn list_all(st: &AppState) -> AppResult<Vec<FarmObject>> {
@@ -274,6 +415,59 @@ mod tests {
         DE 09 131 14010;DE 09 131 14010;%--;%--;%--;30.07.2014;ZU;01.07.2018;AB\r\n\
         DE 09 131 14010;DE 09 131 14010;%--;SBT;M;30.07.2016;ZU;%--;%--\r\n\
         276000913114011;%--;01.02.2025;FL;W;01.02.2025;GE;%--;%--\r\n";
+
+    fn row(auto_hour: i64, last: Option<i64>, retry: bool) -> Row {
+        Row {
+            bnr: "276091311400001".into(),
+            mbn: "0".into(),
+            pin: "1".into(),
+            test: false,
+            last_sync: None,
+            auto: true,
+            auto_hour,
+            auto_last_run: last,
+            auto_error: String::new(),
+            auto_result: String::new(),
+            auto_retry: retry,
+        }
+    }
+
+    #[test]
+    fn berlin_time() {
+        use crate::util::{berlin_date_hour, date_to_ts};
+        let ts = |d: &str, h: i64| date_to_ts(d).unwrap() + h * 3_600;
+        // Winter: UTC+1, Sommer: UTC+2; Umstellung 30.3.2025 und 26.10.2025 um 01:00 UTC
+        assert_eq!(berlin_date_hour(ts("2025-01-15", 4)), ("2025-01-15".into(), 5));
+        assert_eq!(berlin_date_hour(ts("2025-07-01", 4)), ("2025-07-01".into(), 6));
+        assert_eq!(berlin_date_hour(ts("2025-03-30", 0)).1, 1);
+        assert_eq!(berlin_date_hour(ts("2025-03-30", 1)).1, 3);
+        assert_eq!(berlin_date_hour(ts("2025-10-26", 0)).1, 2);
+        assert_eq!(berlin_date_hour(ts("2025-10-26", 1)).1, 2);
+        assert_eq!(berlin_date_hour(ts("2025-12-31", 23)), ("2026-01-01".into(), 0));
+    }
+
+    #[test]
+    fn schedule() {
+        use crate::util::date_to_ts;
+        let ts = |d: &str, h: i64| date_to_ts(d).unwrap() + h * 3_600; // UTC; im Januar = 1 h vor deutscher Zeit
+        let jan5_6 = ts("2026-01-05", 5); // 06:00 deutsche Zeit
+        assert!(due(&row(5, None, false), jan5_6), "noch nie gelaufen");
+        assert!(!due(&row(7, None, false), jan5_6), "zu früh am Tag");
+        assert!(!due(&row(5, Some(ts("2026-01-05", 4)), false), jan5_6), "heute schon gelaufen");
+        assert!(due(&row(5, Some(ts("2026-01-04", 4)), false), jan5_6), "gestern gelaufen");
+        // 23:30 UTC am 4.1. ist schon der 5.1. in Deutschland
+        assert!(!due(&row(5, Some(ts("2026-01-04", 23)), false), jan5_6));
+        // vorübergehender Fehler: nach einer Stunde erneut, Anmeldefehler nicht
+        assert!(due(&row(5, Some(jan5_6 - 3_600), true), jan5_6));
+        assert!(!due(&row(5, Some(jan5_6 - 1_800), true), jan5_6));
+        assert!(!due(&row(5, Some(jan5_6 - 3_600), false), jan5_6));
+        let mut r = row(5, None, false);
+        r.pin.clear();
+        assert!(!due(&r, jan5_6), "ohne gespeicherte PIN");
+        r = row(5, None, false);
+        r.auto = false;
+        assert!(!due(&r, jan5_6));
+    }
 
     #[test]
     fn register_to_animals() {

@@ -286,8 +286,12 @@ fn HitCard(busy: RwSignal<bool>, pin: RwSignal<String>, since: RwSignal<String>,
     let new_pin = RwSignal::new(String::new());
     let save_pin = RwSignal::new(false);
     let test = RwSignal::new(false);
+    let auto = RwSignal::new(false);
+    let auto_hour = RwSignal::new(5_i64);
 
     let fill = move |s: &HitSettings| {
+        auto.set(s.auto);
+        auto_hour.set(s.auto_hour);
         bnr.set(format_bnr(&s.bnr));
         mbn.set(if s.mbn.is_empty() { "0".into() } else { s.mbn.clone() });
         new_pin.set(String::new());
@@ -313,7 +317,15 @@ fn HitCard(busy: RwSignal<bool>, pin: RwSignal<String>, since: RwSignal<String>,
             (false, _) if had => Some(String::new()),
             _ => None,
         };
-        let body = HitSettingsInput { bnr: bnr.get_untracked(), mbn: mbn.get_untracked(), pin: pin_change, test: test.get_untracked() };
+        let body = HitSettingsInput {
+            bnr: bnr.get_untracked(),
+            mbn: mbn.get_untracked(),
+            pin: pin_change,
+            test: test.get_untracked(),
+            // täglicher Abruf geht nur mit gespeicherter PIN
+            auto: auto.get_untracked() && save_pin.get_untracked(),
+            auto_hour: auto_hour.get_untracked(),
+        };
         spawn_local(async move {
             match c.api.send::<_, HitSettings>("PUT", "/api/farm/hit", &body).await {
                 Ok(s) => {
@@ -366,6 +378,26 @@ fn HitCard(busy: RwSignal<bool>, pin: RwSignal<String>, since: RwSignal<String>,
                             <input type="checkbox" prop:checked=move || test.get() on:change=move |ev| test.set(event_target_checked(&ev)) />
                             "HI-Tier-Testsystem statt Produktion"
                         </label>
+                        <div class="hit-auto">
+                            <label class="check small">
+                                <input type="checkbox" disabled=move || !save_pin.get()
+                                    prop:checked=move || auto.get() && save_pin.get() on:change=move |ev| auto.set(event_target_checked(&ev)) />
+                                "Täglich automatisch abrufen und übernehmen, ab "
+                            </label>
+                            <select class="small" disabled=move || !save_pin.get() || !auto.get()
+                                prop:value=move || auto_hour.get().to_string()
+                                on:change=move |ev| auto_hour.set(event_target_value(&ev).parse().unwrap_or(5))>
+                                {(0..24).map(|h| view! { <option value=h.to_string()>{format!("{h:02}:00 Uhr")}</option> }).collect_view()}
+                            </select>
+                        </div>
+                        <p class="muted small">
+                            {move || if save_pin.get() {
+                                "Der automatische Abruf übernimmt ohne Vorschau: neue Tiere, Geschlecht, Geburtsdatum, Rasse und Abgänge seit dem letzten Abruf. \
+                                 Eigene Namen, Notizen und Tierarten bleiben. Lehnt HI-Tier die Anmeldung ab, wird es erst am nächsten Tag wieder versucht."
+                            } else {
+                                "Der tägliche Abruf braucht eine gespeicherte PIN."
+                            }}
+                        </p>
                         <div class="button-row">
                             <button type="submit" class="primary">"Speichern"</button>
                             <Show when=move || settings.with(|s| s.as_ref().is_some_and(|s| !s.bnr.is_empty()))>
@@ -386,6 +418,17 @@ fn HitCard(busy: RwSignal<bool>, pin: RwSignal<String>, since: RwSignal<String>,
                         {s.last_sync.as_deref().map(|d| format!(" · zuletzt übernommen am {}", crate::util::format_date(d)))}
                         " "<button class="link small" on:click=move |_| editing.set(true)>"Ändern"</button>
                     </p>
+                    {s.auto.then(|| {
+                        let last = s.auto_last_run.map(|t| format!(" · zuletzt {}", crate::util::format_ts(t))).unwrap_or_default();
+                        view! {
+                            <p class="small hit-auto-status">
+                                <Icon name="history" class="sm" />
+                                {format!("Täglich automatisch ab {:02}:00 Uhr{last}", s.auto_hour)}
+                                {(!s.auto_result.is_empty() && s.auto_error.is_empty()).then(|| format!(": {}", s.auto_result))}
+                                {(!s.auto_error.is_empty()).then(|| view! { <span class="error-text">{format!(" – fehlgeschlagen: {}", s.auto_error.trim_start_matches("HI-Tier: "))}</span> })}
+                            </p>
+                        }
+                    })}
                     <div class="farm-form-grid">
                         {(!s.has_pin).then(|| view! {
                             <label class="small">"PIN"

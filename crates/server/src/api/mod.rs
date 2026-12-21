@@ -23,6 +23,7 @@ mod collections;
 pub(crate) mod dashboard;
 pub(crate) mod farm;
 mod farm_hit;
+pub use farm_hit::spawn as farm_hit_spawn;
 mod farm_io;
 pub(crate) mod links;
 mod mail;

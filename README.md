@@ -197,6 +197,13 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Datum auch die seitdem abgegangenen Tiere (werden als abgegangen markiert;
   vorbelegt mit dem Tag der letzten Übernahme). Danach dieselbe Vorschau wie
   beim Datei-Import. Eigene Namen, Notizen und Tierarten bleiben erhalten.
+  **Täglich automatisch** (nur mit gespeicherter PIN): ab einer wählbaren
+  Uhrzeit (deutsche Zeit, Sommer-/Winterzeit berücksichtigt) einmal am Tag
+  abrufen und ohne Vorschau übernehmen – Abgänge seit dem letzten übernommenen
+  Abruf eingeschlossen. Ergebnis bzw. Fehler des letzten Laufs stehen unter
+  Import/Export. Ist HI-Tier nicht erreichbar, wird stündlich erneut versucht;
+  lehnt HI-Tier die Anmeldung ab, erst am nächsten Tag (damit die PIN nicht
+  gesperrt wird).
   HI-Tier setzt für die Nutzung der Schnittstelle eine Registrierung voraus
   (Nutzungsvereinbarung an technik@hi-tier.de). Der Server braucht Zugang zu
   `www.hi-tier.de` (und den gleichwertigen `www1`–`www4`). API:

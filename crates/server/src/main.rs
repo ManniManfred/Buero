@@ -103,6 +103,7 @@ async fn run(config: &config::Config) -> anyhow::Result<bool> {
     }
     let worker = worker::spawn(state.clone(), rx);
     mail::spawn(state.clone());
+    api::farm_hit_spawn(state.clone());
     worker::requeue_pending(&state).await?;
     preview::spawn_backfill(state.clone());
     worker::spawn_name_scans(state.clone());

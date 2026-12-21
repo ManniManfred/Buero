@@ -926,3 +926,6 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 .offline-list li { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
 .actions button.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 .farm-hit { margin-bottom: 14px; }
+.hit-auto { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.hit-auto select { width: auto; }
+.hit-auto-status { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; }

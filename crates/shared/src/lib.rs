@@ -1126,6 +1126,16 @@ pub struct HitSettings {
     pub test: bool,
     /// Letzter übernommener Abruf (`JJJJ-MM-TT`)
     pub last_sync: Option<String>,
+    /// Täglich automatisch abrufen und übernehmen (braucht gespeicherte PIN)
+    pub auto: bool,
+    /// Ab dieser Stunde (deutsche Zeit, 0–23)
+    pub auto_hour: i64,
+    /// Letzter automatischer Abruf (Unix-Zeit)
+    pub auto_last_run: Option<i64>,
+    /// Fehler des letzten automatischen Abrufs (leer = erfolgreich)
+    pub auto_error: String,
+    /// Ergebnis des letzten automatischen Abrufs, z. B. „2 neu, 1 geändert“
+    pub auto_result: String,
 }
 
 /// Zugang ändern (`PUT /api/farm/hit`)
@@ -1140,6 +1150,14 @@ pub struct HitSettingsInput {
     pub pin: Option<String>,
     #[serde(default)]
     pub test: bool,
+    #[serde(default)]
+    pub auto: bool,
+    #[serde(default = "default_auto_hour")]
+    pub auto_hour: i64,
+}
+
+fn default_auto_hour() -> i64 {
+    5
 }
 
 /// Bestandsregister abrufen (`POST /api/farm/hit/fetch`): Vorschau oder Übernahme
