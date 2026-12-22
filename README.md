@@ -591,7 +591,9 @@ nicht erreichbar, versucht es der Client jede Minute erneut.
 Der zuerst eingerichtete Server behält Ordner und Zwischenspeicher aus älteren
 Versionen. „Entfernen“ trennt die Sync-Ordner eines Servers und meldet sie bei
 Windows ab; geladene Dateien bleiben. „Adresse ändern“ ist für einen umgezogenen
-Server gedacht: Sync-Ordner müssen danach leer neu verbunden werden.
+Server gedacht (z. B. von `http://` auf `https://`): Gilt die bestehende
+Anmeldung auch unter der neuen Adresse, laufen die Sync-Ordner unverändert
+weiter. Sonst fragt der Client nach, und sie müssen leer neu verbunden werden.
 
 Entwicklungs-Builds zum Ausprobieren neben dem installierten Büro brauchen eine
 eigene Kennung (`TAURI_CONFIG={"identifier":"…"}`) und mit

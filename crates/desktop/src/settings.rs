@@ -32,6 +32,10 @@ pub struct ServerSettings {
     /// Adresse; leer, solange der Server aus einer älteren Datei nicht bekannt ist
     #[serde(default)]
     pub server: String,
+    /// Bisherige Adresse, wenn derselbe Server umgezogen ist (siehe
+    /// [`buero_vfs::Profile::origin`])
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     /// Anzeigename
     #[serde(default)]
     pub label: String,
@@ -87,7 +91,7 @@ impl ServerSettings {
 
     pub fn profile(&self) -> buero_vfs::Profile {
         let name = if self.label.is_empty() { host(&self.server) } else { self.label.clone() };
-        buero_vfs::Profile { id: self.id, name }
+        buero_vfs::Profile { id: self.id, name, origin: self.origin.clone() }
     }
 }
 
@@ -145,6 +149,14 @@ impl Settings {
             .chain(&mut self.servers)
             .find(|s| !s.server.is_empty() && same_server(&s.server, server))
             .expect("eben angelegt")
+    }
+
+    /// Neue Adresse eines Servers. `same`: nachweislich derselbe, seine
+    /// Sync-Ordner bleiben verbunden; sonst sind sie neu einzurichten.
+    pub fn relocate(&mut self, from: &str, to: &str, same: bool) {
+        let e = self.entry(from);
+        e.origin = same.then(|| e.origin.take().unwrap_or_else(|| from.trim().to_string()));
+        e.server = to.trim().to_string();
     }
 
     /// Server vergessen
@@ -237,6 +249,22 @@ mod tests {
         assert!(s.find("https://a").is_none());
         assert_eq!(s.entry("https://a").id, 3);
         assert!(s.remove("https://x").is_none());
+    }
+
+    #[test]
+    fn relocated_server_keeps_its_origin() {
+        let mut s: Settings = serde_json::from_str(OLD).unwrap();
+        s.entry("http://a");
+        s.relocate("http://a", "https://a", true);
+        assert!(s.find("http://a").is_none());
+        // Auch nach mehreren Umzügen zählt die Adresse der Windows-Anmeldung
+        s.relocate("https://a", "https://b", true);
+        let s2: Settings = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        let e = s2.find("https://b").unwrap();
+        assert_eq!((e.id, e.enabled, e.profile().origin.as_deref()), (0, true, Some("http://a")));
+        // Anderer Server: die alte Anmeldung gilt nicht mehr
+        s.relocate("https://b", "https://c", false);
+        assert_eq!(s.find("https://c").unwrap().profile().origin, None);
     }
 
     #[test]

@@ -130,6 +130,13 @@ impl Client {
         self.get::<shared::Stats>("/api/stats").map(|_| ())
     }
 
+    /// Gilt die Anmeldung hier? Nur wenn der Server überhaupt eine verlangt –
+    /// dann ist es derselbe, der sie ausgestellt hat.
+    pub fn knows_session(&self) -> ApiResult<bool> {
+        let s: shared::AuthStatus = self.get("/api/auth/status")?;
+        Ok(self.token.is_some() && s.auth_required && s.authenticated)
+    }
+
     pub fn collections(&self) -> ApiResult<Vec<Collection>> {
         self.get("/api/collections")
     }

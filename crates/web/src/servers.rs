@@ -284,22 +284,29 @@ pub fn ServerSection() -> impl IntoView {
                 c.notify("Dieser Server ist schon eingerichtet.", true);
                 return;
             }
-            let ok = crate::dialog::confirm(
-                "Adresse ändern?",
-                "Eingerichtete Sync-Ordner werden dabei bei Windows abgemeldet: Nur online vorhandene Dateien verschwinden \
-                 aus dem Ordner (in Büro bleiben sie), und zum Neuverbinden muss er leer sein. Für einen weiteren Server \
-                 stattdessen „Server hinzufügen“ verwenden.",
-            )
-            .ok("Adresse ändern")
-            .danger()
-            .ask_ok()
-            .await;
-            if !ok {
-                return;
-            }
-            if let Err(e) = invoke::<()>("server_move", json!({ "from": old, "to": new })).await {
-                c.notify(e, true);
-                return;
+            let relocate = |force: bool| {
+                let args = json!({ "from": old, "to": new, "token": token_of(&old), "force": force });
+                async move {
+                    let r = invoke::<bool>("server_move", args).await;
+                    r.map_err(|e| c.notify(e, true)).ok()
+                }
+            };
+            let Some(moved) = relocate(false).await else { return };
+            if !moved {
+                let ok = crate::dialog::confirm(
+                    "Anderer Server?",
+                    "Deine Anmeldung gilt unter der neuen Adresse nicht. Ob dort derselbe Server antwortet, lässt sich damit \
+                     nicht feststellen. Bist du nur abgemeldet, melde dich zuerst unter der bisherigen Adresse an, dann \
+                     bleiben die Sync-Ordner erhalten. Beim Fortfahren werden sie bei Windows abgemeldet: Nur online \
+                     vorhandene Dateien verschwinden aus dem Ordner (in Büro bleiben sie), und zum Neuverbinden muss er leer sein.",
+                )
+                .ok("Trotzdem ändern")
+                .danger()
+                .ask_ok()
+                .await;
+                if !ok || relocate(true).await.is_none() {
+                    return;
+                }
             }
             let mut l = list();
             if let Some(s) = l.iter_mut().find(|s| s.url == old) {
@@ -309,6 +316,8 @@ pub fn ServerSection() -> impl IntoView {
             if c.api.base.get_untracked() == old {
                 c.api.set_server(&new);
                 restart();
+            } else if let Some(s) = l.into_iter().find(|s| s.url == new && s.logged_in) {
+                connect(c, &s).await;
             }
             refresh();
         });
