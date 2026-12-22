@@ -30,6 +30,8 @@ pub struct Inner {
     pub restoring: std::sync::atomic::AtomicBool,
     /// Sitzungs-Epoche (ändert sich bei „Überall abmelden“ und Passwortwechsel)
     pub epoch: std::sync::RwLock<String>,
+    /// Kennung dieses Serverlaufs für den Änderungsstand der Sync-Ordner
+    pub sync_epoch: String,
     /// Content-Security-Policy der Oberfläche
     pub csp: axum::http::HeaderValue,
     /// Bremse für falsche Anmelde-Passwörter

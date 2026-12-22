@@ -26,6 +26,7 @@ mod desktop;
 pub(crate) mod documents;
 pub(crate) mod office;
 mod shares;
+mod sync;
 mod tags;
 mod uploads;
 
@@ -61,6 +62,7 @@ pub fn router(state: AppState) -> Router {
             "/api/collections/{id}",
             axum::routing::patch(collections::update).delete(collections::delete),
         )
+        .route("/api/sync", get(sync::list))
         .route("/api/tags", get(tags::list).post(tags::create))
         .route("/api/tags/{id}", axum::routing::patch(tags::update).delete(tags::delete))
         .route("/api/shares", get(shares::list).post(shares::create))

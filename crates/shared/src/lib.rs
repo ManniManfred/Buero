@@ -170,6 +170,36 @@ pub struct Collection {
     pub ai_locked: bool,
 }
 
+/// Stand aller Dokumente und Sammlungen für den Sync-Ordner (`/api/sync`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SyncListing {
+    /// Kennung dieses Stands, beim nächsten Mal als `since` mitschicken
+    pub state: String,
+    /// Seit `since` hat sich nichts geändert (Listen bleiben leer)
+    pub unchanged: bool,
+    pub collections: Vec<SyncCollection>,
+    pub documents: Vec<SyncDocument>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SyncCollection {
+    pub id: i64,
+    pub parent_id: Option<i64>,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SyncDocument {
+    pub id: i64,
+    pub title: String,
+    pub original_filename: String,
+    pub size: i64,
+    pub version: i64,
+    /// Datum der Datei (Unix-Sekunden), ersatzweise der letzten Änderung
+    pub mtime: i64,
+    pub collection_ids: Vec<i64>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CollectionInput {
     pub name: Option<String>,
