@@ -669,6 +669,7 @@ a.button:hover { border-color: var(--accent); }
 }
 .tb-main { flex: 1; min-width: 0; display: flex; gap: 8px; align-items: center; padding: 0 12px; height: 100%; }
 .tb-main .search input { padding-top: 7px; padding-bottom: 7px; }
+.tb-server { width: auto; max-width: 180px; flex-shrink: 0; padding: 6px 8px; text-overflow: ellipsis; }
 .tb-window { display: flex; height: 100%; }
 .tb-btn {
   border: none; border-radius: 0; background: none; width: 46px; height: 100%; padding: 0; color: var(--muted);
@@ -815,6 +816,7 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 .folder-list li { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
 .folder-head { display: flex; align-items: center; gap: 6px; }
 .folder-head .pill { margin-left: auto; }
+.folder-head input { flex: 1; min-width: 0; padding: 4px 8px; font-weight: 600; }
 .folder-list code { word-break: break-all; }
 .pill { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
 .pill.ok { color: #1a7f37; border-color: #1a7f37; }

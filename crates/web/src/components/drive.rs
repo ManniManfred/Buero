@@ -58,6 +58,10 @@ pub fn sync(c: Ctx, logged_in: bool) {
     let server = c.api.base.get_untracked();
     let token = c.api.token.get_untracked();
     spawn_local(async move {
+        // Der Client muss den Server kennen (neu oder aus älteren Einstellungen)
+        if logged_in {
+            crate::servers::announce(c).await;
+        }
         let r = invoke::<DriveStatus>("drive_sync", json!({ "server": server, "token": token, "loggedIn": logged_in })).await;
         if let Err(e) = r {
             c.notify(format!("Laufwerk: {e}"), true);
@@ -84,7 +88,7 @@ pub fn DriveSection() -> impl IntoView {
             Err(e) => c.notify(format!("Laufwerk: {e}"), true),
         }
     };
-    spawn_local(async move { apply(invoke("drive_status", json!({})).await) });
+    spawn_local(async move { apply(invoke("drive_status", json!({ "server": c.api.base.get_untracked() })).await) });
 
     let mount = move |_| {
         busy.set(true);
@@ -98,11 +102,11 @@ pub fn DriveSection() -> impl IntoView {
     };
     let unmount = move |_| {
         busy.set(true);
-        spawn_local(async move { apply(invoke("drive_unmount", json!({})).await) });
+        spawn_local(async move { apply(invoke("drive_unmount", json!({ "server": c.api.base.get_untracked() })).await) });
     };
     let open = move |_| {
         spawn_local(async move {
-            if let Err(e) = invoke::<()>("drive_open", json!({})).await {
+            if let Err(e) = invoke::<()>("drive_open", json!({ "server": c.api.base.get_untracked() })).await {
                 c.notify(e, true);
             }
         });
@@ -236,7 +240,7 @@ fn ExcludeSection() -> impl IntoView {
         <p class="muted small">
             "Passende Dateien und Ordner (samt Inhalt) bleiben nur auf diesem Computer. „*“ steht für beliebig "
             "viele Zeichen, „?“ für eines; Groß-/Kleinschreibung spielt keine Rolle. Versteckte und temporäre "
-            "Dateien (z. B. „.git“, „~$…“, „*.tmp“) sind immer ausgenommen. Schon abgeglichene Dokumente bleiben "
+            "Dateien (z. B. „.git“, „~$…“, „*.tmp“) sind immer ausgenommen. Die Muster gelten für alle Server. Schon abgeglichene Dokumente bleiben "
             "in Büro, werden aber nicht mehr aktualisiert."
         </p>
         <button on:click=save disabled=move || busy.get() || text.with(|t| saved.with(|s| t.trim() == s.trim()))>
@@ -318,11 +322,11 @@ fn FolderSection(status: RwSignal<Option<DriveStatus>>) -> impl IntoView {
     };
     let remove = move |id: i64| {
         busy.set(true);
-        spawn_local(async move { apply(invoke("folder_remove", json!({ "collectionId": id })).await) });
+        spawn_local(async move { apply(invoke("folder_remove", json!({ "server": c.api.base.get_untracked(), "collectionId": id })).await) });
     };
     let open = move |id: i64| {
         spawn_local(async move {
-            if let Err(e) = invoke::<()>("drive_open", json!({ "collectionId": id })).await {
+            if let Err(e) = invoke::<()>("drive_open", json!({ "server": c.api.base.get_untracked(), "collectionId": id })).await {
                 c.notify(e, true);
             }
         });

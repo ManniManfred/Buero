@@ -13,6 +13,9 @@
 //! Solange ein Laufwerk oder Sync-Ordner verbunden ist, muss Büro laufen:
 //! „Schließen“ blendet das Fenster dann nur aus, Büro bleibt im Infobereich.
 //!
+//! Mehrere Server: Die Oberfläche zeigt immer einen, die Sync-Ordner aller
+//! Server laufen aber gleichzeitig (Einstellungen je Server: `settings`).
+//!
 //! Updates kommen vom eigenen Büro-Server (`/api/desktop/update`), damit die
 //! App zur Version des Servers passt. Installiert wird nur, was mit dem
 //! Schlüssel aus `tauri.conf.json` (`plugins.updater.pubkey`) signiert ist.
@@ -21,9 +24,11 @@
 
 #[cfg(windows)]
 mod scan;
+mod settings;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -33,64 +38,7 @@ use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 
-/// Gespeicherte Einstellungen des Laufwerks
-#[derive(Default, Clone, Serialize, Deserialize)]
-struct DriveSettings {
-    /// Beim Start automatisch einbinden
-    enabled: bool,
-    mount_point: Option<String>,
-    /// „sync“ oder „drive“ (fehlt bei älteren Einstellungen: Laufwerk)
-    #[serde(default)]
-    mode: Option<String>,
-    /// Weitere Sync-Ordner, je einer Sammlung zugeordnet
-    #[serde(default)]
-    folders: Vec<FolderSetting>,
-    /// Eigene Ausschlussmuster (Datei- oder Ordnernamen, `*` und `?`): bleiben nur lokal
-    #[serde(default)]
-    exclude: Vec<String>,
-}
-
-/// Sync-Ordner für eine Sammlung
-#[derive(Clone, Serialize, Deserialize)]
-struct FolderSetting {
-    collection_id: i64,
-    /// Name der Sammlung beim Einrichten (für Anzeige und Explorer)
-    name: String,
-    path: String,
-}
-
-impl DriveSettings {
-    /// Gespeicherte Art (ältere Einstellungen ohne Art: wer schon eingebunden
-    /// hat, hatte ein Laufwerk)
-    fn saved_mode(&self) -> Option<buero_vfs::Mode> {
-        match self.mode.as_deref().and_then(buero_vfs::Mode::parse) {
-            Some(m) => Some(m),
-            None if self.enabled || self.mount_point.is_some() => Some(buero_vfs::Mode::Drive),
-            None => None,
-        }
-    }
-
-    fn mode(&self) -> buero_vfs::Mode {
-        let modes = buero_vfs::modes();
-        // Nicht (mehr) vorhandene Art (z. B. das frühere WinFsp-Laufwerk): die Empfehlung
-        self.saved_mode()
-            .filter(|m| modes.contains(m))
-            .or_else(|| modes.first().copied())
-            .unwrap_or(buero_vfs::Mode::Drive)
-    }
-
-    /// Gespeicherter Ort, sofern er zur Art passt (ein früherer Laufwerks-
-    /// buchstabe taugt nicht als Sync-Ordner)
-    fn mount_point(&self) -> Option<String> {
-        self.mount_point.clone().filter(|_| self.saved_mode() == Some(self.mode()))
-    }
-
-    /// Beim Start einbinden? Nicht, wenn die eingerichtete Art weggefallen ist
-    /// (dann soll nicht ungefragt ein Sync-Ordner entstehen)
-    fn enabled(&self) -> bool {
-        self.enabled && self.saved_mode() == Some(self.mode())
-    }
-}
+use settings::{FolderSetting, Settings};
 
 struct Mounted {
     drive: buero_vfs::Drive,
@@ -98,13 +46,32 @@ struct Mounted {
     token: Option<String>,
 }
 
+/// Server und Sammlung (`None`: alle Sammlungen) eines Sync-Ordners bzw. Laufwerks
+type Key = (u32, Option<i64>);
+
 #[derive(Default)]
 struct DriveState {
-    mounted: Mutex<Option<Mounted>>,
-    /// Sync-Ordner je Sammlung (Schlüssel: Sammlung)
-    folders: Mutex<std::collections::HashMap<i64, Mounted>>,
-    /// Verhindert gleichzeitiges Ein-/Aushängen
-    busy: tokio::sync::Mutex<()>,
+    mounted: Mutex<HashMap<Key, Mounted>>,
+    /// Verhindert gleichzeitiges Ein-/Aushängen beim selben Server; ein nicht
+    /// erreichbarer Server hält die anderen nicht auf
+    busy: Mutex<HashMap<u32, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl DriveState {
+    fn mounted(&self) -> std::sync::MutexGuard<'_, HashMap<Key, Mounted>> {
+        self.mounted.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    async fn busy(&self, id: u32) -> tokio::sync::OwnedMutexGuard<()> {
+        let m = self.busy.lock().unwrap_or_else(|e| e.into_inner()).entry(id).or_default().clone();
+        m.lock_owned().await
+    }
+
+    /// Trennen; das Verwerfen wartet auf den laufenden Abgleich, daher ohne Sperre
+    fn disconnect(&self, which: impl Fn(&Key) -> bool) {
+        let gone: Vec<Mounted> = self.mounted().extract_if(|k, _| which(k)).map(|(_, m)| m).collect();
+        drop(gone);
+    }
 }
 
 #[derive(Serialize)]
@@ -146,31 +113,26 @@ fn settings_path(app: &tauri::AppHandle) -> Option<PathBuf> {
     app.path().app_config_dir().ok().map(|d| d.join("laufwerk.json"))
 }
 
-fn load_settings(app: &tauri::AppHandle) -> DriveSettings {
-    settings_path(app)
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+fn load_settings(app: &tauri::AppHandle) -> Settings {
+    settings::load(settings_path(app).as_deref())
 }
 
-fn save_settings(app: &tauri::AppHandle, s: &DriveSettings) -> Result<(), String> {
-    let p = settings_path(app).ok_or("Kein Konfigurationsordner")?;
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(p, serde_json::to_vec_pretty(s).unwrap_or_default()).map_err(|e| e.to_string())
+fn update_settings<T>(app: &tauri::AppHandle, change: impl FnOnce(&mut Settings) -> T) -> Result<T, String> {
+    settings::update(settings_path(app), change)
 }
 
-fn status(app: &tauri::AppHandle, st: &DriveState) -> DriveStatus {
-    let s = load_settings(app);
-    let m = st.mounted.lock().unwrap_or_else(|e| e.into_inner());
-    let mode = m.as_ref().map(|m| m.drive.mode()).unwrap_or_else(|| s.mode());
-    let mount_point = match &*m {
+fn status(app: &tauri::AppHandle, st: &DriveState, server: &str) -> DriveStatus {
+    let s = load_settings(app).find(server).cloned();
+    // Noch nichts eingerichtet: Vorschläge wie für einen neuen Server
+    let s = s.unwrap_or_default();
+    let profile = s.profile();
+    let mounted = st.mounted();
+    let m = mounted.get(&(s.id, None)).filter(|_| !s.server.is_empty());
+    let mode = m.map(|m| m.drive.mode()).unwrap_or_else(|| s.mode());
+    let default_path = |md| buero_vfs::default_folder(&profile, md, None).display().to_string();
+    let mount_point = match m {
         Some(m) => m.drive.mount_point().display().to_string(),
-        None => s
-            .mount_point()
-            .filter(|_| s.mode() == mode)
-            .unwrap_or_else(|| buero_vfs::default_mount_point(mode).display().to_string()),
+        None => s.mount_point().filter(|_| s.mode() == mode).unwrap_or_else(|| default_path(mode)),
     };
     DriveStatus {
         supported: buero_vfs::SUPPORTED,
@@ -182,108 +144,137 @@ fn status(app: &tauri::AppHandle, st: &DriveState) -> DriveStatus {
             .into_iter()
             .map(|md| ModeInfo {
                 id: md.as_str(),
-                default_path: buero_vfs::default_mount_point(md).display().to_string(),
+                default_path: default_path(md),
                 unavailable: buero_vfs::check_available(md).err(),
             })
             .collect(),
         mount_point,
-        last_error: m.as_ref().and_then(|m| m.drive.last_error()),
+        last_error: m.and_then(|m| m.drive.last_error()),
         folders_unavailable: buero_vfs::check_available(buero_vfs::Mode::SyncFolder).err(),
-        folders: {
-            let f = st.folders.lock().unwrap_or_else(|e| e.into_inner());
-            s.folders
-                .iter()
-                .map(|x| {
-                    let m = f.get(&x.collection_id);
-                    FolderStatus {
-                        collection_id: x.collection_id,
-                        name: x.name.clone(),
-                        path: x.path.clone(),
-                        connected: m.is_some(),
-                        last_error: m.and_then(|m| m.drive.last_error()),
-                    }
-                })
-                .collect()
-        },
+        folders: s
+            .folders
+            .iter()
+            .map(|x| {
+                let m = mounted.get(&(s.id, Some(x.collection_id)));
+                FolderStatus {
+                    collection_id: x.collection_id,
+                    name: x.name.clone(),
+                    path: x.path.clone(),
+                    connected: m.is_some(),
+                    last_error: m.and_then(|m| m.drive.last_error()),
+                }
+            })
+            .collect(),
     }
-}
-
-fn unmount_now(st: &DriveState) {
-    let m = st.mounted.lock().unwrap_or_else(|e| e.into_inner()).take();
-    drop(m);
-}
-
-/// Alle Sync-Ordner der Sammlungen trennen
-fn disconnect_folders(st: &DriveState) {
-    let all: Vec<Mounted> = st.folders.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(_, m)| m).collect();
-    drop(all);
 }
 
 fn cache_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().app_cache_dir().map_err(|e| e.to_string())?.join("laufwerk"))
 }
 
-/// Sync-Ordner einer Sammlung verbinden
-async fn connect_folder(
+/// Sync-Ordner bzw. Laufwerk verbinden (`collection`: nur diese Sammlung)
+#[allow(clippy::too_many_arguments)]
+async fn connect(
     app: &tauri::AppHandle,
     st: &DriveState,
-    server: String,
-    token: Option<String>,
-    f: &FolderSetting,
-) -> Result<(), String> {
-    let old = st.folders.lock().unwrap_or_else(|e| e.into_inner()).remove(&f.collection_id);
-    drop(old);
-    buero_vfs::set_excludes(&load_settings(app).exclude);
-    let opts = buero_vfs::Options {
-        server: server.clone(),
-        token: token.clone(),
-        mode: buero_vfs::Mode::SyncFolder,
-        mount_point: PathBuf::from(f.path.trim()),
-        cache_dir: cache_dir(app)?,
-        collection: Some((f.collection_id, f.name.clone())),
-    };
-    let drive = tauri::async_runtime::spawn_blocking(move || buero_vfs::mount(opts))
-        .await
-        .map_err(|e| e.to_string())??;
-    st.folders
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(f.collection_id, Mounted { drive, server, token });
-    Ok(())
-}
-
-async fn do_mount(
-    app: &tauri::AppHandle,
-    st: &DriveState,
+    profile: buero_vfs::Profile,
     server: String,
     token: Option<String>,
     mode: buero_vfs::Mode,
-    mount_point: Option<String>,
+    path: PathBuf,
+    collection: Option<(i64, String)>,
 ) -> Result<(), String> {
-    unmount_now(st);
+    let key = (profile.id, collection.as_ref().map(|(c, _)| *c));
+    st.disconnect(|k| *k == key);
     buero_vfs::set_excludes(&load_settings(app).exclude);
-    let mp = mount_point
-        .filter(|m| !m.trim().is_empty())
-        .map(|m| PathBuf::from(m.trim()))
-        .unwrap_or_else(|| buero_vfs::default_mount_point(mode));
     let opts = buero_vfs::Options {
+        profile,
         server: server.clone(),
         token: token.clone(),
         mode,
-        mount_point: mp,
+        mount_point: path,
         cache_dir: cache_dir(app)?,
-        collection: None,
+        collection,
     };
     let drive = tauri::async_runtime::spawn_blocking(move || buero_vfs::mount(opts))
         .await
         .map_err(|e| e.to_string())??;
-    *st.mounted.lock().unwrap_or_else(|e| e.into_inner()) = Some(Mounted { drive, server, token });
+    st.mounted().insert(key, Mounted { drive, server, token });
+    Ok(())
+}
+
+fn taken(path: &str) -> String {
+    format!("„{path}“ überschneidet sich mit einem anderen Sync-Ordner.")
+}
+
+#[derive(Deserialize)]
+struct ServerName {
+    server: String,
+    name: String,
+}
+
+#[derive(Serialize)]
+struct KnownServer {
+    server: String,
+    name: String,
+    /// Sync-Ordner bzw. Laufwerk eingerichtet
+    configured: bool,
+}
+
+/// Bekannte Server der Oberfläche abgleichen. `active` übernimmt beim ersten
+/// Mal die Einstellungen aus der Zeit mit nur einem Server. Liefert alle hier
+/// bekannten Server (der Oberfläche kann nach einem Absturz einer fehlen).
+#[tauri::command]
+fn servers_set(app: tauri::AppHandle, servers: Vec<ServerName>, active: String) -> Result<Vec<KnownServer>, String> {
+    update_settings(&app, |s| {
+        // Der angezeigte zuerst (siehe `Settings::entry`)
+        let (first, rest): (Vec<_>, Vec<_>) = servers.iter().partition(|x| x.server == active);
+        for x in first.into_iter().chain(rest) {
+            s.entry(&x.server).label = x.name.trim().to_string();
+        }
+        s.all()
+            .map(|e| KnownServer { server: e.server.clone(), name: e.profile().name, configured: e.active() })
+            .collect()
+    })
+}
+
+/// Server unter neuer Adresse weiterführen (derselbe Server ist umgezogen)
+#[tauri::command]
+async fn server_move(app: tauri::AppHandle, st: State<'_, DriveState>, from: String, to: String) -> Result<(), String> {
+    let s = load_settings(&app);
+    let Some(id) = s.find(&from).map(|e| e.id) else { return Ok(()) };
+    if s.find(&to).is_some_and(|e| e.id != id) {
+        return Err(format!("„{to}“ ist schon eingerichtet."));
+    }
+    let _busy = st.busy(id).await;
+    st.disconnect(|k| k.0 == id);
+    update_settings(&app, |s| s.entry(&from).server = to.trim().to_string())
+}
+
+/// Server vergessen: Sync-Ordner trennen und bei Windows abmelden. Geladene
+/// Dateien bleiben in den Ordnern.
+#[tauri::command]
+async fn server_remove(app: tauri::AppHandle, st: State<'_, DriveState>, server: String) -> Result<(), String> {
+    let Some(e) = load_settings(&app).find(&server).cloned() else { return Ok(()) };
+    let _busy = st.busy(e.id).await;
+    st.disconnect(|k| k.0 == e.id);
+    let (id, whole) = (e.id, e.mount_point.is_some());
+    let folders: Vec<i64> = e.folders.iter().map(|f| f.collection_id).collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        if whole {
+            buero_vfs::forget_sync_folder(id, None)?;
+        }
+        folders.into_iter().try_for_each(|c| buero_vfs::forget_sync_folder(id, Some(c)))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    update_settings(&app, |s| s.remove(&server))?;
     Ok(())
 }
 
 #[tauri::command]
-fn drive_status(app: tauri::AppHandle, st: State<'_, DriveState>) -> DriveStatus {
-    status(&app, &st)
+fn drive_status(app: tauri::AppHandle, st: State<'_, DriveState>, server: String) -> DriveStatus {
+    status(&app, &st, &server)
 }
 
 /// Einbinden und für künftige Starts merken
@@ -296,21 +287,25 @@ async fn drive_mount(
     mode: Option<String>,
     mount_point: Option<String>,
 ) -> Result<DriveStatus, String> {
-    let _busy = st.busy.lock().await;
-    let mode = mode.as_deref().and_then(buero_vfs::Mode::parse).unwrap_or_else(|| load_settings(&app).mode());
-    do_mount(&app, &st, server, token, mode, mount_point.clone()).await?;
-    let actual = st
-        .mounted
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(|m| m.drive.mount_point().display().to_string());
-    let mut s = load_settings(&app);
-    s.enabled = true;
-    s.mount_point = actual.or(mount_point);
-    s.mode = Some(mode.as_str().into());
-    save_settings(&app, &s)?;
-    Ok(status(&app, &st))
+    let e = update_settings(&app, |s| s.entry(&server).clone())?;
+    let _busy = st.busy(e.id).await;
+    let mode = mode.as_deref().and_then(buero_vfs::Mode::parse).unwrap_or_else(|| e.mode());
+    let path = mount_point
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| buero_vfs::default_folder(&e.profile(), mode, None).display().to_string());
+    if load_settings(&app).path_taken(&path, (e.id, None)) {
+        return Err(taken(&path));
+    }
+    connect(&app, &st, e.profile(), server.clone(), token, mode, path.into(), None).await?;
+    let actual = st.mounted().get(&(e.id, None)).map(|m| m.drive.mount_point().display().to_string());
+    update_settings(&app, |s| {
+        let e = s.entry(&server);
+        e.enabled = true;
+        e.mount_point = actual;
+        e.mode = Some(mode.as_str().into());
+    })?;
+    Ok(status(&app, &st, &server))
 }
 
 /// Sync-Ordner für eine Sammlung einrichten (bzw. Ort ändern) und merken
@@ -324,58 +319,56 @@ async fn folder_add(
     name: String,
     path: Option<String>,
 ) -> Result<DriveStatus, String> {
-    let _busy = st.busy.lock().await;
+    let e = update_settings(&app, |s| s.entry(&server).clone())?;
+    let _busy = st.busy(e.id).await;
+    let mode = buero_vfs::Mode::SyncFolder;
     let path = path
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
-        .unwrap_or_else(|| buero_vfs::default_folder_for(&name).display().to_string());
-    let mut s = load_settings(&app);
-    let taken = |p: &str| {
-        let p = p.trim_end_matches(['\\', '/']).to_lowercase();
-        s.folders.iter().any(|f| f.collection_id != collection_id && f.path.trim_end_matches(['\\', '/']).to_lowercase() == p)
-            || (s.enabled()
-                && s.mode() == buero_vfs::Mode::SyncFolder
-                && s.mount_point().map(|m| m.trim_end_matches(['\\', '/']).to_lowercase()) == Some(p))
-    };
-    if taken(&path) {
-        return Err(format!("„{path}“ wird schon für einen anderen Sync-Ordner verwendet."));
+        .unwrap_or_else(|| buero_vfs::default_folder(&e.profile(), mode, Some(&name)).display().to_string());
+    if load_settings(&app).path_taken(&path, (e.id, Some(collection_id))) {
+        return Err(taken(&path));
     }
-    let f = FolderSetting { collection_id, name, path };
-    connect_folder(&app, &st, server, token, &f).await?;
-    s.folders.retain(|x| x.collection_id != collection_id);
-    s.folders.push(f);
-    save_settings(&app, &s)?;
-    Ok(status(&app, &st))
+    let coll = Some((collection_id, name.clone()));
+    connect(&app, &st, e.profile(), server.clone(), token, mode, PathBuf::from(&path), coll).await?;
+    update_settings(&app, |s| {
+        let folders = &mut s.entry(&server).folders;
+        folders.retain(|x| x.collection_id != collection_id);
+        folders.push(FolderSetting { collection_id, name, path });
+    })?;
+    Ok(status(&app, &st, &server))
 }
 
 /// Sync-Ordner einer Sammlung trennen, bei Windows abmelden und vergessen
 #[tauri::command]
-async fn folder_remove(app: tauri::AppHandle, st: State<'_, DriveState>, collection_id: i64) -> Result<DriveStatus, String> {
-    let _busy = st.busy.lock().await;
-    let old = st.folders.lock().unwrap_or_else(|e| e.into_inner()).remove(&collection_id);
-    drop(old);
-    let mut s = load_settings(&app);
-    s.folders.retain(|x| x.collection_id != collection_id);
-    save_settings(&app, &s)?;
-    tauri::async_runtime::spawn_blocking(move || buero_vfs::forget_sync_folder(Some(collection_id)))
+async fn folder_remove(
+    app: tauri::AppHandle,
+    st: State<'_, DriveState>,
+    server: String,
+    collection_id: i64,
+) -> Result<DriveStatus, String> {
+    let id = load_settings(&app).find(&server).ok_or("Server nicht eingerichtet")?.id;
+    let _busy = st.busy(id).await;
+    st.disconnect(|k| *k == (id, Some(collection_id)));
+    update_settings(&app, |s| s.entry(&server).folders.retain(|x| x.collection_id != collection_id))?;
+    tauri::async_runtime::spawn_blocking(move || buero_vfs::forget_sync_folder(id, Some(collection_id)))
         .await
         .map_err(|e| e.to_string())??;
-    Ok(status(&app, &st))
+    Ok(status(&app, &st, &server))
 }
 
 /// Aushängen und nicht mehr automatisch einbinden
 #[tauri::command]
-async fn drive_unmount(app: tauri::AppHandle, st: State<'_, DriveState>) -> Result<DriveStatus, String> {
-    let _busy = st.busy.lock().await;
-    unmount_now(&st);
-    let mut s = load_settings(&app);
-    s.enabled = false;
-    save_settings(&app, &s)?;
-    Ok(status(&app, &st))
+async fn drive_unmount(app: tauri::AppHandle, st: State<'_, DriveState>, server: String) -> Result<DriveStatus, String> {
+    let id = load_settings(&app).find(&server).ok_or("Server nicht eingerichtet")?.id;
+    let _busy = st.busy(id).await;
+    st.disconnect(|k| *k == (id, None));
+    update_settings(&app, |s| s.entry(&server).enabled = false)?;
+    Ok(status(&app, &st, &server))
 }
 
-/// Nach der Anmeldung: eingeschaltetes Laufwerk einbinden bzw. bei neuer
-/// Anmeldung/anderem Server neu einbinden. `token: None` = abgemeldet.
+/// Nach der Anmeldung an einem Server: dessen Sync-Ordner bzw. Laufwerk
+/// verbinden, bei neuer Anmeldung neu verbinden. Abgemeldet: trennen.
 #[tauri::command]
 async fn drive_sync(
     app: tauri::AppHandle,
@@ -384,67 +377,58 @@ async fn drive_sync(
     token: Option<String>,
     logged_in: bool,
 ) -> Result<DriveStatus, String> {
-    let _busy = st.busy.lock().await;
+    let Some(id) = load_settings(&app).find(&server).map(|e| e.id) else {
+        return Ok(status(&app, &st, &server));
+    };
+    let _busy = st.busy(id).await;
     if !logged_in {
-        unmount_now(&st);
-        disconnect_folders(&st);
-        return Ok(status(&app, &st));
+        st.disconnect(|k| k.0 == id);
+        return Ok(status(&app, &st, &server));
     }
-    let s = load_settings(&app);
-    let current = st
-        .mounted
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(|m| (m.server.clone(), m.token.clone()));
-    let mode = s.mode();
-    if s.enabled() && current != Some((server.clone(), token.clone())) && buero_vfs::check_available(mode).is_ok() {
-        do_mount(&app, &st, server.clone(), token.clone(), mode, s.mount_point()).await?;
+    // Erst jetzt lesen: beim Warten kann sich etwas geändert haben
+    let Some(e) = load_settings(&app).find(&server).cloned() else {
+        return Ok(status(&app, &st, &server));
+    };
+    let current = |c: Option<i64>| {
+        st.mounted().get(&(id, c)).is_some_and(|m| m.server == server && m.token == token)
+    };
+    // Ein Fehler hält die übrigen Ordner nicht auf
+    let mut problems = Vec::new();
+    let mode = e.mode();
+    if e.enabled() && !current(None) && buero_vfs::check_available(mode).is_ok() {
+        let path = e.mount_point().map(PathBuf::from).unwrap_or_else(|| buero_vfs::default_folder(&e.profile(), mode, None));
+        if let Err(x) = connect(&app, &st, e.profile(), server.clone(), token.clone(), mode, path, None).await {
+            problems.push(x);
+        }
     }
-    // Sync-Ordner der Sammlungen; ein Fehler hält die anderen nicht auf
-    if buero_vfs::check_available(buero_vfs::Mode::SyncFolder).is_ok() {
-        let mut problems = Vec::new();
-        for f in &s.folders {
-            let cur = st
-                .folders
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&f.collection_id)
-                .map(|m| (m.server.clone(), m.token.clone()));
-            if cur != Some((server.clone(), token.clone())) {
-                if let Err(e) = connect_folder(&app, &st, server.clone(), token.clone(), f).await {
-                    problems.push(format!("{}: {e}", f.name));
-                }
+    let mode = buero_vfs::Mode::SyncFolder;
+    if buero_vfs::check_available(mode).is_ok() {
+        for f in &e.folders {
+            if current(Some(f.collection_id)) {
+                continue;
+            }
+            let coll = Some((f.collection_id, f.name.clone()));
+            let path = PathBuf::from(f.path.trim());
+            if let Err(x) = connect(&app, &st, e.profile(), server.clone(), token.clone(), mode, path, coll).await {
+                problems.push(format!("{}: {x}", f.name));
             }
         }
-        if !problems.is_empty() {
-            return Err(problems.join("\n"));
-        }
     }
-    Ok(status(&app, &st))
+    if !problems.is_empty() {
+        return Err(problems.join("\n"));
+    }
+    Ok(status(&app, &st, &server))
 }
 
 /// Laufwerk bzw. Sync-Ordner (`collection_id`) im Dateimanager öffnen
 #[tauri::command]
-fn drive_open(app: tauri::AppHandle, st: State<'_, DriveState>, collection_id: Option<i64>) -> Result<(), String> {
-    if let Some(c) = collection_id {
-        let p = st
-            .folders
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&c)
-            .map(|m| m.drive.mount_point().display().to_string())
-            .ok_or("Nicht verbunden")?;
-        return app.opener().open_path(p, None::<&str>).map_err(|e| e.to_string());
-    }
-    let mp = st
-        .mounted
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(|m| m.drive.mount_point().to_path_buf())
-        .ok_or("Nicht eingebunden")?;
-    let mut p = mp.display().to_string();
+fn drive_open(app: tauri::AppHandle, st: State<'_, DriveState>, server: String, collection_id: Option<i64>) -> Result<(), String> {
+    let id = load_settings(&app).find(&server).ok_or("Server nicht eingerichtet")?.id;
+    let mut p = st
+        .mounted()
+        .get(&(id, collection_id))
+        .map(|m| m.drive.mount_point().display().to_string())
+        .ok_or("Nicht verbunden")?;
     // „B:“ allein wäre das aktuelle Verzeichnis auf B:
     if p.len() == 2 && p.ends_with(':') {
         p.push('\\');
@@ -469,7 +453,10 @@ async fn document_open(
     version: i64,
     filename: String,
 ) -> Result<(), String> {
-    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("geoeffnet").join(format!("{id}-v{version}"));
+    // Je Server getrennt: dieselbe Dokumentnummer ist anderswo ein anderes Dokument
+    let profile = update_settings(&app, |s| s.entry(&server).profile())?;
+    let opened = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("geoeffnet");
+    let dir = profile.dir(&opened).join(format!("{id}-v{version}"));
     let file = dir.join(safe_file_name(&filename));
     if !file.exists() {
         let target = file.clone();
@@ -551,6 +538,9 @@ fn remove_tree(dir: &std::path::Path) -> std::io::Result<()> {
 
 #[derive(Serialize)]
 struct FolderActivity {
+    server: String,
+    /// Name des Servers, wenn es mehrere gibt
+    server_name: Option<String>,
     /// `None`: Sync-Ordner bzw. Laufwerk für alle Sammlungen
     collection_id: Option<i64>,
     name: String,
@@ -564,42 +554,46 @@ struct FolderActivity {
 #[tauri::command]
 fn sync_activity(app: tauri::AppHandle, st: State<'_, DriveState>) -> Vec<FolderActivity> {
     let s = load_settings(&app);
+    let several = s.all().count() > 1;
+    let mounted = st.mounted();
     let mut out = Vec::new();
-    if let Some(m) = st.mounted.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        if let Some(state) = m.drive.activity() {
-            out.push(FolderActivity {
-                collection_id: None,
-                name: "Alle Sammlungen".into(),
-                path: m.drive.mount_point().display().to_string(),
-                connected: true,
-                state: Some(state),
-            });
-        }
-    }
-    let folders = st.folders.lock().unwrap_or_else(|e| e.into_inner());
-    for f in &s.folders {
-        let m = folders.get(&f.collection_id);
-        out.push(FolderActivity {
-            collection_id: Some(f.collection_id),
-            name: f.name.clone(),
-            path: f.path.clone(),
+    for e in s.all() {
+        let entry = |collection_id, name: &str, path: String, m: Option<&Mounted>| FolderActivity {
+            server: e.server.clone(),
+            server_name: several.then(|| e.profile().name),
+            collection_id,
+            name: name.into(),
+            path,
             connected: m.is_some(),
             state: m.and_then(|m| m.drive.activity()),
-        });
+        };
+        let whole = mounted.get(&(e.id, None));
+        if let Some(m) = whole.filter(|m| m.drive.activity().is_some()) {
+            out.push(entry(None, "Alle Sammlungen", m.drive.mount_point().display().to_string(), whole));
+        } else if several && e.enabled() {
+            // Ein anderer Server als der angezeigte: hier fällt auf, dass er fehlt
+            out.push(entry(None, "Alle Sammlungen", e.mount_point().unwrap_or_default(), None));
+        }
+        for f in &e.folders {
+            let m = mounted.get(&(e.id, Some(f.collection_id)));
+            out.push(entry(Some(f.collection_id), &f.name, f.path.clone(), m));
+        }
     }
     out
 }
 
-/// Sofort abgleichen (`collection_id`: nur diesen Ordner, sonst alle)
+/// Sofort abgleichen: alles bzw. nur diesen Ordner von `server`
 #[tauri::command]
-fn sync_now(st: State<'_, DriveState>, collection_id: Option<i64>) {
-    if collection_id.is_none() {
-        if let Some(m) = st.mounted.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            m.drive.sync_now();
-        }
-    }
-    for (c, m) in st.folders.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        if collection_id.is_none_or(|x| x == *c) {
+fn sync_now(app: tauri::AppHandle, st: State<'_, DriveState>, server: Option<String>, collection_id: Option<i64>) {
+    let only = match server {
+        Some(server) => match load_settings(&app).find(&server) {
+            Some(e) => Some((e.id, collection_id)),
+            None => return,
+        },
+        None => None,
+    };
+    for (k, m) in st.mounted().iter() {
+        if only.is_none_or(|o| o == *k) {
             m.drive.sync_now();
         }
     }
@@ -614,13 +608,14 @@ fn exclude_get(app: tauri::AppHandle) -> Vec<String> {
 /// Ausschlussmuster speichern und gleich abgleichen
 #[tauri::command]
 fn exclude_set(app: tauri::AppHandle, st: State<'_, DriveState>, patterns: Vec<String>) -> Result<Vec<String>, String> {
-    let mut s = load_settings(&app);
-    s.exclude = patterns.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
-    s.exclude.dedup();
-    save_settings(&app, &s)?;
-    buero_vfs::set_excludes(&s.exclude);
-    sync_now(st, None);
-    Ok(s.exclude)
+    let exclude = update_settings(&app, |s| {
+        s.exclude = patterns.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+        s.exclude.dedup();
+        s.exclude.clone()
+    })?;
+    buero_vfs::set_excludes(&exclude);
+    sync_now(app, st, None, None);
+    Ok(exclude)
 }
 
 /// Protokolldatei im Standardprogramm öffnen
@@ -724,10 +719,9 @@ async fn update_install(
     let update = st.0.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or("Kein Update gefunden")?;
     let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| format!("Download fehlgeschlagen: {e}"))?;
     // Vor dem Installieren aushängen: unter Windows beendet der Installer die App
-    {
-        let _busy = drive.busy.lock().await;
-        unmount_now(&drive);
-        disconnect_folders(&drive);
+    for id in load_settings(&app).all().map(|s| s.id).collect::<Vec<_>>() {
+        let _busy = drive.busy(id).await;
+        drive.disconnect(|k| k.0 == id);
     }
     update.install(bytes).map_err(|e| format!("Installation fehlgeschlagen: {e}"))?;
     app.restart()
@@ -740,8 +734,7 @@ async fn update_install(
 /// Ist ein Laufwerk oder Sync-Ordner verbunden? Dann muss Büro weiterlaufen,
 /// sonst wird nichts mehr abgeglichen und Platzhalter lassen sich nicht laden.
 fn sync_active(st: &DriveState) -> bool {
-    st.mounted.lock().unwrap_or_else(|e| e.into_inner()).is_some()
-        || !st.folders.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    !st.mounted().is_empty()
 }
 
 /// Hauptfenster zeigen und nach vorn holen
@@ -785,7 +778,8 @@ fn autostart_set(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
 /// sonst (und bei jedem normalen Start) das Fenster zeigen.
 fn start_hidden(app: &tauri::AppHandle) -> bool {
     let s = load_settings(app);
-    std::env::args().any(|a| a == AUTOSTART_ARG) && (s.enabled() || !s.folders.is_empty())
+    // `first` auch ohne Adresse (Datei aus der Zeit mit nur einem Server)
+    std::env::args().any(|a| a == AUTOSTART_ARG) && (s.first.active() || s.servers.iter().any(|x| x.active()))
 }
 
 fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
@@ -828,6 +822,9 @@ fn main() {
         .manage(DriveState::default())
         .manage(UpdateState::default())
         .invoke_handler(tauri::generate_handler![
+            servers_set,
+            server_move,
+            server_remove,
             drive_status,
             drive_mount,
             drive_unmount,
@@ -873,8 +870,7 @@ fn main() {
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 // Sauber aushängen, sonst bleibt ein toter Einhängepunkt zurück
-                unmount_now(&app.state::<DriveState>());
-                disconnect_folders(&app.state::<DriveState>());
+                app.state::<DriveState>().disconnect(|_| true);
             }
         });
 }

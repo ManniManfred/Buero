@@ -46,9 +46,16 @@ use crate::client::Client;
 use crate::activity::SharedLog;
 use crate::core::{is_temp, INBOX_NAME};
 use crate::list::{list_dir, Stamp};
+use crate::Profile;
 use crate::sync::{ActKind, Engine, LocalEntry, LocalFs, Meta};
 
-const PROVIDER: &str = "Buero";
+/// Anbieter in der Windows-Anmeldung. Entwicklungs-Builds können beim Bauen mit
+/// `BUERO_SYNC_PROVIDER` einen eigenen setzen, damit sie die Sync-Ordner des
+/// installierten Büros nicht übernehmen.
+const PROVIDER: &str = match option_env!("BUERO_SYNC_PROVIDER") {
+    Some(p) => p,
+    None => "Buero",
+};
 const ACCOUNT: &str = "Buero";
 const DISPLAY_NAME: &str = "Büro";
 /// `FILE_SHARE_READ`: andere dürfen lesen, aber nicht schreiben
@@ -112,20 +119,30 @@ fn canonical(path: &Path) -> std::io::Result<PathBuf> {
     Ok(out)
 }
 
-/// Anmeldung bei Windows: eine je Sammlung, eine für alle Sammlungen
-fn sync_root_id(collection: Option<i64>) -> Result<SyncRootId, String> {
-    let sid = SecurityId::current_user().map_err(text)?;
-    let account = match collection {
-        Some(c) => format!("{ACCOUNT}-{c}"),
-        None => ACCOUNT.to_string(),
+/// Kontoname der Anmeldung: je Server einer für alle Sammlungen und einer je
+/// Sammlung. Der erste Server behält die Namen aus der Zeit mit nur einem.
+fn account(profile: u32, collection: Option<i64>) -> String {
+    let base = match profile {
+        0 => ACCOUNT.to_string(),
+        p => format!("{ACCOUNT}-s{p}"),
     };
+    match collection {
+        Some(c) => format!("{base}-{c}"),
+        None => base,
+    }
+}
+
+/// Anmeldung bei Windows
+fn sync_root_id(profile: u32, collection: Option<i64>) -> Result<SyncRootId, String> {
+    let sid = SecurityId::current_user().map_err(text)?;
+    let account = account(profile, collection);
     Ok(SyncRootIdBuilder::new(PROVIDER).user_security_id(sid).account_name(&account).build())
 }
 
 /// Sync-Ordner bei Windows abmelden (beim Entfernen eines Ordners). Nur online
 /// vorhandene Platzhalter verschwinden, geladene Dateien bleiben.
-pub fn unregister(collection: Option<i64>) -> Result<(), String> {
-    let id = sync_root_id(collection)?;
+pub fn unregister(profile: u32, collection: Option<i64>) -> Result<(), String> {
+    let id = sync_root_id(profile, collection)?;
     if id.is_registered().unwrap_or(false) {
         id.unregister().map_err(|e| format!("Sync-Ordner abmelden: {e}"))?;
     }
@@ -133,8 +150,8 @@ pub fn unregister(collection: Option<i64>) -> Result<(), String> {
 }
 
 /// Ordner bei Windows anmelden. `true`: neu angemeldet (Index verwerfen).
-fn register(root: &Path, server: &str, collection: Option<i64>, display: &str) -> Result<bool, String> {
-    let id = sync_root_id(collection)?;
+fn register(root: &Path, server: &str, profile: u32, collection: Option<i64>, display: &str) -> Result<bool, String> {
+    let id = sync_root_id(profile, collection)?;
     let blob = match collection {
         Some(c) => format!("{server}#{c}"),
         None => server.to_string(),
@@ -205,6 +222,7 @@ impl Drop for Mount {
 pub fn mount(
     client: Client,
     server: &str,
+    profile: &Profile,
     root: &Path,
     cache: &Path,
     collection: Option<(i64, String)>,
@@ -213,12 +231,14 @@ pub fn mount(
     check_available()?;
     fs::create_dir_all(root).map_err(|e| format!("Ordner „{}“ anlegen: {e}", root.display()))?;
     let root = canonical(root).map_err(text)?;
-    let display = match &collection {
-        Some((_, name)) => format!("{DISPLAY_NAME} – {name}"),
-        None => DISPLAY_NAME.to_string(),
-    };
+    let mut display = DISPLAY_NAME.to_string();
+    let server_name = (profile.id != 0).then_some(profile.name.as_str());
+    for part in server_name.into_iter().chain(collection.as_ref().map(|(_, n)| n.as_str())) {
+        display.push_str(" – ");
+        display.push_str(part);
+    }
     let coll = collection.as_ref().map(|(c, _)| *c);
-    let fresh = register(&root, server, coll, &display)?;
+    let fresh = register(&root, server, profile.id, coll, &display)?;
     let docs = cache.join("docs");
     let uploads = cache.join("upload");
     for d in [&docs, &uploads] {
@@ -1049,6 +1069,15 @@ impl SyncFilter for Filter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accounts_per_server() {
+        // Bestehende Anmeldungen müssen wiedergefunden werden
+        assert_eq!(account(0, None), "Buero");
+        assert_eq!(account(0, Some(5)), "Buero-5");
+        assert_eq!(account(1, None), "Buero-s1");
+        assert_eq!(account(1, Some(5)), "Buero-s1-5");
+    }
 
     struct TempDir(PathBuf);
     impl TempDir {

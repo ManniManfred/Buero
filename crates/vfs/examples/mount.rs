@@ -25,6 +25,7 @@ fn main() {
         std::process::exit(2);
     };
     let drive = buero_vfs::mount(buero_vfs::Options {
+        profile: Default::default(),
         server: server.clone(),
         token: (token != "-").then(|| token.clone()),
         mode: buero_vfs::Mode::Drive,

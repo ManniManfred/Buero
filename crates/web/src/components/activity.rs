@@ -32,6 +32,8 @@ struct State {
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 struct Folder {
+    server: String,
+    server_name: Option<String>,
     collection_id: Option<i64>,
     name: String,
     path: String,
@@ -122,7 +124,7 @@ pub fn ActivityWindow() -> impl IntoView {
 
     let sync_all = move |_| {
         spawn_local(async move {
-            let _ = invoke::<()>("sync_now", json!({ "collectionId": null })).await;
+            let _ = invoke::<()>("sync_now", json!({})).await;
         });
     };
     let open_log = move |_| {
@@ -164,7 +166,7 @@ pub fn ActivityWindow() -> impl IntoView {
 
 #[component]
 fn FolderCard(folder: Folder, only_errors: RwSignal<bool>, message: RwSignal<Option<String>>) -> impl IntoView {
-    let Folder { collection_id, name, path, connected, state } = folder;
+    let Folder { server, server_name, collection_id, name, path, connected, state } = folder;
     let (status, class) = match &state {
         _ if !connected => ("getrennt".to_string(), "pill"),
         None => ("verbunden".to_string(), "pill ok"),
@@ -179,14 +181,19 @@ fn FolderCard(folder: Folder, only_errors: RwSignal<bool>, message: RwSignal<Opt
     let last = state.as_ref().and_then(|s| s.last_sync).map(|t| format!("Zuletzt abgeglichen {}", ago(t)));
     let errors = state.as_ref().map(|s| s.errors.clone()).unwrap_or_default();
     let entries = state.map(|s| s.entries).unwrap_or_default();
+    let name = match server_name {
+        Some(s) => format!("{s} – {name}"),
+        None => name,
+    };
+    let server = StoredValue::new(server);
     let sync = move |_| {
         spawn_local(async move {
-            let _ = invoke::<()>("sync_now", json!({ "collectionId": collection_id })).await;
+            let _ = invoke::<()>("sync_now", json!({ "server": server.get_value(), "collectionId": collection_id })).await;
         });
     };
     let open = move |_| {
         spawn_local(async move {
-            if let Err(e) = invoke::<()>("drive_open", json!({ "collectionId": collection_id })).await {
+            if let Err(e) = invoke::<()>("drive_open", json!({ "server": server.get_value(), "collectionId": collection_id })).await {
                 message.set(Some(e));
             }
         });

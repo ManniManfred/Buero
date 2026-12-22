@@ -13,6 +13,7 @@ mod js;
 mod markdown;
 mod nav;
 mod offline;
+mod servers;
 mod state;
 mod util;
 
@@ -67,6 +68,12 @@ fn App() -> impl IntoView {
         spawn_local(async move {
             match c.api.get::<shared::AuthStatus>("/api/auth/status").await {
                 Ok(s) if s.authenticated => {
+                    if api::is_desktop() {
+                        let base = c.api.base.get_untracked();
+                        servers::ensure(&base);
+                        servers::set_login(&base, c.api.token.get_untracked(), true);
+                        c.api.servers_changed.notify();
+                    }
                     c.api.unauthorized.set(false);
                     // Schlüssel für Vorschau & Co. vor dem ersten Bild holen
                     if let Err(e) = c.api.load_file_key().await {
@@ -78,7 +85,13 @@ fn App() -> impl IntoView {
                         components::update::check(c, false);
                     }
                 }
-                Ok(_) => phase.set(Phase::Login),
+                Ok(_) => {
+                    if api::is_desktop() {
+                        servers::ensure(&c.api.base.get_untracked());
+                        c.api.servers_changed.notify();
+                    }
+                    phase.set(Phase::Login)
+                }
                 Err(e) => {
                     c.notify(e, true);
                     phase.set(if api::is_desktop() { Phase::NeedServer } else { Phase::Login });
@@ -112,6 +125,7 @@ fn App() -> impl IntoView {
     if api::is_desktop() {
         // Fenster ohne Systemrahmen: eigene Titelleiste (Abstände über CSS)
         let _ = document().document_element().map(|e| e.class_list().add_1("desktop"));
+        servers::sync_others(c);
     }
 
     view! {
@@ -148,11 +162,7 @@ fn ServerSetup(on_done: Callback<()>) -> impl IntoView {
     let url = RwSignal::new(c.api.base.get_untracked());
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        let mut u = url.get_untracked().trim().to_string();
-        if !u.starts_with("http://") && !u.starts_with("https://") {
-            u = format!("https://{u}");
-        }
-        c.api.set_server(&u);
+        c.api.set_server(&servers::normalize(&url.get_untracked()));
         on_done.run(());
     };
     view! {
@@ -164,6 +174,7 @@ fn ServerSetup(on_done: Callback<()>) -> impl IntoView {
                     prop:value=move || url.get()
                     on:input=move |ev| url.set(event_target_value(&ev)) />
                 <button class="primary" type="submit">"Verbinden"</button>
+                <servers::KnownServers />
             </form>
         </div>
     }
