@@ -695,6 +695,7 @@ dependencies = [
  "serde_json",
  "shared",
  "ureq",
+ "windows",
 ]
 
 [[package]]

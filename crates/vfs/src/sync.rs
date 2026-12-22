@@ -125,6 +125,11 @@ pub trait LocalFs {
     fn replace_file(&self, path: &[String], meta: &Meta, size: u64, mtime: i64) -> std::io::Result<()>;
     /// Inhalt für den Upload festhalten: Kopie und Kennung des Stands
     fn snapshot(&self, path: &[String]) -> std::io::Result<(PathBuf, u64)>;
+    /// Ist der Inhalt trotz fehlender Abgleich-Markierung noch der zuletzt
+    /// abgeglichene (`size`, `mtime`)? Windows nimmt die Markierung auch beim
+    /// Umbenennen weg. Liefert dann die Kennung des Stands für
+    /// [`LocalFs::mark_synced`]; `None`: geändert oder nicht sicher.
+    fn unchanged_content(&self, path: &[String], size: u64, mtime: i64) -> std::io::Result<Option<u64>>;
     /// Kennung speichern (macht neue Einträge zu Platzhaltern) und – wenn die
     /// Datei seit `stamp` unverändert ist – als abgeglichen markieren.
     /// `false`: inzwischen wieder geändert (bleibt zum Hochladen markiert).
@@ -537,7 +542,13 @@ impl<R: Remote, L: LocalFs> Engine<R, L> {
         }
         let mut meta = Meta::Doc { id, dir: dir_key(mdir), version, name: mname.to_string() };
         let mut stamp = None;
-        if e.dirty {
+        // Nur umbenannt oder verschoben: nichts hochladen (und nur online
+        // Vorhandenes nicht erst dafür laden). Größe und Datum am Server
+        // beschreiben nur dann den hiesigen Stand, wenn die Version stimmt.
+        if e.dirty && version == doc.version {
+            stamp = self.local.unchanged_content(&e.path, doc.size.max(0) as u64, doc_mtime(doc)).unwrap_or(None);
+        }
+        if e.dirty && stamp.is_none() {
             let (file, st) = match self.local.snapshot(&e.path) {
                 Ok(x) => x,
                 Err(err) => {
@@ -1151,6 +1162,8 @@ mod tests {
         /// `None`: Platzhalter ohne geladenen Inhalt
         content: Option<String>,
         dirty: bool,
+        /// Inhalt seit dem letzten Abgleich beschrieben
+        written: bool,
         stamp: u64,
         /// Änderungsdatum, das der Abgleich dem Platzhalter gegeben hat
         mtime: i64,
@@ -1180,14 +1193,15 @@ mod tests {
             let p = Self::p(path);
             let st = self.tick();
             let mut n = self.nodes.borrow_mut();
-            let node = n.entry(lower(&p)).or_insert(Node { path: p.clone(), is_dir: false, meta: None, content: None, dirty: true, stamp: 0, mtime: 0 });
+            let node = n.entry(lower(&p)).or_insert(Node { path: p.clone(), is_dir: false, meta: None, content: None, dirty: true, written: false, stamp: 0, mtime: 0 });
             node.content = Some(content.into());
             node.dirty = true;
+            node.written = true;
             node.stamp = st;
         }
         fn mkdir(&self, path: &str) {
             let p = Self::p(path);
-            self.nodes.borrow_mut().insert(lower(&p), Node { path: p, is_dir: true, meta: None, content: None, dirty: false, stamp: 0, mtime: 0 });
+            self.nodes.borrow_mut().insert(lower(&p), Node { path: p, is_dir: true, meta: None, content: None, dirty: false, written: false, stamp: 0, mtime: 0 });
         }
         fn user_rename(&self, from: &str, to: &str) {
             self.rename(&Self::p(from), &Self::p(to)).unwrap();
@@ -1231,7 +1245,7 @@ mod tests {
             if n.contains_key(&lower(path)) {
                 return Err(io_err("exists"));
             }
-            n.insert(lower(path), Node { path: path.to_vec(), is_dir: true, meta: Some(meta.clone()), content: None, dirty: false, stamp: 0, mtime: 0 });
+            n.insert(lower(path), Node { path: path.to_vec(), is_dir: true, meta: Some(meta.clone()), content: None, dirty: false, written: false, stamp: 0, mtime: 0 });
             Ok(())
         }
         fn create_file(&self, path: &[String], meta: &Meta, _size: u64, mtime: i64) -> std::io::Result<()> {
@@ -1239,7 +1253,7 @@ mod tests {
             if n.contains_key(&lower(path)) {
                 return Err(io_err("exists"));
             }
-            n.insert(lower(path), Node { path: path.to_vec(), is_dir: false, meta: Some(meta.clone()), content: None, dirty: false, stamp: 0, mtime });
+            n.insert(lower(path), Node { path: path.to_vec(), is_dir: false, meta: Some(meta.clone()), content: None, dirty: false, written: false, stamp: 0, mtime });
             Ok(())
         }
         fn replace_file(&self, path: &[String], meta: &Meta, _size: u64, mtime: i64) -> std::io::Result<()> {
@@ -1248,6 +1262,7 @@ mod tests {
             node.meta = Some(meta.clone());
             node.content = None;
             node.dirty = false;
+            node.written = false;
             node.mtime = mtime;
             Ok(())
         }
@@ -1258,12 +1273,18 @@ mod tests {
             std::fs::write(&file, node.content.clone().unwrap_or_default())?;
             Ok((file, node.stamp))
         }
+        fn unchanged_content(&self, path: &[String], _size: u64, _mtime: i64) -> std::io::Result<Option<u64>> {
+            let n = self.nodes.borrow();
+            let node = n.get(&lower(path)).ok_or(io_err("missing"))?;
+            Ok((!node.written).then_some(node.stamp))
+        }
         fn mark_synced(&self, path: &[String], meta: &Meta, stamp: Option<u64>) -> std::io::Result<bool> {
             let mut n = self.nodes.borrow_mut();
             let node = n.get_mut(&lower(path)).ok_or(io_err("missing"))?;
             node.meta = Some(meta.clone());
             if stamp.is_none() || stamp == Some(node.stamp) {
                 node.dirty = false;
+                node.written = false;
                 Ok(true)
             } else {
                 Ok(false)
@@ -1285,6 +1306,10 @@ mod tests {
                 let mut np = to.to_vec();
                 np.extend(v.path[from.len()..].iter().cloned());
                 v.path = np;
+                // Wie Windows: Umbenennen nimmt Dateien die Abgleich-Markierung
+                if !v.is_dir && v.path.len() == to.len() {
+                    v.dirty = true;
+                }
                 n.insert(lower(&v.path), v);
             }
             Ok(())
@@ -1463,6 +1488,30 @@ mod tests {
         assert!(e.local.has("Privat/Bescheid ESt 2024.pdf"));
         assert!(!e.local.has("Steuer/Bescheid ESt 2024.pdf"));
         let _ = steuer;
+    }
+
+    #[test]
+    fn rename_does_not_upload_content() {
+        let (mut e, _, doc) = setup();
+        let versions = |e: &Engine<FakeRemote, FakeLocal>| e.remote.log().iter().filter(|l| l.starts_with("version")).count();
+        e.local.user_rename("Steuer/Bescheid 2024.pdf", "Steuer/Neu.pdf");
+        e.reconcile().unwrap();
+        assert_eq!(e.remote.get(doc).unwrap().0.title, "Neu");
+        assert_eq!(versions(&e), 0);
+        assert!(!e.local.node("Steuer/Neu.pdf").dirty);
+        // Am Server umbenannt: auch das ist keine neue Fassung
+        e.remote.update_document(doc, &DocumentUpdate { title: Some("Vom Server".into()), ..Default::default() }).unwrap();
+        e.reconcile().unwrap();
+        e.reconcile().unwrap();
+        assert!(e.local.has("Steuer/Vom Server.pdf"));
+        assert_eq!(versions(&e), 0);
+        // Umbenannt und bearbeitet: beides kommt an
+        e.local.user_rename("Steuer/Vom Server.pdf", "Steuer/Beides.pdf");
+        e.local.write("Steuer/Beides.pdf", "v2");
+        e.reconcile().unwrap();
+        let (d, c) = e.remote.get(doc).unwrap();
+        assert_eq!((d.title.as_str(), d.version, c.as_str()), ("Beides", 2, "v2"));
+        assert_eq!(versions(&e), 1);
     }
 
     #[test]
