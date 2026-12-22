@@ -238,17 +238,37 @@ fn servers_set(app: tauri::AppHandle, servers: Vec<ServerName>, active: String) 
     })
 }
 
-/// Server unter neuer Adresse weiterführen (derselbe Server ist umgezogen)
+/// Server unter neuer Adresse weiterführen. Gilt die Anmeldung auch dort, ist es
+/// derselbe Server und die Sync-Ordner bleiben, wie sie sind. Sonst geschieht
+/// nichts (`false`), außer mit `force`: dann sind die Ordner neu einzurichten.
 #[tauri::command]
-async fn server_move(app: tauri::AppHandle, st: State<'_, DriveState>, from: String, to: String) -> Result<(), String> {
+async fn server_move(
+    app: tauri::AppHandle,
+    st: State<'_, DriveState>,
+    from: String,
+    to: String,
+    token: Option<String>,
+    force: bool,
+) -> Result<bool, String> {
     let s = load_settings(&app);
-    let Some(id) = s.find(&from).map(|e| e.id) else { return Ok(()) };
-    if s.find(&to).is_some_and(|e| e.id != id) {
+    let Some(e) = s.find(&from).cloned() else { return Ok(true) };
+    if s.find(&to).is_some_and(|x| x.id != e.id) {
         return Err(format!("„{to}“ ist schon eingerichtet."));
     }
-    let _busy = st.busy(id).await;
-    st.disconnect(|k| k.0 == id);
-    update_settings(&app, |s| s.entry(&from).server = to.trim().to_string())
+    let same = !force && {
+        let client = buero_vfs::client::Client::new(&to, token);
+        tauri::async_runtime::spawn_blocking(move || client.knows_session())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("Unter „{to}“ antwortet kein Büro-Server: {e}"))?
+    };
+    if !same && !force && e.active() {
+        return Ok(false);
+    }
+    let _busy = st.busy(e.id).await;
+    st.disconnect(|k| k.0 == e.id);
+    update_settings(&app, |s| s.relocate(&from, &to, same))?;
+    Ok(true)
 }
 
 /// Server vergessen: Sync-Ordner trennen und bei Windows abmelden. Geladene

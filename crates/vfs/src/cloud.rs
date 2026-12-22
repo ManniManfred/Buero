@@ -218,7 +218,8 @@ impl Drop for Mount {
 }
 
 /// Sync-Ordner verbinden. `collection`: zugeordnete Sammlung (`None`: alle
-/// Sammlungen samt Eingang), `name`: ihr Name für den Explorer.
+/// Sammlungen samt Eingang), `name`: ihr Name für den Explorer. `server`: Adresse
+/// für die Anmeldung bei Windows; eine andere als bisher heißt anderer Server.
 pub fn mount(
     client: Client,
     server: &str,

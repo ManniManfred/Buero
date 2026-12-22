@@ -80,6 +80,9 @@ pub fn modes() -> Vec<Mode> {
 pub struct Profile {
     pub id: u32,
     pub name: String,
+    /// Adresse, unter der die Sync-Ordner bei Windows angemeldet sind, falls
+    /// der Server seither umgezogen ist
+    pub origin: Option<String>,
 }
 
 impl Profile {
@@ -275,7 +278,7 @@ pub fn mount(o: Options) -> Result<Drive, String> {
             });
             let name = o.collection.as_ref().map(|(_, n)| n.clone()).unwrap_or_else(|| "Alle Sammlungen".into());
             let log = activity::ActivityLog::new(log_name(&o.profile, &name), Some(log_file(&o.cache_dir)));
-            let mount = cloud::mount(client, &o.server, &o.profile, &o.mount_point, &cache, o.collection, log.clone())?;
+            let mount = cloud::mount(client, o.profile.origin.as_deref().unwrap_or(&o.server), &o.profile, &o.mount_point, &cache, o.collection, log.clone())?;
             return Ok(Drive {
                 mode: o.mode,
                 collection: coll,
@@ -355,7 +358,7 @@ mod tests {
     #[test]
     fn servers_are_kept_apart() {
         let first = Profile::default();
-        let second = Profile { id: 2, name: "Hof: Süd/West".into() };
+        let second = Profile { id: 2, name: "Hof: Süd/West".into(), origin: None };
         let name = |p: PathBuf| p.file_name().unwrap().to_string_lossy().into_owned();
         // Der erste Server behält die bisherigen Orte
         assert_eq!(name(default_folder(&first, Mode::SyncFolder, None)), "Büro");
