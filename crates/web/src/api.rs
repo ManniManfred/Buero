@@ -51,27 +51,44 @@ pub struct Api {
     pub file_key: RwSignal<String>,
     /// Wird bei 401 gesetzt, damit die Anmeldung erscheint
     pub unauthorized: RwSignal<bool>,
+    /// Desktop-Client: Serverliste geändert (siehe `servers`)
+    pub servers_changed: Trigger,
 }
 
 impl Api {
     pub fn new() -> Self {
         let base = if is_desktop() { load(KEY_SERVER).unwrap_or_default() } else { String::new() };
+        // Einrichtung aus der Zeit mit nur einem Server in die Liste übernehmen
+        if !base.is_empty() && crate::servers::list().is_empty() {
+            let token = load(KEY_TOKEN);
+            crate::servers::ensure(&base);
+            crate::servers::set_login(&base, token.clone(), token.is_some());
+        }
         Api {
             base: RwSignal::new(base),
             token: RwSignal::new(load(KEY_TOKEN)),
             file_key: RwSignal::new(String::new()),
             unauthorized: RwSignal::new(false),
+            servers_changed: Trigger::new(),
         }
     }
 
+    /// Anderen Server anzeigen, mit der dort bestehenden Anmeldung (leer: neu wählen)
     pub fn set_server(&self, url: &str) {
         let url = url.trim().trim_end_matches('/').to_string();
+        let token = crate::servers::token_of(&url);
         save(KEY_SERVER, Some(&url));
+        save(KEY_TOKEN, token.as_deref());
+        self.file_key.set(String::new());
+        self.token.set(token);
         self.base.set(url);
     }
 
     pub fn set_token(&self, token: Option<String>) {
         save(KEY_TOKEN, token.as_deref());
+        if is_desktop() {
+            crate::servers::set_login(&self.base.get_untracked(), token.clone(), token.is_some());
+        }
         if token.is_none() {
             self.file_key.set(String::new());
         }

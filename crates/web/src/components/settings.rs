@@ -125,19 +125,9 @@ pub fn Settings() -> impl IntoView {
 #[component]
 fn GeneralPane() -> impl IntoView {
     let c = ctx();
-    let server = RwSignal::new(c.api.base.get_untracked());
     view! {
         <Show when=is_desktop>
-            <h3>"Server"</h3>
-            <label>"Server-Adresse"
-                <input type="url" prop:value=move || server.get() on:input=move |ev| server.set(event_target_value(&ev)) />
-            </label>
-            <div class="button-row">
-                <button on:click=move |_| {
-                    c.api.set_server(&server.get_untracked());
-                    let _ = window().location().reload();
-                }>"Speichern & neu verbinden"</button>
-            </div>
+            <crate::servers::ServerSection />
             <hr />
             <crate::components::drive::AutostartSection />
             <crate::components::update::UpdateSection />

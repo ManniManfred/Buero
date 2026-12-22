@@ -35,6 +35,7 @@ pub fn TitleBar(#[prop(into)] ready: Signal<bool>) -> impl IntoView {
                 </Show>
             </div>
             <div class="tb-main">
+                <crate::servers::ServerSwitch />
                 <Show when=move || ready.get() && !c.dashboard.get()>
                     <SearchRow />
                 </Show>

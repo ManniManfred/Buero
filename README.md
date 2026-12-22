@@ -579,6 +579,25 @@ liegen dort welche, werden nur diese (unter `/desktop/`) angeboten.
 Beim ersten Start fragt der Client nach der Server-Adresse
 (z. B. `https://buero.deine-domain.de`), danach nach dem Passwort.
 
+### Mehrere Server
+
+Weitere Server kommen unter *Einstellungen → Allgemein* dazu; Namen lassen sich
+dort ändern. Angezeigt wird immer ein Server, gewechselt wird in der Titelleiste
+(der Umschalter erscheint ab zwei Servern). Jeder Server hat seine eigene
+Anmeldung und eigene Sync-Ordner (vorgeschlagen `Büro (<Name>)`), und die
+Sync-Ordner **aller** Server gleichen gleichzeitig ab. Ist ein Server beim Start
+nicht erreichbar, versucht es der Client jede Minute erneut.
+
+Der zuerst eingerichtete Server behält Ordner und Zwischenspeicher aus älteren
+Versionen. „Entfernen“ trennt die Sync-Ordner eines Servers und meldet sie bei
+Windows ab; geladene Dateien bleiben. „Adresse ändern“ ist für einen umgezogenen
+Server gedacht: Sync-Ordner müssen danach leer neu verbunden werden.
+
+Entwicklungs-Builds zum Ausprobieren neben dem installierten Büro brauchen eine
+eigene Kennung (`TAURI_CONFIG={"identifier":"…"}`) und mit
+`BUERO_SYNC_PROVIDER=…` eine eigene Windows-Anmeldung, sonst übernehmen sie
+dessen Sync-Ordner.
+
 ### Automatische Updates
 
 Der Desktop-Client holt Updates von **seinem eigenen Büro-Server**

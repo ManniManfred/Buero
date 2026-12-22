@@ -73,8 +73,29 @@ pub fn modes() -> Vec<Mode> {
     }
 }
 
+/// Server, zu dem ein Sync-Ordner bzw. Laufwerk gehört. `id` 0 ist der zuerst
+/// eingerichtete; er behält Ordner, Zwischenspeicher und Windows-Anmeldung aus
+/// der Zeit, als Büro nur einen Server kannte.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Profile {
+    pub id: u32,
+    pub name: String,
+}
+
+impl Profile {
+    /// Eigener Bereich in einem gemeinsamen Zwischenspeicher
+    pub fn dir(&self, base: &Path) -> PathBuf {
+        match self.id {
+            0 => base.to_path_buf(),
+            id => base.join(format!("server-{id}")),
+        }
+    }
+}
+
 /// Einstellungen zum Einbinden
 pub struct Options {
+    /// Zugehöriger Server (trennt die Ordner mehrerer Server)
+    pub profile: Profile,
     /// Server-Adresse, z. B. `https://buero.example.com`
     pub server: String,
     pub token: Option<String>,
@@ -230,6 +251,15 @@ pub fn check_available(mode: Mode) -> Result<(), String> {
     }
 }
 
+/// Name im gemeinsamen Protokoll
+#[cfg(any(target_os = "linux", windows))]
+fn log_name(profile: &Profile, name: &str) -> String {
+    match profile.id {
+        0 => name.to_string(),
+        _ => format!("{}: {name}", profile.name),
+    }
+}
+
 /// Bindet die Sammlungen ein.
 pub fn mount(o: Options) -> Result<Drive, String> {
     check_available(o.mode)?;
@@ -239,13 +269,13 @@ pub fn mount(o: Options) -> Result<Drive, String> {
         #[cfg(windows)]
         {
             let coll = o.collection.as_ref().map(|(c, _)| *c);
-            let cache = o.cache_dir.join(match coll {
+            let cache = o.profile.dir(&o.cache_dir).join(match coll {
                 Some(c) => format!("sync-{c}"),
                 None => "sync".into(),
             });
             let name = o.collection.as_ref().map(|(_, n)| n.clone()).unwrap_or_else(|| "Alle Sammlungen".into());
-            let log = activity::ActivityLog::new(name, Some(log_file(&o.cache_dir)));
-            let mount = cloud::mount(client, &o.server, &o.mount_point, &cache, o.collection, log.clone())?;
+            let log = activity::ActivityLog::new(log_name(&o.profile, &name), Some(log_file(&o.cache_dir)));
+            let mount = cloud::mount(client, &o.server, &o.profile, &o.mount_point, &cache, o.collection, log.clone())?;
             return Ok(Drive {
                 mode: o.mode,
                 collection: coll,
@@ -260,8 +290,8 @@ pub fn mount(o: Options) -> Result<Drive, String> {
     }
     #[cfg(target_os = "linux")]
     {
-        let log = activity::ActivityLog::new("Laufwerk", Some(log_file(&o.cache_dir)));
-        let vfs = Vfs::new(client, o.cache_dir, false).map_err(|e| format!("Zwischenspeicher: {e}"))?;
+        let log = activity::ActivityLog::new(log_name(&o.profile, "Laufwerk"), Some(log_file(&o.cache_dir)));
+        let vfs = Vfs::new(client, o.profile.dir(&o.cache_dir), false).map_err(|e| format!("Zwischenspeicher: {e}"))?;
         let vfs = Arc::new(vfs.with_log(log.clone()));
         vfs.refresh(true).map_err(|e| format!("Laden fehlgeschlagen: {e:?}"))?;
         let mount = fuse::mount(vfs.clone(), &o.mount_point)?;
@@ -285,26 +315,54 @@ pub fn mount(o: Options) -> Result<Drive, String> {
 
 /// Sync-Ordner bei Windows abmelden, nachdem er getrennt wurde (Ordner
 /// entfernt). Geladene Dateien bleiben, nur online vorhandene verschwinden.
-pub fn forget_sync_folder(collection: Option<i64>) -> Result<(), String> {
+pub fn forget_sync_folder(profile: u32, collection: Option<i64>) -> Result<(), String> {
     #[cfg(windows)]
     {
-        cloud::unregister(collection)
+        cloud::unregister(profile, collection)
     }
     #[cfg(not(windows))]
     {
-        let _ = collection;
+        let _ = (profile, collection);
         Ok(())
     }
 }
 
-/// Vorgeschlagener Ort für den Sync-Ordner einer Sammlung
-pub fn default_folder_for(name: &str) -> PathBuf {
-    let base = default_mount_point(Mode::SyncFolder);
-    let clean: String = name
-        .chars()
-        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
-        .collect();
-    let clean = clean.trim().trim_end_matches('.').to_string();
-    let file = format!("{} - {}", base.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), clean);
-    base.with_file_name(file)
+/// Vorgeschlagener Ort: `Büro`, bei weiteren Servern `Büro (<Server>)`, für
+/// eine einzelne Sammlung ergänzt um ` - <Sammlung>`
+pub fn default_folder(profile: &Profile, mode: Mode, collection: Option<&str>) -> PathBuf {
+    let base = default_mount_point(mode);
+    let mut name = base.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    if profile.id != 0 {
+        name.push_str(&format!(" ({})", clean_name(&profile.name)));
+    }
+    if let Some(c) = collection {
+        name.push_str(&format!(" - {}", clean_name(c)));
+    }
+    base.with_file_name(name)
+}
+
+/// Als Teil eines Ordnernamens brauchbar machen
+fn clean_name(name: &str) -> String {
+    let clean: String =
+        name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
+    clean.trim().trim_end_matches('.').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn servers_are_kept_apart() {
+        let first = Profile::default();
+        let second = Profile { id: 2, name: "Hof: Süd/West".into() };
+        let name = |p: PathBuf| p.file_name().unwrap().to_string_lossy().into_owned();
+        // Der erste Server behält die bisherigen Orte
+        assert_eq!(name(default_folder(&first, Mode::SyncFolder, None)), "Büro");
+        assert_eq!(name(default_folder(&first, Mode::SyncFolder, Some("Steuer"))), "Büro - Steuer");
+        assert_eq!(first.dir(Path::new("cache")), Path::new("cache"));
+        assert_eq!(name(default_folder(&second, Mode::SyncFolder, None)), "Büro (Hof_ Süd_West)");
+        assert_eq!(name(default_folder(&second, Mode::SyncFolder, Some("Steuer"))), "Büro (Hof_ Süd_West) - Steuer");
+        assert_eq!(second.dir(Path::new("cache")), Path::new("cache").join("server-2"));
+    }
 }
