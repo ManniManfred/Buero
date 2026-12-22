@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use shared::{
     ChunkedUpload, ChunkedUploadStatus, Collection, CollectionInput, DocumentSummary, DocumentUpdate, ListResponse,
-    UploadResult,
+    SyncListing, UploadResult,
 };
 use ureq::unversioned::multipart::{Form, Part};
 
@@ -159,6 +159,23 @@ impl Client {
                 });
             }
         }
+    }
+
+    /// Alle Dokumente und Sammlungen in einer Anfrage, sofern sich seit `since`
+    /// (`state` der letzten Antwort) etwas geändert hat. `None`: der Server
+    /// kennt die Abfrage noch nicht.
+    pub fn sync_listing(&self, since: Option<&str>) -> ApiResult<Option<SyncListing>> {
+        let url = self.url(&format!("/api/sync?since={}", since.unwrap_or_default()));
+        let r = match Self::check(self.auth(self.agent.get(&url)).call()) {
+            Err(e) if e.status == Some(404) => return Ok(None),
+            r => r?,
+        };
+        // Ältere Server liefern unter unbekannten Adressen die Weboberfläche
+        let json = r.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.contains("json"));
+        if !json {
+            return Ok(None);
+        }
+        Self::json(Ok(r)).map(Some)
     }
 
     /// Lädt die aktuelle Fassung eines Dokuments nach `dest` (über eine

@@ -89,6 +89,7 @@ async fn run(config: &config::Config) -> anyhow::Result<bool> {
             restart: restart.clone(),
             restoring: Default::default(),
             epoch: std::sync::RwLock::new(epoch),
+            sync_epoch: format!("{:016x}", rand::random::<u64>()),
             csp,
             login_limit: security::Limiter::new("Anmeldung"),
             share_limit: security::Limiter::new("Freigabe-Passwort"),

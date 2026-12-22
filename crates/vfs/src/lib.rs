@@ -21,6 +21,8 @@ pub mod sync;
 
 #[cfg(windows)]
 mod cloud;
+#[cfg(windows)]
+mod list;
 #[cfg(target_os = "linux")]
 mod fuse;
 

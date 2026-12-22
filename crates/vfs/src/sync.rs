@@ -29,9 +29,10 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use shared::{Collection, CollectionInput, DocumentSummary, DocumentUpdate};
+use shared::{Collection, CollectionInput, DocumentSummary, DocumentUpdate, SyncCollection, SyncDocument};
 
 use crate::client::{ApiError, ApiResult, Client};
 use crate::core::{doc_mtime, is_temp, sanitize_name, stem, title_from_name, Dir, Entry, Snapshot, INBOX_NAME};
@@ -125,6 +126,11 @@ pub trait LocalFs {
     fn replace_file(&self, path: &[String], meta: &Meta, size: u64, mtime: i64) -> std::io::Result<()>;
     /// Inhalt für den Upload festhalten: Kopie und Kennung des Stands
     fn snapshot(&self, path: &[String]) -> std::io::Result<(PathBuf, u64)>;
+    /// Ist der Inhalt trotz fehlender Abgleich-Markierung noch der zuletzt
+    /// abgeglichene (`size`, `mtime`)? Windows nimmt die Markierung auch beim
+    /// Umbenennen weg. Liefert dann die Kennung des Stands für
+    /// [`LocalFs::mark_synced`]; `None`: geändert oder nicht sicher.
+    fn unchanged_content(&self, path: &[String], size: u64, mtime: i64) -> std::io::Result<Option<u64>>;
     /// Kennung speichern (macht neue Einträge zu Platzhaltern) und – wenn die
     /// Datei seit `stamp` unverändert ist – als abgeglichen markieren.
     /// `false`: inzwischen wieder geändert (bleibt zum Hochladen markiert).
@@ -138,8 +144,20 @@ pub trait LocalFs {
     }
 }
 
+/// Stand des Servers
+pub enum Listing {
+    /// Nichts Neues seit dem genannten Stand
+    Unchanged,
+    /// `state`: Kennung dieses Stands (`None`: Server kennt keine)
+    Full { state: Option<String>, colls: Vec<Collection>, docs: Vec<DocumentSummary> },
+}
+
 /// Zugriff auf den Büro-Server
 pub trait Remote {
+    /// Sammlungen und Dokumente, falls sie sich seit `since` geändert haben
+    fn listing(&self, _since: Option<&str>) -> ApiResult<Listing> {
+        Ok(Listing::Full { state: None, colls: self.collections()?, docs: self.all_documents()? })
+    }
     fn collections(&self) -> ApiResult<Vec<Collection>>;
     fn all_documents(&self) -> ApiResult<Vec<DocumentSummary>>;
     fn upload(&self, file: &Path, filename: &str, title: &str, colls: &[i64]) -> ApiResult<DocumentSummary>;
@@ -152,6 +170,20 @@ pub trait Remote {
 }
 
 impl Remote for Client {
+    fn listing(&self, since: Option<&str>) -> ApiResult<Listing> {
+        let Some(l) = self.sync_listing(since)? else {
+            // Älterer Server: seitenweise alles laden
+            return Ok(Listing::Full { state: None, colls: Client::collections(self)?, docs: Client::all_documents(self)? });
+        };
+        if l.unchanged {
+            return Ok(Listing::Unchanged);
+        }
+        Ok(Listing::Full {
+            state: Some(l.state),
+            colls: l.collections.into_iter().map(collection_of).collect(),
+            docs: l.documents.into_iter().map(summary_of).collect(),
+        })
+    }
     fn collections(&self) -> ApiResult<Vec<Collection>> {
         Client::collections(self)
     }
@@ -178,6 +210,40 @@ impl Remote for Client {
     }
     fn delete_collection(&self, id: i64) -> ApiResult<()> {
         Client::delete_collection(self, id)
+    }
+}
+
+fn collection_of(c: SyncCollection) -> Collection {
+    Collection { id: c.id, parent_id: c.parent_id, name: c.name, color: None, document_count: 0, ai_locked: false }
+}
+
+/// Kurzform als Zusammenfassung; was der Abgleich nicht braucht, bleibt leer
+fn summary_of(d: SyncDocument) -> DocumentSummary {
+    DocumentSummary {
+        id: d.id,
+        title: d.title,
+        original_filename: d.original_filename,
+        mime: String::new(),
+        kind: String::new(),
+        size: d.size,
+        created_at: d.mtime,
+        updated_at: d.mtime,
+        document_date: None,
+        file_mtime: Some(d.mtime),
+        version: d.version,
+        extract_status: String::new(),
+        page_count: None,
+        has_thumbnail: false,
+        collection_ids: d.collection_ids,
+        tag_ids: Vec::new(),
+        farm_ids: Vec::new(),
+        parent_id: None,
+        parent_title: None,
+        child_count: 0,
+        email_from: None,
+        email_sent_at: None,
+        snippet: None,
+        score: None,
     }
 }
 
@@ -242,6 +308,8 @@ pub struct Engine<R: Remote, L: LocalFs> {
     pub remote: R,
     pub local: L,
     state_file: Option<PathBuf>,
+    /// Zuletzt geladener Stand des Servers samt Kennung
+    loaded: Option<(String, Arc<Snapshot>)>,
     /// Zugeordnete Sammlung (`None`: alle Sammlungen samt Eingang)
     base: Option<i64>,
     index: BTreeSet<Ident>,
@@ -280,7 +348,7 @@ impl<R: Remote, L: LocalFs> Engine<R, L> {
             .and_then(|b| serde_json::from_slice::<IndexFile>(&b).ok())
             .map(|i| i.entries)
             .unwrap_or_default();
-        Engine { remote, local, state_file, base: None, index, missing: HashMap::new(), waiting: HashMap::new() }
+        Engine { remote, local, state_file, loaded: None, base: None, index, missing: HashMap::new(), waiting: HashMap::new() }
     }
 
     /// Ordner gehört zu genau einer Sammlung (samt Unter-Sammlungen)
@@ -294,10 +362,17 @@ impl<R: Remote, L: LocalFs> Engine<R, L> {
         self.base.map(Dir::Coll).unwrap_or(Dir::Root)
     }
 
-    fn load(&self) -> Result<Snapshot, String> {
-        let colls = self.remote.collections().map_err(|e| e.to_string())?;
-        let docs = self.remote.all_documents().map_err(|e| e.to_string())?;
-        let snap = Snapshot::build(colls, docs);
+    fn load(&mut self) -> Result<Arc<Snapshot>, String> {
+        let since = self.loaded.as_ref().map(|(s, _)| s.as_str());
+        let snap = match (self.remote.listing(since).map_err(|e| e.to_string())?, &self.loaded) {
+            (Listing::Unchanged, Some((_, snap))) => snap.clone(),
+            (Listing::Unchanged, None) => return Err("Unerwartete Antwort: kein Stand vom Server".into()),
+            (Listing::Full { state, colls, docs }, _) => {
+                let snap = Arc::new(Snapshot::build(colls, docs));
+                self.loaded = state.map(|s| (s, snap.clone()));
+                snap
+            }
+        };
         if let Some(b) = self.base {
             // Sonst würde der ganze Ordner geleert
             if !snap.colls.contains_key(&b) {
@@ -537,7 +612,13 @@ impl<R: Remote, L: LocalFs> Engine<R, L> {
         }
         let mut meta = Meta::Doc { id, dir: dir_key(mdir), version, name: mname.to_string() };
         let mut stamp = None;
-        if e.dirty {
+        // Nur umbenannt oder verschoben: nichts hochladen (und nur online
+        // Vorhandenes nicht erst dafür laden). Größe und Datum am Server
+        // beschreiben nur dann den hiesigen Stand, wenn die Version stimmt.
+        if e.dirty && version == doc.version {
+            stamp = self.local.unchanged_content(&e.path, doc.size.max(0) as u64, doc_mtime(doc)).unwrap_or(None);
+        }
+        if e.dirty && stamp.is_none() {
             let (file, st) = match self.local.snapshot(&e.path) {
                 Ok(x) => x,
                 Err(err) => {
@@ -999,6 +1080,8 @@ mod tests {
         docs: BTreeMap<i64, (DocumentSummary, Vec<u8>)>,
         next: i64,
         log: Vec<String>,
+        /// So oft wurde der ganze Stand ausgeliefert
+        full: u32,
     }
 
     #[derive(Default)]
@@ -1061,6 +1144,15 @@ mod tests {
     }
 
     impl Remote for FakeRemote {
+        fn listing(&self, since: Option<&str>) -> ApiResult<Listing> {
+            let (colls, docs) = (self.collections()?, self.all_documents()?);
+            let state = format!("{colls:?}{docs:?}");
+            if since == Some(state.as_str()) {
+                return Ok(Listing::Unchanged);
+            }
+            self.0.borrow_mut().full += 1;
+            Ok(Listing::Full { state: Some(state), colls, docs })
+        }
         fn collections(&self) -> ApiResult<Vec<Collection>> {
             Ok(self.0.borrow().colls.values().cloned().collect())
         }
@@ -1153,6 +1245,8 @@ mod tests {
         /// `None`: Platzhalter ohne geladenen Inhalt
         content: Option<String>,
         dirty: bool,
+        /// Inhalt seit dem letzten Abgleich beschrieben
+        written: bool,
         stamp: u64,
         /// Änderungsdatum, das der Abgleich dem Platzhalter gegeben hat
         mtime: i64,
@@ -1182,14 +1276,15 @@ mod tests {
             let p = Self::p(path);
             let st = self.tick();
             let mut n = self.nodes.borrow_mut();
-            let node = n.entry(lower(&p)).or_insert(Node { path: p.clone(), is_dir: false, meta: None, content: None, dirty: true, stamp: 0, mtime: 0 });
+            let node = n.entry(lower(&p)).or_insert(Node { path: p.clone(), is_dir: false, meta: None, content: None, dirty: true, written: false, stamp: 0, mtime: 0 });
             node.content = Some(content.into());
             node.dirty = true;
+            node.written = true;
             node.stamp = st;
         }
         fn mkdir(&self, path: &str) {
             let p = Self::p(path);
-            self.nodes.borrow_mut().insert(lower(&p), Node { path: p, is_dir: true, meta: None, content: None, dirty: false, stamp: 0, mtime: 0 });
+            self.nodes.borrow_mut().insert(lower(&p), Node { path: p, is_dir: true, meta: None, content: None, dirty: false, written: false, stamp: 0, mtime: 0 });
         }
         fn user_rename(&self, from: &str, to: &str) {
             self.rename(&Self::p(from), &Self::p(to)).unwrap();
@@ -1233,7 +1328,7 @@ mod tests {
             if n.contains_key(&lower(path)) {
                 return Err(io_err("exists"));
             }
-            n.insert(lower(path), Node { path: path.to_vec(), is_dir: true, meta: Some(meta.clone()), content: None, dirty: false, stamp: 0, mtime: 0 });
+            n.insert(lower(path), Node { path: path.to_vec(), is_dir: true, meta: Some(meta.clone()), content: None, dirty: false, written: false, stamp: 0, mtime: 0 });
             Ok(())
         }
         fn create_file(&self, path: &[String], meta: &Meta, _size: u64, mtime: i64) -> std::io::Result<()> {
@@ -1241,7 +1336,7 @@ mod tests {
             if n.contains_key(&lower(path)) {
                 return Err(io_err("exists"));
             }
-            n.insert(lower(path), Node { path: path.to_vec(), is_dir: false, meta: Some(meta.clone()), content: None, dirty: false, stamp: 0, mtime });
+            n.insert(lower(path), Node { path: path.to_vec(), is_dir: false, meta: Some(meta.clone()), content: None, dirty: false, written: false, stamp: 0, mtime });
             Ok(())
         }
         fn replace_file(&self, path: &[String], meta: &Meta, _size: u64, mtime: i64) -> std::io::Result<()> {
@@ -1250,6 +1345,7 @@ mod tests {
             node.meta = Some(meta.clone());
             node.content = None;
             node.dirty = false;
+            node.written = false;
             node.mtime = mtime;
             Ok(())
         }
@@ -1260,12 +1356,18 @@ mod tests {
             std::fs::write(&file, node.content.clone().unwrap_or_default())?;
             Ok((file, node.stamp))
         }
+        fn unchanged_content(&self, path: &[String], _size: u64, _mtime: i64) -> std::io::Result<Option<u64>> {
+            let n = self.nodes.borrow();
+            let node = n.get(&lower(path)).ok_or(io_err("missing"))?;
+            Ok((!node.written).then_some(node.stamp))
+        }
         fn mark_synced(&self, path: &[String], meta: &Meta, stamp: Option<u64>) -> std::io::Result<bool> {
             let mut n = self.nodes.borrow_mut();
             let node = n.get_mut(&lower(path)).ok_or(io_err("missing"))?;
             node.meta = Some(meta.clone());
             if stamp.is_none() || stamp == Some(node.stamp) {
                 node.dirty = false;
+                node.written = false;
                 Ok(true)
             } else {
                 Ok(false)
@@ -1287,6 +1389,10 @@ mod tests {
                 let mut np = to.to_vec();
                 np.extend(v.path[from.len()..].iter().cloned());
                 v.path = np;
+                // Wie Windows: Umbenennen nimmt Dateien die Abgleich-Markierung
+                if !v.is_dir && v.path.len() == to.len() {
+                    v.dirty = true;
+                }
                 n.insert(lower(&v.path), v);
             }
             Ok(())
@@ -1465,6 +1571,47 @@ mod tests {
         assert!(e.local.has("Privat/Bescheid ESt 2024.pdf"));
         assert!(!e.local.has("Steuer/Bescheid ESt 2024.pdf"));
         let _ = steuer;
+    }
+
+    #[test]
+    fn rename_does_not_upload_content() {
+        let (mut e, _, doc) = setup();
+        let versions = |e: &Engine<FakeRemote, FakeLocal>| e.remote.log().iter().filter(|l| l.starts_with("version")).count();
+        e.local.user_rename("Steuer/Bescheid 2024.pdf", "Steuer/Neu.pdf");
+        e.reconcile().unwrap();
+        assert_eq!(e.remote.get(doc).unwrap().0.title, "Neu");
+        assert_eq!(versions(&e), 0);
+        assert!(!e.local.node("Steuer/Neu.pdf").dirty);
+        // Am Server umbenannt: auch das ist keine neue Fassung
+        e.remote.update_document(doc, &DocumentUpdate { title: Some("Vom Server".into()), ..Default::default() }).unwrap();
+        e.reconcile().unwrap();
+        e.reconcile().unwrap();
+        assert!(e.local.has("Steuer/Vom Server.pdf"));
+        assert_eq!(versions(&e), 0);
+        // Umbenannt und bearbeitet: beides kommt an
+        e.local.user_rename("Steuer/Vom Server.pdf", "Steuer/Beides.pdf");
+        e.local.write("Steuer/Beides.pdf", "v2");
+        e.reconcile().unwrap();
+        let (d, c) = e.remote.get(doc).unwrap();
+        assert_eq!((d.title.as_str(), d.version, c.as_str()), ("Beides", 2, "v2"));
+        assert_eq!(versions(&e), 1);
+    }
+
+    #[test]
+    fn loads_listing_only_after_changes() {
+        let (mut e, _, doc) = setup();
+        let full = |e: &Engine<FakeRemote, FakeLocal>| e.remote.0.borrow().full;
+        assert_eq!(full(&e), 1);
+        e.reconcile().unwrap();
+        assert_eq!(full(&e), 1);
+        // Lokale Änderungen werden auch gegen den gemerkten Stand erkannt
+        e.local.write("Steuer/Neu.txt", "n");
+        e.reconcile().unwrap();
+        assert_eq!(full(&e), 2);
+        e.remote.update_document(doc, &DocumentUpdate { title: Some("Anders".into()), ..Default::default() }).unwrap();
+        e.reconcile().unwrap();
+        assert_eq!(full(&e), 3);
+        assert!(e.local.has("Steuer/Anders.pdf"));
     }
 
     #[test]

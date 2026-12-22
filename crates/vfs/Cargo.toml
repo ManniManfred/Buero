@@ -30,3 +30,5 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 # Sync-Ordner wie OneDrive/Nextcloud (Cloud Files API)
 cloud-filter = "0.0.7"
+# Verzeichnisse samt Platzhalter-Status auflisten (dieselbe Fassung wie cloud-filter)
+windows = { version = "0.62", features = ["Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Storage_FileSystem"] }
