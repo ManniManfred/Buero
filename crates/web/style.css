@@ -304,6 +304,7 @@ button.link.th-sort.active { color: var(--accent); }
 .up-done .small { color: #16a34a; }
 .up-error .small { color: var(--danger); }
 .up-duplicate .small { color: #d97706; }
+.up-version .small { color: #16a34a; }
 .drop-overlay {
   position: fixed; inset: var(--tb) 0 0 0; background: color-mix(in srgb, var(--accent) 18%, transparent); z-index: 50;
   display: flex; align-items: center; justify-content: center; pointer-events: none;

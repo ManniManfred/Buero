@@ -167,40 +167,17 @@ pub fn is_temp(name: &str) -> bool {
 }
 
 /// Zeichen ersetzen, die unter Windows (oder Linux) nicht in Dateinamen erlaubt sind.
-/// Gilt auf beiden Systemen, damit die Namen überall gleich aussehen.
 pub fn sanitize_name(name: &str) -> String {
-    let mut s: String = name
-        .chars()
-        .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c })
-        .collect();
-    while s.ends_with('.') || s.ends_with(' ') {
-        s.pop();
-    }
-    let s = s.trim_start().to_string();
-    if s.is_empty() || s == "." || s == ".." {
-        "_".into()
-    } else {
-        s
-    }
+    shared::sanitize_file_name(name)
 }
 
 pub(crate) fn extension(filename: &str) -> Option<&str> {
-    let (stem, ext) = filename.rsplit_once('.')?;
-    (!stem.is_empty() && !ext.is_empty() && ext.len() <= 10 && !ext.contains(' ')).then_some(ext)
+    shared::file_extension(filename)
 }
 
 /// Dateiname eines Dokuments: Titel + Endung der Originaldatei
 pub(crate) fn doc_file_name(d: &DocumentSummary) -> String {
-    let title = d.title.trim();
-    let base = if title.is_empty() { d.original_filename.as_str() } else { title };
-    let mut name = sanitize_name(base);
-    if let Some(ext) = extension(&d.original_filename) {
-        if !name.to_lowercase().ends_with(&format!(".{}", ext.to_lowercase())) {
-            name.push('.');
-            name.push_str(ext);
-        }
-    }
-    name
+    shared::drive_file_name(&d.title, &d.original_filename)
 }
 
 /// Titel aus einem neuen Dateinamen (Endung der Originaldatei abschneiden)

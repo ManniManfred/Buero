@@ -272,10 +272,24 @@ pub struct BulkUpdate {
     pub with_children: bool,
 }
 
+/// Vor dem Hochladen: Gibt es in der Zielsammlung schon ein Dokument mit
+/// diesem Namen? (`POST /api/documents/same-name`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SameNameItem {
+    pub filename: String,
+    /// Zielsammlung; ohne: Eingang (Dokumente ohne Sammlung)
+    #[serde(default)]
+    pub collection_id: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UploadResult {
     pub document: DocumentSummary,
     pub duplicate: bool,
+    /// Als neue Version eines gleichnamigen Dokuments gespeichert
+    /// (Formularfeld `same_name=version`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new_version: bool,
     /// Nur bei Duplikaten: Sammlungen, denen das vorhandene Dokument durch
     /// diesen Upload neu zugeordnet wurde (zum Rückgängigmachen, wenn doch ein
     /// eigenes Dokument gewünscht ist)
@@ -568,6 +582,47 @@ pub fn extension_of(name: &str) -> &str {
         Some(i) if i + 1 < name.len() => &name[i + 1..],
         _ => "",
     }
+}
+
+/// Zeichen ersetzen, die unter Windows (oder Linux) nicht in Dateinamen erlaubt sind.
+/// Gilt auf beiden Systemen, damit die Namen überall gleich aussehen.
+pub fn sanitize_file_name(name: &str) -> String {
+    let mut s: String = name
+        .chars()
+        .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .collect();
+    while s.ends_with('.') || s.ends_with(' ') {
+        s.pop();
+    }
+    let s = s.trim_start().to_string();
+    if s.is_empty() || s == "." || s == ".." {
+        "_".into()
+    } else {
+        s
+    }
+}
+
+/// Endung eines Dateinamens, wie sie Laufwerk und Sync-Ordner verstehen
+/// (höchstens 10 Zeichen, ohne Leerzeichen)
+pub fn file_extension(filename: &str) -> Option<&str> {
+    let (stem, ext) = filename.rsplit_once('.')?;
+    (!stem.is_empty() && !ext.is_empty() && ext.len() <= 10 && !ext.contains(' ')).then_some(ext)
+}
+
+/// Dateiname eines Dokuments im Laufwerk und Sync-Ordner: Titel + Endung der
+/// Originaldatei. Gleichnamige Dokumente einer Sammlung bekommen dort die
+/// Dokument-ID angehängt; der Server vergleicht beim Hochladen mit diesem Namen.
+pub fn drive_file_name(title: &str, original_filename: &str) -> String {
+    let title = title.trim();
+    let base = if title.is_empty() { original_filename } else { title };
+    let mut name = sanitize_file_name(base);
+    if let Some(ext) = file_extension(original_filename) {
+        if !name.to_lowercase().ends_with(&format!(".{}", ext.to_lowercase())) {
+            name.push('.');
+            name.push_str(ext);
+        }
+    }
+    name
 }
 
 /// Ergebnis einer vorbereiteten Wiederherstellung (der Server startet danach neu).

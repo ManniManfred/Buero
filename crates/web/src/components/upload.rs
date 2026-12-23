@@ -5,9 +5,10 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use std::collections::HashMap;
 
-use shared::{BulkUpdate, Collection, CollectionInput, UploadResult};
+use shared::{BulkUpdate, Collection, CollectionInput, DocumentSummary, SameNameItem, UploadResult};
 use wasm_bindgen::JsCast;
 
+use crate::dialog;
 use crate::icons::Icon;
 use crate::state::{ctx, Ctx, UploadItem, UploadRetry};
 
@@ -23,11 +24,64 @@ pub fn start_uploads(c: Ctx, files: Vec<web_sys::File>) {
     start_uploads_to(c, files.into_iter().map(|f| (f.name(), f, target)).collect());
 }
 
-/// Lädt Dateien hoch, jede in ihre Sammlung: (angezeigter Name, Datei, Sammlung)
+/// Lädt Dateien hoch, jede in ihre Sammlung: (angezeigter Name, Datei, Sammlung).
+/// Gibt es dort schon gleichnamige Dokumente, wird vorher gefragt, ob die
+/// Dateien deren neue Version werden (Vorgabe) oder eigene Dokumente.
 fn start_uploads_to(c: Ctx, files: Vec<(String, web_sys::File, Option<i64>)>) {
     if files.is_empty() {
         return;
     }
+    spawn_local(async move {
+        if let Some(as_version) = ask_same_name(c, &files).await {
+            queue_uploads(c, files, as_version);
+        }
+    });
+}
+
+/// Gleichnamige Dokumente am Ziel? `Some(true)`: als neue Version speichern,
+/// `Some(false)`: eigene Dokumente (auch wenn es keine gibt oder die Abfrage
+/// scheitert), `None`: abgebrochen
+async fn ask_same_name(c: Ctx, files: &[(String, web_sys::File, Option<i64>)]) -> Option<bool> {
+    let items: Vec<SameNameItem> =
+        files.iter().map(|(_, f, t)| SameNameItem { filename: f.name(), collection_id: *t }).collect();
+    let Ok(found) = c.api.send::<_, Vec<Option<DocumentSummary>>>("POST", "/api/documents/same-name", &items).await else {
+        return Some(false);
+    };
+    let names: Vec<String> = files.iter().zip(&found).filter(|(_, d)| d.is_some()).map(|((_, f, _), _)| f.name()).collect();
+    if names.is_empty() {
+        return Some(false);
+    }
+    let first = files.first().and_then(|(_, _, t)| *t);
+    let place = if files.iter().all(|(_, _, t)| *t == first) {
+        match first {
+            Some(id) => format!("in „{}“", c.collection_name(id)),
+            None => "im Eingang".to_string(),
+        }
+    } else {
+        "in ihrer Sammlung".to_string()
+    };
+    let text = match names.as_slice() {
+        [one] => format!("„{one}“ gibt es {place} schon."),
+        many => {
+            let shown: Vec<String> = many.iter().take(3).map(|n| format!("„{n}“")).collect();
+            let more = if many.len() > 3 { " …" } else { "" };
+            format!("{} Dateien gibt es {place} schon: {}{more}", many.len(), shown.join(", "))
+        }
+    };
+    let answer = dialog::confirm("Gibt es schon", text)
+        .select(vec![
+            ("version".into(), "Als neue Version speichern".into()),
+            ("new".into(), "Als eigenes Dokument hochladen".into()),
+        ])
+        .ok("Hochladen")
+        .ask()
+        .await?;
+    Some(answer.value == "version")
+}
+
+/// Dateien in die Warteschlange; `as_version`: gleichnamige Dokumente am
+/// Ziel bekommen eine neue Version
+fn queue_uploads(c: Ctx, files: Vec<(String, web_sys::File, Option<i64>)>, as_version: bool) {
     let base_key = c.uploads.with_untracked(|u| u.iter().map(|x| x.key).max().unwrap_or(0)) + 1;
     c.uploads.update(|u| {
         u.retain(|x| x.status == "uploading" || x.status == "waiting");
@@ -46,7 +100,11 @@ fn start_uploads_to(c: Ctx, files: Vec<(String, web_sys::File, Option<i64>)>) {
                 let next = queue.borrow_mut().pop_front();
                 let Some((key, file, target)) = next else { break };
                 set_status(c, key, "uploading", "", None);
-                match upload_one(c, &file, target, false).await {
+                match upload_one(c, &file, target, false, as_version).await {
+                    Ok(r) if r.new_version => {
+                        let msg = format!("Version {}", r.document.version);
+                        set_status(c, key, "version", &msg, Some(r.document.id));
+                    }
                     Ok(r) if r.duplicate => {
                         let msg = format!("schon vorhanden als „{}“", r.document.title);
                         let retry = UploadRetry { file, target, existing: r.document.id, linked: r.linked_collections };
@@ -152,14 +210,24 @@ async fn upload_folders(c: Ctx, entries: Vec<DropEntry>) {
     start_uploads_to(c, files);
 }
 
-/// Eine Datei hochladen; `always_new`: gleichen Inhalt nicht als Duplikat erkennen
-async fn upload_one(c: Ctx, file: &web_sys::File, target: Option<i64>, always_new: bool) -> Result<UploadResult, String> {
+/// Eine Datei hochladen; `always_new`: gleichen Inhalt nicht als Duplikat
+/// erkennen; `as_version`: gleichnamiges Dokument am Ziel bekommt eine neue Version
+async fn upload_one(
+    c: Ctx,
+    file: &web_sys::File,
+    target: Option<i64>,
+    always_new: bool,
+    as_version: bool,
+) -> Result<UploadResult, String> {
     let form = web_sys::FormData::new().map_err(|_| "Formular".to_string())?;
     if let Some(t) = target {
         let _ = form.append_with_str("collection_ids", &t.to_string());
     }
     if always_new {
         let _ = form.append_with_str("always_new", "1");
+    }
+    if as_version {
+        let _ = form.append_with_str("same_name", "version");
     }
     let _ = form.append_with_blob_and_filename("file", file, &file.name());
     let r = c.api.upload::<Vec<UploadResult>>("/api/documents", form).await?;
@@ -175,7 +243,7 @@ fn upload_separately(c: Ctx, key: u32) {
     set_retry(c, key, None);
     set_status(c, key, "uploading", "", None);
     spawn_local(async move {
-        match upload_one(c, &retry.file, retry.target, true).await {
+        match upload_one(c, &retry.file, retry.target, true, false).await {
             Ok(r) => {
                 if !retry.linked.is_empty() {
                     let undo = BulkUpdate { ids: vec![retry.existing], remove_collections: retry.linked.clone(), ..Default::default() };

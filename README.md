@@ -29,6 +29,12 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   weiterhin nur einmal auf dem Server). Im Laufwerk und im Sync-Ordner wird jede
   neue Datei immer ein eigenes Dokument. Text und OCR werden bei gleichem Inhalt
   vom vorhandenen Dokument übernommen statt neu berechnet.
+  Gibt es in der Zielsammlung (bzw. im Eingang) schon ein Dokument mit demselben
+  Namen – so wie Laufwerk und Sync-Ordner es zeigen, also Titel + Endung, ohne
+  Rücksicht auf Groß-/Kleinschreibung –, fragt die Weboberfläche vor dem
+  Hochladen: „Als neue Version speichern“ (Vorgabe) oder „Als eigenes Dokument
+  hochladen“. Bei mehreren gleichnamigen bekommt das zuletzt geänderte die
+  Version. So entstehen keine Doppelgänger wie „Brief (59).pdf“ im Laufwerk.
 - **Neue Dokumente** (Knopf „Neu“): leeres Word-Dokument, Excel-Tabelle,
   PowerPoint-Präsentation (16:9), Textdatei oder Markdown-Datei anlegen – in der
   links gewählten Sammlung, sonst im Eingang. Office-Dateien öffnen sich danach
@@ -760,7 +766,8 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `GET` | `/api/desktop` · `/desktop/{datei}` | Angebotene Installationsdateien des Desktop-Clients · Download (ohne Anmeldung) |
 | `GET` | `/api/desktop/update?target=&arch=&bundle=&version=` | Update für den Desktop-Client (Tauri-Updater-Format, `204` = keins) |
 | `GET` | `/api/documents?q=&collections=&tags=&kind=&unfiled=&sort=&offset=&limit=` | Suche & Liste |
-| `POST` | `/api/documents` | Upload (multipart: `file` beliebig oft, optional `collection_ids`, `tag_ids`, `title`, `document_date`) |
+| `POST` | `/api/documents` | Upload (multipart: `file` beliebig oft, optional `collection_ids`, `tag_ids`, `title`, `document_date`, `always_new=1` (gleichen Inhalt nicht als Duplikat erkennen), `same_name=version` (gleichnamiges Dokument der Zielsammlung bekommt eine neue Version, Antwort `new_version: true`)) |
+| `POST` | `/api/documents/same-name` | Vor dem Upload prüfen: `[{ "filename", "collection_id" }]` → je Eintrag das gleichnamige Dokument am Ziel oder `null` |
 | `GET/PATCH/DELETE` | `/api/documents/{id}` | Details / ändern (Titel, Notiz, Datum, Sammlungen, Tags) / löschen |
 | `GET` | `/api/documents/{id}/file[?download=true&version=N]` | Datei (unterstützt Range-Requests) |
 | `GET` | `/api/documents/{id}/thumbnail` · `/text` | Vorschaubild · erkannter Text |

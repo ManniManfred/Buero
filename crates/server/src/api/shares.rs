@@ -372,6 +372,8 @@ pub async fn public_upload(
     form.title = None;
     form.date = None;
     form.link_duplicates = false;
+    // Fremde dürfen keine vorhandenen Dokumente überschreiben
+    form.same_name_version = false;
     let results = store_uploads(&st, form).await?;
     let stored = results.iter().filter(|r| !r.duplicate).count();
     tracing::info!("Freigabe {}: {stored} Datei(en) hochgeladen ({} bereits vorhanden)", row.id, results.len() - stored);

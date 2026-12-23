@@ -6,6 +6,8 @@ use axum::extract::{Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use std::collections::HashMap;
+
 use serde::Deserialize;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
@@ -125,13 +127,20 @@ pub(crate) struct UploadForm {
     pub link_duplicates: bool,
     /// Gleichen Inhalt nicht als Duplikat erkennen (neue, leere Dokumente)
     pub always_new: bool,
+    /// Gibt es in der Zielsammlung schon ein Dokument mit demselben Namen
+    /// (wie im Laufwerk: Titel + Endung, ohne Groß-/Kleinschreibung), wird die
+    /// Datei dessen neue Version. Feld `same_name=version`; nur für angemeldete
+    /// Benutzer, nicht für Freigabelinks und den KI-Zugang.
+    pub same_name_version: bool,
 }
 
 /// Multipart-Formular lesen: beliebig viele Felder `file`, optional
 /// `collection_ids`, `tag_ids` (kommagetrennt), `tags` (Namen, kommagetrennt),
 /// `title`, `document_date`, `file_mtime` (Unix-Sekunden) und `always_new`
 /// (`1`/`true`: gleichen Inhalt nicht als Duplikat erkennen, sondern ein
-/// eigenes Dokument anlegen; die Datei selbst liegt trotzdem nur einmal vor).
+/// eigenes Dokument anlegen; die Datei selbst liegt trotzdem nur einmal vor)
+/// sowie `same_name` (`version`: gleichnamiges Dokument der Zielsammlung
+/// bekommt eine neue Version, siehe [`UploadForm::same_name_version`]).
 /// `max_bytes`: Höchstgröße pro Datei. `allow_chunked`: statt `file` auch
 /// `upload_id` (in Teilstücken hochgeladene Datei, siehe `api::uploads`).
 pub(crate) async fn read_upload_form(
@@ -170,6 +179,7 @@ pub(crate) async fn read_upload_form(
                 }
                 "file_mtime" => f.file_mtime = parse_mtime(&field.text().await?),
                 "always_new" => f.always_new = parse_flag(&field.text().await?),
+                "same_name" => f.same_name_version = field.text().await?.trim().eq_ignore_ascii_case("version"),
                 _ => {}
             }
         }
@@ -227,11 +237,35 @@ pub async fn upload(State(st): State<AppState>, mut mp: Multipart) -> AppResult<
 
 /// Gestagte Dateien als Dokumente anlegen (Duplikate werden erkannt).
 pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<Vec<UploadResult>> {
-    let UploadForm { uploads, collections, tags, title, date, file_mtime, link_duplicates, always_new, .. } = form;
+    let UploadForm { uploads, collections, tags, title, date, file_mtime, link_duplicates, always_new, same_name_version, .. } =
+        form;
     let single = uploads.len() == 1;
     let mut results = Vec::with_capacity(uploads.len());
     let mut touched = Vec::new();
     for u in uploads {
+        let doc_title = if single { title.clone() } else { None }.unwrap_or_else(|| util::title_from_filename(&u.filename));
+        // Gleichnamiges Dokument in der Zielsammlung: neue Version davon
+        let same = if same_name_version && !always_new {
+            same_name_doc(&st.pool, &collections, &shared::drive_file_name(&doc_title, &u.filename)).await?
+        } else {
+            None
+        };
+        if let Some(doc) = same {
+            let id = doc.id;
+            let changed = add_version(st, &doc, u, if single { file_mtime } else { None }).await?;
+            if changed {
+                // Eine evtl. offene Euro-Office-Sitzung bezieht sich auf die alte Fassung
+                sqlx::query("UPDATE documents SET office_key = NULL WHERE id = ?").bind(id).execute(&st.pool).await?;
+            }
+            for t in &tags {
+                sqlx::query("INSERT OR IGNORE INTO document_tags (document_id, tag_id) SELECT ?, id FROM tags WHERE id = ?")
+                    .bind(id).bind(t).execute(&st.pool).await?;
+            }
+            touched.push(id);
+            // Gleicher Inhalt wie die aktuelle Version: nichts geändert
+            results.push((id, !changed, changed, Vec::new()));
+            continue;
+        }
         let existing: Option<i64> = if always_new {
             None
         } else {
@@ -248,8 +282,6 @@ pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<
             st.storage.commit(&u.staged).await?;
             let ts = now();
             let ext = util::extension_of(&u.filename);
-            let doc_title = if single { title.clone() } else { None }
-                .unwrap_or_else(|| util::title_from_filename(&u.filename));
             let mut tx = st.pool.begin().await?;
             let id: i64 = sqlx::query_scalar(
                 "INSERT INTO documents (title, original_filename, mime, extension, size, sha256, version, \
@@ -282,7 +314,7 @@ pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<
             (id, false)
         };
         if duplicate && !link_duplicates {
-            results.push((id, duplicate, Vec::new()));
+            results.push((id, duplicate, false, Vec::new()));
             continue;
         }
         // Zuordnungen auch bei Duplikaten ergänzen
@@ -302,21 +334,91 @@ pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<
         if !duplicate {
             let _ = st.jobs.send(id);
         }
-        results.push((id, duplicate, linked));
+        results.push((id, duplicate, false, linked));
     }
     st.reindex(&touched).await?;
 
-    let all: Vec<i64> = results.iter().map(|(id, _, _)| *id).collect();
+    let all: Vec<i64> = results.iter().map(|(id, ..)| *id).collect();
     let summaries = db::summaries(&st.pool, &all).await?;
     Ok(results
         .into_iter()
-        .filter_map(|(id, duplicate, linked_collections)| {
+        .filter_map(|(id, duplicate, new_version, linked_collections)| {
             summaries
                 .iter()
                 .find(|s| s.id == id)
-                .map(|s| UploadResult { document: s.clone(), duplicate, linked_collections })
+                .map(|s| UploadResult { document: s.clone(), duplicate, new_version, linked_collections })
         })
         .collect())
+}
+
+/// Laufwerks-Namen (Titel + Endung, siehe [`shared::drive_file_name`], klein
+/// geschrieben) der Dokumente in einer der Sammlungen bzw. ohne Sammlungen der
+/// Dokumente im Eingang. Bei gleichen Namen gilt das zuletzt geänderte.
+async fn drive_names(pool: &sqlx::SqlitePool, collections: &[i64]) -> AppResult<HashMap<String, i64>> {
+    let rows: Vec<(i64, String, String)> = if collections.is_empty() {
+        sqlx::query_as(
+            "SELECT id, title, original_filename FROM documents d \
+             WHERE NOT EXISTS (SELECT 1 FROM document_collections dc WHERE dc.document_id = d.id) \
+             ORDER BY updated_at DESC, id DESC",
+        )
+        .fetch_all(pool)
+        .await?
+    } else {
+        let marks = vec!["?"; collections.len()].join(",");
+        let sql = format!(
+            "SELECT id, title, original_filename FROM documents d WHERE EXISTS \
+             (SELECT 1 FROM document_collections dc WHERE dc.document_id = d.id AND dc.collection_id IN ({marks})) \
+             ORDER BY updated_at DESC, id DESC"
+        );
+        let mut q = sqlx::query_as(&sql);
+        for c in collections {
+            q = q.bind(c);
+        }
+        q.fetch_all(pool).await?
+    };
+    let mut names = HashMap::with_capacity(rows.len());
+    for (id, title, file) in rows {
+        names.entry(shared::drive_file_name(&title, &file).to_lowercase()).or_insert(id);
+    }
+    Ok(names)
+}
+
+/// Gleichnamiges Dokument (Laufwerks-Name `name`) in einer der Sammlungen
+/// bzw. im Eingang; gibt es mehrere, das zuletzt geänderte
+pub(crate) async fn same_name_doc(
+    pool: &sqlx::SqlitePool,
+    collections: &[i64],
+    name: &str,
+) -> AppResult<Option<db::DocRow>> {
+    match drive_names(pool, collections).await?.get(&name.to_lowercase()) {
+        Some(id) => Ok(db::get_doc(pool, *id).await?),
+        None => Ok(None),
+    }
+}
+
+/// Vor dem Hochladen fragen: Welche Dateien gäbe es in ihrer Zielsammlung
+/// schon? Antwort in derselben Reihenfolge, `null` wo es keines gibt.
+pub async fn same_name(
+    State(st): State<AppState>,
+    Json(items): Json<Vec<shared::SameNameItem>>,
+) -> AppResult<Json<Vec<Option<DocumentSummary>>>> {
+    if items.len() > 10_000 {
+        return Err(AppError::bad_request("Zu viele Dateien"));
+    }
+    let mut by_collection: HashMap<Option<i64>, HashMap<String, i64>> = HashMap::new();
+    let mut found = Vec::with_capacity(items.len());
+    for it in &items {
+        if !by_collection.contains_key(&it.collection_id) {
+            let colls: Vec<i64> = it.collection_id.into_iter().collect();
+            by_collection.insert(it.collection_id, drive_names(&st.pool, &colls).await?);
+        }
+        let filename = sanitize_filename(&it.filename);
+        let name = shared::drive_file_name(&util::title_from_filename(&filename), &filename).to_lowercase();
+        found.push(by_collection[&it.collection_id].get(&name).copied());
+    }
+    let ids: Vec<i64> = found.iter().flatten().copied().collect();
+    let summaries = db::summaries(&st.pool, &ids).await?;
+    Ok(Json(found.into_iter().map(|id| id.and_then(|id| summaries.iter().find(|s| s.id == id).cloned())).collect()))
 }
 
 #[derive(Deserialize)]
@@ -885,6 +987,70 @@ mod tests {
         delete_docs(&st, &[old]).await.unwrap();
         assert!(db::sha_in_use(&st.pool, &sha).await.unwrap());
         assert!(st.storage.file_path(&sha).exists());
+        cleanup_test_state(&st);
+    }
+
+    /// `same_name=version`: gleichnamiges Dokument der Zielsammlung (Name wie
+    /// im Laufwerk, ohne Groß-/Kleinschreibung) bekommt eine neue Version,
+    /// bei mehreren das zuletzt geänderte. Andere Sammlung, andere Endung oder
+    /// ohne die Option: eigenes Dokument.
+    #[tokio::test]
+    async fn same_name_becomes_new_version() {
+        let (st, _rx) = test_state().await;
+        let band = collection(&st, "G-Gruppe").await;
+        let other = collection(&st, "Archiv").await;
+        let versioned = |u: Upload, colls: Vec<i64>| UploadForm { same_name_version: true, ..form(u, colls, false) };
+
+        let first = store_uploads(&st, form(staged(&st, b"alt", "Fasan tot.mscz").await, vec![band], false)).await.unwrap();
+        let id = first[0].document.id;
+
+        // Vor dem Hochladen fragen
+        let ask = |filename: &str, collection_id: Option<i64>| shared::SameNameItem { filename: filename.into(), collection_id };
+        let found = same_name(
+            State(st.clone()),
+            Json(vec![ask("fasan TOT.mscz", Some(band)), ask("Fasan tot.mscz", Some(other)), ask("Fasan tot.pdf", Some(band))]),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(found.iter().map(|d| d.as_ref().map(|d| d.id)).collect::<Vec<_>>(), vec![Some(id), None, None]);
+
+        // gleicher Name (andere Schreibweise): neue Version, Name bleibt
+        let r = store_uploads(&st, versioned(staged(&st, b"neu", "fasan tot.mscz").await, vec![band])).await.unwrap();
+        assert_eq!(r[0].document.id, id);
+        assert!(r[0].new_version && !r[0].duplicate);
+        assert_eq!(r[0].document.version, 2);
+        assert_eq!(r[0].document.title, "Fasan tot");
+        assert_eq!(db::versions(&st.pool, id).await.unwrap().len(), 2);
+
+        // gleicher Inhalt wie die aktuelle Version: nichts Neues
+        let same = store_uploads(&st, versioned(staged(&st, b"neu", "Fasan tot.mscz").await, vec![band])).await.unwrap();
+        assert_eq!(same[0].document.id, id);
+        assert!(!same[0].new_version && same[0].duplicate);
+        assert_eq!(same[0].document.version, 2);
+
+        // andere Endung, andere Sammlung: eigenes Dokument
+        let pdf = store_uploads(&st, versioned(staged(&st, b"pdf", "Fasan tot.pdf").await, vec![band])).await.unwrap();
+        assert_ne!(pdf[0].document.id, id);
+        assert!(!pdf[0].new_version);
+        let elsewhere = store_uploads(&st, versioned(staged(&st, b"anders", "Fasan tot.mscz").await, vec![other])).await.unwrap();
+        assert_ne!(elsewhere[0].document.id, id);
+
+        // ohne die Option (bisheriges Verhalten): zweites gleichnamiges Dokument
+        let twin = store_uploads(&st, form(staged(&st, b"zwilling", "Fasan tot.mscz").await, vec![band], false)).await.unwrap();
+        let twin = twin[0].document.id;
+        assert_ne!(twin, id);
+        // jetzt zwei gleichnamige: das zuletzt geänderte bekommt die Version
+        sqlx::query("UPDATE documents SET updated_at = updated_at + 100 WHERE id = ?").bind(twin).execute(&st.pool).await.unwrap();
+        let r = store_uploads(&st, versioned(staged(&st, b"dritte", "Fasan tot.mscz").await, vec![band])).await.unwrap();
+        assert_eq!(r[0].document.id, twin);
+        assert!(r[0].new_version);
+
+        // Eingang (ohne Sammlung) für sich
+        let inbox = store_uploads(&st, form(staged(&st, b"scan1", "Scan.pdf").await, vec![], false)).await.unwrap();
+        let r = store_uploads(&st, versioned(staged(&st, b"scan2", "Scan.pdf").await, vec![])).await.unwrap();
+        assert_eq!(r[0].document.id, inbox[0].document.id);
+        assert!(r[0].new_version);
         cleanup_test_state(&st);
     }
 

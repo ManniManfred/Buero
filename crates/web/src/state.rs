@@ -13,7 +13,7 @@ use crate::api::Api;
 pub struct UploadItem {
     pub key: u32,
     pub name: String,
-    /// waiting | uploading | done | duplicate | error
+    /// waiting | uploading | done | version | duplicate | error
     pub status: String,
     pub message: String,
     pub doc_id: Option<i64>,
