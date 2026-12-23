@@ -231,6 +231,12 @@ async fn tupfer_cache(req: axum::extract::Request, next: middleware::Next) -> ax
         // Je nach Accept-Encoding kommt die .br-, .gz- oder unkomprimierte Fassung
         h.append(header::VARY, HeaderValue::from_static("accept-encoding"));
     }
+    // Der Designer läuft als iframe in der Oberfläche, im Desktop-Client von deren eigenem Ursprung
+    // (tauri://localhost …): Ohne diese Liste setzt security_headers X-Frame-Options: SAMEORIGIN, und
+    // der Desktop-Client zeigt nur eine leere Fläche
+    if let Ok(v) = HeaderValue::from_str(&crate::security::file_frame_ancestors()) {
+        res.headers_mut().entry(header::CONTENT_SECURITY_POLICY).or_insert(v);
+    }
     res
 }
 
@@ -357,5 +363,18 @@ mod tests {
         assert!(!has_fingerprint("/main.js"));
         assert!(!has_fingerprint("/examples/tic-tac-toi/tic-tac-toi.tupfer.json"));
         assert!(!has_fingerprint("/_framework/Avalonia.Base.M8J039SDF0.wasm"));
+    }
+
+    /// Der Desktop-Client bettet den Designer von seinem eigenen Ursprung ein
+    #[tokio::test]
+    async fn tupfer_embeddable_from_desktop() {
+        use super::{get, middleware, tupfer_cache, Router};
+        use tower::ServiceExt;
+        let app = Router::new().route("/index.html", get(|| async { "x" })).layer(middleware::from_fn(tupfer_cache));
+        let req = axum::http::Request::get("/index.html").body(axum::body::Body::empty()).unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        let csp = res.headers().get(axum::http::header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
+        assert!(csp.starts_with("frame-ancestors 'self'"));
+        assert!(csp.contains("tauri://localhost") && csp.contains("http://tauri.localhost"));
     }
 }
