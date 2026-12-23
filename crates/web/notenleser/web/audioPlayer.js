@@ -48,9 +48,24 @@ export class AudioPlayer {
 		this.timer = null
 		this.nodes = new Set()
 		this.onEnd = null
+		/** Paused playback still counts as playing: it keeps its position until resume() or stop(). */
+		this.paused = false
 	}
 
 	get playing() { return this.timer !== null }
+
+	/** Freezes the audio clock, and with it the sounding notes and everything scheduled ahead. */
+	async pause() {
+		if (!this.playing || this.paused) return
+		this.paused = true
+		await this.context.suspend()
+	}
+
+	async resume() {
+		if (!this.playing || !this.paused) return
+		this.paused = false
+		await this.context.resume()
+	}
 
 	/**
 	 * Starts at a score tick with a tempo factor; onEnd runs when the score has finished. With a range
@@ -114,9 +129,12 @@ export class AudioPlayer {
 				node.gain.gain.cancelScheduledValues(now)
 				node.gain.gain.setTargetAtTime(0, now, 0.02)
 				node.source.stop(now + 0.1)
+				// The clock stands still while paused: without this the rest would sound at the next start.
+				if (this.paused) node.gain.disconnect()
 			} catch (e) { /* already stopped */ }
 		}
 		this.nodes.clear()
+		this.paused = false
 	}
 
 	/** Playback position in ms of the unfolded score; a looped range starts again at 0 on every pass. */

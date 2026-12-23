@@ -11,7 +11,7 @@ ersten Öffnen per `import()`.
 ## Unverändert übernommen
 
 `core/glyphs.js`, `core/navigator.js`,
-`core/performance.js`, `core/gestureTracker.js`, `web/audioPlayer.js`,
+`core/performance.js`, `core/gestureTracker.js`,
 `web/soundBank.js`, `web/cameraGestures.js`, `fonts/Leland.otf` (mit
 `fonts/Leland-LICENSE.txt`).
 
@@ -99,6 +99,12 @@ erzeugt; die Regeln folgen den MuseScore-Quellen (`horizontalspacing.cpp`, `syst
   (`matchParts`: Nummer oder Name) und startet die Wiedergabe, wenn der Browser es erlaubt
   (sonst Hinweis „▶ antippen“); Option `linkFor` für „Link kopieren“ im Stimmen-Dialog (`web/ui.js`).
 - Die Freigabeseite (`crates/web/src/components/public.rs`) öffnet die Ansicht ohne `onSave`.
+
+## Pause (nur in Büro)
+
+- `web/audioPlayer.js`: `pause()`/`resume()` halten die Uhr des AudioContext an; die Position bleibt erhalten.
+- `web/reader.js`: ▶ wird beim Abspielen zu ⏸, daneben ■ zum Beenden. Wird die Seite verdeckt, pausiert die
+  Wiedergabe, statt zu enden.
 
 ## Klänge
 

@@ -130,6 +130,7 @@ export class Reader {
 		this.titleView = el('div', { class: 'nl-title' })
 		this.info = el('div', { class: 'nl-info' })
 		this.playButton = button('▶', () => this.togglePlayback(), 'Abspielen')
+		this.stopButton = button('■', () => this.stopPlayback(), 'Wiedergabe beenden')
 		this.rangeButton = button('Bereich', () => this.toggleRange(), 'Takte zum Abspielen markieren')
 		this.partsButton = button('Stimmen', () => this.chooseParts(), 'Stimmen zum Abspielen wählen')
 		this.detectionButton = button('System', () => this.toggleDetection())
@@ -137,13 +138,14 @@ export class Reader {
 		this.editButton = button('✎ Bearbeiten', () => this.toggleEditing(), 'Noten bearbeiten')
 		this.editButton.hidden = true
 		const tools = el('div', { class: 'nl-tools' }, [
-			this.playButton, this.rangeButton, this.partsButton,
+			this.playButton, this.stopButton, this.rangeButton, this.partsButton,
 			this.detectionButton, this.editButton,
 			button('⚙', () => this.showSettings(), 'Einstellungen'),
 			this.fullscreenButton,
 			button('✕', () => this.close(), 'Schließen'),
 		])
 		this.playButton.classList.add('nl-big')
+		this.stopButton.classList.add('nl-big')
 		this.overlay = el('div', { class: 'nl-panel nl-overlay' }, [this.titleView, this.info, tools])
 		this.overlay.addEventListener('pointerdown', () => this.showControls())
 		this.banner = el('div', { class: 'nl-panel nl-banner' })
@@ -219,9 +221,12 @@ export class Reader {
 		this.editButton.classList.toggle('nl-accent', this.editing)
 		this.playButton.hidden = !this.player
 		const playing = !!(this.player && this.player.playing)
-		this.playButton.textContent = playing ? '■' : '▶'
-		this.playButton.title = playing ? 'Wiedergabe beenden' : 'Abspielen'
+		const paused = playing && this.player.paused
+		// U+FE0E: as a plain character, not as a coloured emoji.
+		this.playButton.textContent = playing && !paused ? '⏸\uFE0E' : '▶'
+		this.playButton.title = paused ? 'Weiter abspielen' : playing ? 'Pause' : 'Abspielen'
 		this.playButton.classList.toggle('nl-accent', playing)
+		this.stopButton.hidden = !playing
 		this.rangeButton.hidden = this.playButton.hidden
 		this.partsButton.hidden = this.playButton.hidden || !this.doc || scoreParts(this.doc.score).length < 2
 		this.partsButton.classList.toggle('nl-accent', !!this.mix)
@@ -306,7 +311,10 @@ export class Reader {
 		this.resizeObserver.observe(this.root)
 		this.resizeObserver.observe(this.editBar)
 		this.visibilityHandler = () => {
-			if (document.hidden) this.stopPlayback()
+			if (document.hidden) {
+				if (this.player && this.player.playing) this.pausePlayback()
+				else this.stopPlayback() // may still be loading instruments
+			}
 			this.updateWakeLock()
 			this.updateCamera()
 		}
@@ -801,16 +809,27 @@ export class Reader {
 
 	// ---- playback -----------------------------------------------------------------------------------------
 
+	/** ▶ / ⏸: starts at the shown system, pauses, or continues where it was paused. */
 	async togglePlayback() {
 		if (!this.player) return
 		if (this.playHint) { this.playHint = false; this.hideBanner() }
-		if (this.player.playing) { this.stopPlayback(); return }
+		if (this.player.playing && !this.player.paused) { this.pausePlayback(); return }
+		const speed = this.settings.playbackSpeed / 100
+		let pausedTick = -1
+		if (this.player.paused) {
+			if (this.playedSpeed === speed && this.playedMix === this.mix) { this.resumePlayback(); return }
+			// Tempo or parts were changed during the pause: start anew from the same position.
+			pausedTick = this.player.currentTick()
+		}
 		if (this.rangeFirst !== null) this.cancelRangeSelection()
 		const selected = this.editing ? this.selectedChord() : null
-		const startTick = selected ? selected.tick : this.doc.systemStartTick(this.nav.page, this.nav.autoDetection ? this.nav.system : 0)
+		const startTick = pausedTick >= 0 ? pausedTick : selected ? selected.tick : this.doc.systemStartTick(this.nav.page, this.nav.autoDetection ? this.nav.system : 0)
+		this.playedSpeed = speed
+		this.playedMix = this.mix
 		try {
-			await this.player.start(Math.max(0, startTick), this.settings.playbackSpeed / 100, () => this.stopPlayback(), this.range, this.mix)
+			await this.player.start(Math.max(0, startTick), speed, () => this.stopPlayback(), this.range, this.mix)
 		} catch (e) {
+			this.stopPlayback()
 			this.hideBanner()
 			this.toast('Wiedergabe nicht möglich: ' + e.message, true)
 			return
@@ -818,15 +837,33 @@ export class Reader {
 		// Loading the instruments may have taken a moment; the player could have been stopped meanwhile.
 		if (this.banner.textContent.startsWith('Instrumente')) this.hideBanner()
 		if (!this.player || !this.player.playing) return
+		this.followPlayback()
+	}
+
+	/** Keeps the cursor at the sounding position; the first step also turns back to it. */
+	followPlayback() {
+		cancelAnimationFrame(this.cursorFrame)
 		this.cursorPage = -1; this.cursorSystem = -1
 		this.updatePlayButton()
 		this.hideControls()
 		const tick = () => {
-			if (!this.player || !this.player.playing) return
+			if (!this.player || !this.player.playing || this.player.paused) return
 			this.updatePlaybackCursor(true)
 			this.cursorFrame = requestAnimationFrame(tick)
 		}
 		this.cursorFrame = requestAnimationFrame(tick)
+	}
+
+	/** Halts playback; the cursor stays where the music was paused. */
+	pausePlayback() {
+		this.player.pause().catch(e => console.warn(e))
+		cancelAnimationFrame(this.cursorFrame)
+		this.updatePlayButton()
+	}
+
+	resumePlayback() {
+		this.player.resume().catch(e => console.warn(e))
+		this.followPlayback()
 	}
 
 	/**
@@ -893,7 +930,7 @@ export class Reader {
 		this.updatePlayButton()
 		this.refreshInfo()
 		this.showBanner(this.mix ? this.mixLabel() : 'Alle Stimmen werden abgespielt')
-		if (this.player.playing) { this.stopPlayback(); this.togglePlayback() }
+		if (this.player.playing && !this.player.paused) { this.stopPlayback(); this.togglePlayback() }
 	}
 
 	// ---- playback range -----------------------------------------------------------------------------------
