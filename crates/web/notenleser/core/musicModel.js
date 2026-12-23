@@ -7,6 +7,8 @@ export function newScore() {
 		// Page geometry in millimetres; the staff space ("spatium") defines all music sizes.
 		spatiumMm: 1.75, pageWidthMm: 210, pageHeightMm: 297,
 		marginLeftMm: 15, marginRightMm: 15, marginTopMm: 15, marginBottomMm: 15,
+		// Vertical distances in staff spaces (MuseScore style: staffDistance, akkoladeDistance, min/maxSystemDistance).
+		staffDistance: 6.5, akkoladeDistance: 6.5, minSystemDistance: 8.5, maxSystemDistance: 15,
 		staves: [], measures: [], spanners: [],
 		/** Tempo changes as tick -> quarter notes per minute, including hidden tempo markings. */
 		tempos: new Map(),

@@ -17,7 +17,7 @@ const STAFF_LINE = 0.11, STEM = 0.12, LEDGER = 0.16, BEAM = 0.5, BEAM_DISTANCE =
 const THIN = 0.18, THICK = 0.55, BAR_GAP = 0.37
 const TEXT = 10 * PT, TEMPO = 12 * PT, LYRICS = 10 * PT, TITLE = 22 * PT, SUBTITLE = 16 * PT,
 	COMPOSER = 12 * PT, NUMBER = 8 * PT, TUPLET = 10 * PT, REHEARSAL = 14 * PT, NAME = 10 * PT, CHORD_SYMBOL = 12 * PT
-const STAFF_DISTANCE = 6.5, SYSTEM_DISTANCE = 8.5, MAX_SYSTEM_DISTANCE = 15, GRACE = 0.6
+const MIN_VERTICAL_DISTANCE = 0.5, MIN_STRETCH = 0.6, GRACE = 0.6
 const SHARP_POSITIONS = [0, 3, -1, 2, 5, 1, 4], FLAT_POSITIONS = [4, 1, 5, 2, 6, 3, 7]
 const SHARP_STEPS = [3, 0, 4, 1, 5, 2, 6], FLAT_STEPS = [6, 2, 5, 1, 4, 0, 3]
 const TPC_STEPS = [3, 0, 4, 1, 5, 2, 6]
@@ -305,7 +305,12 @@ export class ScoreEngraver {
 			let used = 0, last = m
 			for (let j = m; j < score.measures.length; j++) {
 				const width = fixedWidth(this.spacing[j], j === m) + stretchWidth(this.spacing[j])
-				if (j > m && used + width > available) break
+				if (j > m && used + width > available) {
+					// Like MuseScore, squeeze the measures up to a line break into one system if they fit.
+					const end = this.breakAfter(j)
+					if (end >= 0 && this.squeezedWidth(m, end) <= available) last = end
+					break
+				}
 				used += width; last = j
 				const measure = score.measures[j]
 				if (measure.lineBreak || measure.pageBreak) break
@@ -314,6 +319,20 @@ export class ScoreEngraver {
 			this.systems.push(system)
 			m = last + 1
 		}
+	}
+
+	/** Index of the next measure from m on that ends with a line or page break, or -1. */
+	breakAfter(m) {
+		const measures = this.score.measures
+		for (let j = m; j < measures.length; j++) if (measures[j].lineBreak || measures[j].pageBreak) return j
+		return -1
+	}
+
+	/** Width of the measures first..last in one system, squeezed as far as placeMeasures allows. */
+	squeezedWidth(first, last) {
+		let width = 0
+		for (let m = first; m <= last; m++) width += fixedWidth(this.spacing[m], m === first) + stretchWidth(this.spacing[m]) * MIN_STRETCH
+		return width
 	}
 
 	placeMeasures(system) {
@@ -325,7 +344,7 @@ export class ScoreEngraver {
 		let factor = stretch <= 0 ? 1 : (available - fixed) / stretch
 		const lastSystem = system.last === this.score.measures.length - 1
 		if (lastSystem && (fixed + stretch) < available * 0.3) factor = Math.min(factor, 1)
-		factor = Math.max(0.6, factor)
+		factor = Math.max(MIN_STRETCH, factor)
 		let x = system.headerEnd
 		for (let m = system.first; m <= system.last; m++) {
 			const ms = this.spacing[m]
@@ -371,14 +390,18 @@ export class ScoreEngraver {
 			system.voltaY[s] = Math.min(-1.5, top - 1.2) - 1.0
 			system.textBase[s] = volta ? system.voltaY[s] - 0.9 : Math.min(-1.3, top - 0.9)
 		}
-		const above = [], below = []
+		const above = [], below = [], skylines = []
 		for (let s = 0; s < staffCount; s++) {
-			const bounds = new BoundsPainter(this.measurer)
+			const bounds = new SkylinePainter(this.measurer)
 			this.drawStaff(bounds, system, s)
+			skylines.push(bounds)
 			above[s] = Math.max(0, -bounds.minY); below[s] = Math.max(0, bounds.maxY - 4)
 		}
+		const staves = this.score.staves
 		for (let s = 1; s < staffCount; s++) {
-			system.staffY[s] = system.staffY[s - 1] + 4 + Math.max(STAFF_DISTANCE, below[s - 1] + above[s] + 1.0)
+			const minimum = staves[s].part === staves[s - 1].part ? this.score.akkoladeDistance : this.score.staffDistance
+			const needed = skylines[s - 1].distanceTo(skylines[s]) + MIN_VERTICAL_DISTANCE
+			system.staffY[s] = system.staffY[s - 1] + 4 + Math.max(minimum, needed)
 		}
 		const bounds = new BoundsPainter(this.measurer)
 		this.drawSystem(bounds, system)
@@ -706,9 +729,9 @@ export class ScoreEngraver {
 				const previousBottomLine = previousStaffTop + previous.staffY[staffCount - 1] + 4
 				if (frame) {
 					frameTop = previousStaffTop + Math.max(previous.bottom, previous.staffY[staffCount - 1] + 4) + 3
-					staffTop = Math.max(previousBottomLine + SYSTEM_DISTANCE, frameTop + frameSpace - system.top)
+					staffTop = Math.max(previousBottomLine + score.minSystemDistance, frameTop + frameSpace - system.top)
 				} else {
-					const distance = Math.max(SYSTEM_DISTANCE, (previousStaffTop + previous.bottom) - previousBottomLine + (-system.top) + 1.5)
+					const distance = Math.max(score.minSystemDistance, (previousStaffTop + previous.bottom) - previousBottomLine + (-system.top) + 1.5)
 					staffTop = previousBottomLine + distance
 				}
 			}
@@ -735,7 +758,7 @@ export class ScoreEngraver {
 			for (let i = 1; i < n; i++) {
 				const above = layout.systems[i - 1]
 				const gap = layout.y[i] - (layout.y[i - 1] + above.staffY[staffCount - 1] + 4)
-				const extra = Math.max(0, Math.min(add, MAX_SYSTEM_DISTANCE - gap))
+				const extra = Math.max(0, Math.min(add, this.score.maxSystemDistance - gap))
 				for (let j = i; j < n; j++) layout.y[j] += extra
 				for (const frame of layout.frames) if (frame.system >= i) frame.top += extra
 			}
@@ -1567,4 +1590,69 @@ class BoundsPainter {
 
 	textWidth(text, size, style) { return this.measurer.textWidth(text, size, style) }
 	frame(left, top, right, bottom, width) { this.add(top - width / 2); this.add(bottom + width / 2) }
+}
+
+/**
+ * Bounds per column of one staff space ("skyline"), so that staves only keep apart where their contents
+ * actually meet, like MuseScore.
+ */
+class SkylinePainter extends BoundsPainter {
+	constructor(measurer) { super(measurer); this.top = new Map(); this.bottom = new Map() }
+
+	span(x1, x2, y1, y2) {
+		this.add(y1); this.add(y2)
+		for (let column = Math.floor(Math.min(x1, x2)); column <= Math.floor(Math.max(x1, x2)); column++) {
+			const top = this.top.get(column), bottom = this.bottom.get(column)
+			if (top === undefined || y1 < top) this.top.set(column, y1)
+			if (bottom === undefined || y2 > bottom) this.bottom.set(column, y2)
+		}
+	}
+
+	line(x1, y1, x2, y2, width) { this.span(x1, x2, Math.min(y1, y2) - width / 2, Math.max(y1, y2) + width / 2) }
+
+	polygon(points) {
+		let x1 = Infinity, x2 = -Infinity, y1 = Infinity, y2 = -Infinity
+		for (let i = 0; i + 1 < points.length; i += 2) {
+			x1 = Math.min(x1, points[i]); x2 = Math.max(x2, points[i])
+			y1 = Math.min(y1, points[i + 1]); y2 = Math.max(y2, points[i + 1])
+		}
+		if (x1 <= x2) this.span(x1, x2, y1, y2)
+	}
+
+	curveBand(x1, y1, ax, ay, bx, by, cx, cy, dx, dy, x2, y2) {
+		const middle1 = 0.125 * y1 + 0.375 * ay + 0.375 * by + 0.125 * y2
+		const middle2 = 0.125 * y1 + 0.375 * cy + 0.375 * dy + 0.125 * y2
+		const lower = Math.min(y1, y2, middle1, middle2), upper = Math.max(y1, y2, middle1, middle2)
+		// Ends and middle separately, so that a long slur does not block the whole width.
+		const third = (x2 - x1) / 3
+		this.span(x1, x1 + third, Math.min(y1, (y1 + middle1) / 2), Math.max(y1, (y1 + middle1) / 2))
+		this.span(x1 + third, x2 - third, Math.min(middle1, middle2), Math.max(middle1, middle2))
+		this.span(x2 - third, x2, Math.min(y2, (y2 + middle2) / 2), Math.max(y2, (y2 + middle2) / 2))
+		this.add(lower); this.add(upper)
+	}
+
+	glyph(glyph, x, y, scale) {
+		const b = Glyphs.box(glyph)
+		if (!b) { this.span(x, x + scale, y - scale, y + scale); return }
+		this.span(x + b[0] * scale, x + b[2] * scale, y + Math.min(b[1], b[3]) * scale, y + Math.max(b[1], b[3]) * scale)
+	}
+
+	text(text, x, y, size, style, align) {
+		if (!text) return
+		const width = this.measurer.textWidth(text, size, style || 0)
+		const left = align === CENTER ? x - width / 2 : align === RIGHT ? x - width : x
+		this.span(left, left + width, y - size * 0.75, y + size * 0.25)
+	}
+
+	frame(left, top, right, bottom, width) { this.span(left, right, top - width / 2, bottom + width / 2) }
+
+	/** Smallest distance from this staff's bottom line (at 4) to the top line of the staff below. */
+	distanceTo(below) {
+		let distance = 0
+		for (const [column, bottom] of this.bottom) {
+			const top = below.top.get(column)
+			if (top !== undefined) distance = Math.max(distance, (bottom - 4) - top)
+		}
+		return distance
+	}
 }

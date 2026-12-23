@@ -42,6 +42,14 @@ Bei Fehlerkorrekturen im NotenLeser lassen sich diese Dateien einfach neu kopier
   wie MuseScore (nicht am Abschnittsanfang, nicht über Auftakten) und Schlüsselwechsel nur, wenn sich der
   Schlüssel ändert und nicht am Ende eines Abschnitts.
 
+## Abstände und Zeilen wie MuseScore (nur in Büro)
+
+- `core/museScoreReader.js`, `core/musicModel.js`: liest `staffDistance`, `akkoladeDistance`,
+  `minSystemDistance` und `maxSystemDistance` aus dem Stil.
+- `core/scoreEngraver.js`: Notenzeilen halten nur dort mehr Abstand, wo sich ihre Inhalte wirklich
+  nahekommen (Skyline je Notenlinienabstand). Takte bis zu einem Zeilenumbruch werden in ein System
+  gestaucht, wenn sie dabei hineinpassen, statt einen einzelnen Takt in eine eigene Zeile zu setzen.
+
 ## Bearbeiten (nur in Büro)
 
 - `core/scoreEditor.js` (neu): ändert das `.mscx`-Dokument direkt (Tonhöhen, Längen,

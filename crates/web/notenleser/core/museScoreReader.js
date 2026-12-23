@@ -201,6 +201,10 @@ class Reader {
 		if (bottom >= 0) score.marginBottomMm = bottom * inch
 		const spatium = floatValue(child(style, 'spatium'), floatValue(child(style, 'Spatium'), -1))
 		if (spatium > 0.3) score.spatiumMm = spatium
+		for (const name of ['staffDistance', 'akkoladeDistance', 'minSystemDistance', 'maxSystemDistance']) {
+			const value = floatValue(child(style, name), -1)
+			if (value >= 0) score[name] = value
+		}
 		if (child(style, 'concertPitch')) this.concertPitch = intValue(child(style, 'concertPitch'), 0) !== 0
 		const pageLayout = child(style, 'page-layout')
 		if (pageLayout) {
