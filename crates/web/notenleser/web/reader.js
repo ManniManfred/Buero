@@ -254,6 +254,7 @@ export class Reader {
 			b('‹', () => this.commitLyrics(-1), 'Vorherige Note'),
 			this.lyricsInput,
 			b('›', () => this.commitLyrics(1), 'Nächste Note (Leertaste)'),
+			b('✕', () => this.toggleLyrics(false), 'Liedtext-Eingabe schließen (Esc)'),
 		])
 		// The buttons keep the input focused (and the phone keyboard open).
 		this.lyricsBar.addEventListener('mousedown', e => { if (e.target !== this.lyricsInput) e.preventDefault() })

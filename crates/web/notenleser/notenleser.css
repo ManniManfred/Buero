@@ -156,8 +156,10 @@
 @media (max-width: 480px) {
 	.nl-overlay { top: 8px; left: 8px; max-width: calc(100% - 16px); padding: 10px; }
 	.nl-root .nl-button { padding: 8px 11px; }
-	.nl-editbar-rows { gap: 4px 8px; }
-	.nl-editbar-group { gap: 3px; }
+	.nl-editbar-rows { gap: 4px; }
+	.nl-editbar-group { display: contents; }
+	/* Leaves room for the notes above the phone's keyboard. */
+	.nl-lyricsbar:not([hidden]) ~ .nl-editbar-rows { display: none; }
 	.nl-root .nl-editbar .nl-button { min-width: 30px; min-height: 32px; padding: 4px 7px; font-size: 13px; }
 	.nl-root .nl-editbar .nl-button.nl-letter { min-width: 30px; }
 }
