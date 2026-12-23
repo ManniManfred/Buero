@@ -21,6 +21,16 @@ export class EditError extends Error {}
 const DURATION_TYPES = [['breve', 0], ['whole', 1], ['half', 2], ['quarter', 4], ['eighth', 8], ['16th', 16], ['32nd', 32], ['64th', 64], ['128th', 128]]
 export const DURATION_NAMES = { 0: 'Brevis', 1: 'Ganze', 2: 'Halbe', 4: 'Viertel', 8: 'Achtel', 16: 'Sechzehntel', 32: 'Zweiunddreißigstel', 64: 'Vierundsechzigstel', 128: '128stel' }
 
+/** Beat units of tempo markings. */
+export const TEMPO_UNITS = {
+	'1/2.': { symbol: 'metNoteHalfUp', dotted: true, quarters: 3, label: 'punktierte Halbe' },
+	'1/2': { symbol: 'metNoteHalfUp', dotted: false, quarters: 2, label: 'Halbe' },
+	'1/4.': { symbol: 'metNoteQuarterUp', dotted: true, quarters: 1.5, label: 'punktierte Viertel' },
+	'1/4': { symbol: 'metNoteQuarterUp', dotted: false, quarters: 1, label: 'Viertel' },
+	'1/8.': { symbol: 'metNote8thUp', dotted: true, quarters: 0.75, label: 'punktierte Achtel' },
+	'1/8': { symbol: 'metNote8thUp', dotted: false, quarters: 0.5, label: 'Achtel' },
+}
+
 const STEP_PC = [0, 2, 4, 5, 7, 9, 11] // C D E F G A B
 const STEP_TPC = [14, 16, 18, 13, 15, 17, 19]
 const TPC_STEPS = [3, 0, 4, 1, 5, 2, 6] // tpc 13 (F) upwards in fifths
@@ -771,32 +781,255 @@ export class ScoreEditor {
 		})
 	}
 
-	// ---- title --------------------------------------------------------------------------------------------
+	// ---- title and other information ----------------------------------------------------------------------
 
-	/** Sets the title in the title frame (creating it if needed) and in the metadata. */
-	setTitle(title) {
+	/** Title, subtitle, composer and lyricist as shown above the score, arranger and copyright as stored in the file. */
+	info() {
+		const { title, subtitle, composer, lyricist } = this.score
+		return { title, subtitle, composer, lyricist, arranger: this.metaTag('arranger'), copyright: this.metaTag('copyright') }
+	}
+
+	metaTag(name) {
+		const tag = kids(kid(this.xml.documentElement, 'Score'), 'metaTag').find(t => t.getAttribute('name') === name)
+		return tag ? (tag.textContent || '').trim() : ''
+	}
+
+	setMetaTag(name, value) {
+		const scoreElement = kid(this.xml.documentElement, 'Score')
+		const tags = kids(scoreElement, 'metaTag')
+		let tag = tags.find(t => t.getAttribute('name') === name)
+		if (!tag) {
+			if (!value) return
+			tag = this.xml.createElement('metaTag')
+			tag.setAttribute('name', name)
+			if (tags.length) insertAfter(tags[tags.length - 1], tag)
+			else scoreElement.insertBefore(tag, ['Order', 'Part', 'Staff'].map(t => kid(scoreElement, t)).find(Boolean) || null)
+		}
+		tag.textContent = value
+	}
+
+	/** Changes the given fields of info(): in the title frame (creating it if needed) and in the metadata. */
+	setInfo(values) {
+		const old = this.info()
+		const changed = Object.keys(values).filter(key => values[key] !== old[key])
+		if (changed.length === 0) return
 		this.change(() => {
-			const scoreElement = kid(this.xml.documentElement, 'Score')
-			for (const tag of kids(scoreElement, 'metaTag')) if (tag.getAttribute('name') === 'workTitle') tag.textContent = title
-			const firstStaff = this.staffElements()[0]
-			let frame = null
-			for (const e of kids(firstStaff)) {
-				if (e.tagName === 'Measure') break
-				if (e.tagName === 'VBox') { frame = e; break }
+			for (const key of changed) {
+				this.setMetaTag({ title: 'workTitle' }[key] || key, values[key].replace(/\s*\n\s*/g, ' '))
+				if (key !== 'arranger' && key !== 'copyright') this.setFrameText(key, values[key])
 			}
+		})
+	}
+
+	setFrameText(style, value) {
+		const firstStaff = this.staffElements()[0]
+		const frames = []
+		for (const e of kids(firstStaff)) {
+			if (e.tagName === 'Measure') break
+			if (e.tagName === 'VBox') frames.push(e)
+		}
+		const styleOf = t => { const s = textOf(t, 'style').toLowerCase(); return s === 'poet' ? 'lyricist' : s }
+		const texts = frames.flatMap(f => kids(f, 'Text'))
+		let text = texts.find(t => styleOf(t) === style)
+		if (!value) { texts.filter(t => styleOf(t) === style).forEach(detach); return }
+		if (!text) {
+			let frame = frames[0]
 			if (!frame) {
-				if (!title) return
 				frame = create(this.xml, 'VBox', [['height', 10]])
 				firstStaff.insertBefore(frame, kid(firstStaff, 'Measure'))
 			}
-			let text = kids(frame, 'Text').find(t => textOf(t, 'style').toLowerCase() === 'title')
-			if (!title) { if (text) detach(text); return }
-			if (!text) {
-				text = create(this.xml, 'Text', [['style', 'title'], ['text', '']])
-				frame.insertBefore(text, kid(frame, 'Text'))
+			text = create(this.xml, 'Text', [['style', style], ['text', '']])
+			if (style === 'title') frame.insertBefore(text, kid(frame, 'Text'))
+			else frame.appendChild(text)
+		}
+		this.writeText(text, value)
+	}
+
+	/** Sets the <text> of an element; a font size or style that applies to all of the old text stays. */
+	writeText(element, value) {
+		let target = kid(element, 'text')
+		if (!target) { target = this.xml.createElement('text'); element.appendChild(target) }
+		const keep = []
+		for (;;) {
+			const nodes = []
+			for (let n = target.firstChild; n; n = n.nextSibling) if (n.nodeType === ELEMENT_NODE || (n.nodeValue || '') !== '') nodes.push(n)
+			keep.length = 0
+			while (nodes.length && nodes[0].nodeType === ELEMENT_NODE && nodes[0].tagName === 'font' && !nodes[0].textContent) keep.push(nodes.shift())
+			if (nodes.length === 1 && nodes[0].nodeType === ELEMENT_NODE && ['b', 'i', 'u'].includes(nodes[0].tagName) && nodes[0].textContent) target = nodes[0]
+			else break
+		}
+		while (target.firstChild) target.removeChild(target.firstChild)
+		appendAll(target, ...keep, this.xml.createTextNode(value))
+	}
+
+	// ---- texts and signs at a position --------------------------------------------------------------------
+
+	voiceElement(staff, measure, voice, make = false) {
+		const measureElement = kids(this.staffElements()[staff], 'Measure')[measure]
+		if (!measureElement) return null
+		const voices = kids(measureElement, 'voice')
+		while (make && voices.length <= voice) {
+			const e = this.xml.createElement('voice')
+			measureElement.appendChild(e)
+			voices.push(e)
+		}
+		return voices[voice] || null
+	}
+
+	/** Where a chord or rest starts in its measure. */
+	startOf(chordRest) {
+		return Frac.ticks(chordRest.tick - this.score.measures[chordRest.measureIndex].tick, this.score.division)
+	}
+
+	/** Elements of a voice other than chords and rests that stand at a position (for which test is true). */
+	elementsAt(staff, measure, voice, start, test) {
+		const voiceElement = this.voiceElement(staff, measure, voice)
+		if (!voiceElement) return []
+		return this.voiceItems(voiceElement, this.measureLength(measure))
+			.filter(i => !['Chord', 'Rest', 'location'].includes(i.element.tagName) && i.start.cmp(start) === 0 && test(i.element)).map(i => i.element)
+	}
+
+	/** Puts an element at a position of a voice, between the notes if needed (then with <location> around it). */
+	insertAt(staff, measure, voice, start, element) {
+		const voiceElement = this.voiceElement(staff, measure, voice, true)
+		const items = this.voiceItems(voiceElement, this.measureLength(measure))
+		const timed = i => ['Chord', 'Rest', 'location'].includes(i.element.tagName)
+		// Before the chord starting there (and its grace notes and tuplet), else after the last one ending there.
+		let next = items.findIndex(i => i.start.cmp(start) === 0 && timed(i))
+		if (next >= 0) {
+			while (next > 0 && items[next - 1].element.tagName === 'Tuplet' && items[next - 1].start.cmp(start) === 0) next--
+			voiceElement.insertBefore(element, items[next].element)
+			return
+		}
+		const location = length => create(this.xml, 'location', [['fractions', length.toString()]])
+		const inside = items.find(i => timed(i) && i.start.cmp(start) < 0 && i.start.add(i.length).cmp(start) > 0)
+		if (inside) {
+			const back = inside.start.add(inside.length).sub(start)
+			insertAfter(inside.element, location(back))
+			insertAfter(inside.element, element)
+			insertAfter(inside.element, location(new Frac(0).sub(back)))
+			return
+		}
+		const ended = items.filter(timed).pop()
+		const end = ended ? ended.start.add(ended.length) : new Frac(0)
+		const barline = items.find(i => i.element.tagName === 'BarLine')
+		if (end.cmp(start) < 0) voiceElement.insertBefore(location(start.sub(end)), barline ? barline.element : null)
+		voiceElement.insertBefore(element, barline ? barline.element : null)
+	}
+
+	/** Removes an element from its voice; <location> steps left around it cancel each other out. */
+	removeAt(element) {
+		const step = node => {
+			while (node && node.nodeType !== ELEMENT_NODE) node = node.nextSibling
+			return node && node.tagName === 'location' ? node : null
+		}
+		let before = element.previousSibling
+		while (before && before.nodeType !== ELEMENT_NODE) before = before.previousSibling
+		const after = step(element.nextSibling)
+		detach(element)
+		if (before && before.tagName === 'location' && after
+			&& Frac.parse(textOf(before, 'fractions')).add(Frac.parse(textOf(after, 'fractions'))).isZero()) { detach(before); detach(after) }
+	}
+
+	/** Staff text above and below the notes and the rehearsal mark at a chord: {above, below, mark}. */
+	textsAt(locator) {
+		const chordRest = this.resolve(locator)
+		if (!chordRest) return { above: '', below: '', mark: '' }
+		const found = this.textElements(chordRest)
+		const value = e => e ? plainText(kid(e, 'text')) : ''
+		return { above: value(found.above), below: value(found.below), mark: value(found.mark) }
+	}
+
+	textElements(chordRest) {
+		const start = this.startOf(chordRest)
+		const own = this.elementsAt(chordRest.staff, chordRest.measureIndex, chordRest.voice, start, e => e.tagName === 'StaffText')
+		const below = e => textOf(e, 'placement') === 'below'
+		return {
+			start,
+			above: own.find(e => !below(e)) || null,
+			below: own.find(below) || null,
+			mark: this.elementsAt(0, chordRest.measureIndex, 0, start, e => e.tagName === 'RehearsalMark')[0] || null,
+		}
+	}
+
+	setTexts(locator, values) {
+		const old = this.textsAt(locator)
+		const changed = ['above', 'below', 'mark'].filter(key => values[key] !== undefined && values[key] !== old[key])
+		if (changed.length) this.change(() => {
+			const chordRest = this.resolve(locator)
+			const found = this.textElements(chordRest)
+			for (const key of changed) {
+				let e = found[key]
+				if (!values[key]) { this.removeAt(e); continue }
+				if (!e) {
+					e = create(this.xml, key === 'mark' ? 'RehearsalMark' : 'StaffText', key === 'below' ? [['placement', 'below'], ['text', '']] : [['text', '']])
+					// Rehearsal marks belong to the whole system: they stand in the first staff.
+					if (key === 'mark') this.insertAt(0, chordRest.measureIndex, 0, found.start, e)
+					else this.insertAt(chordRest.staff, chordRest.measureIndex, chordRest.voice, found.start, e)
+				}
+				this.writeText(e, values[key])
 			}
-			setChildText(text, 'text', title)
 		})
+		return locator
+	}
+
+	/** The tempo marking at a chord as {text, unit, bpm} (unit: key of TEMPO_UNITS or '' for text only), or null. */
+	tempoAt(locator) {
+		const chordRest = this.resolve(locator)
+		const element = chordRest && this.tempoElement(chordRest)
+		if (!element) return null
+		const value = kid(element, 'text')
+		let words = '', unit = '', dots = '', rest = ''
+		const walk = node => {
+			for (let c = node.firstChild; c; c = c.nextSibling) {
+				if (c.nodeType === ELEMENT_NODE && c.tagName === 'sym') {
+					const name = c.textContent.trim()
+					if (name.startsWith('metNote')) unit = unit || name
+					else if (name === 'metAugmentationDot' && !rest) dots = '.'
+				} else if (c.nodeType === ELEMENT_NODE) walk(c)
+				else if (unit) rest += c.nodeValue
+				else words += c.nodeValue
+			}
+		}
+		if (value) walk(value)
+		const key = Object.keys(TEMPO_UNITS).find(k => TEMPO_UNITS[k].symbol === unit && TEMPO_UNITS[k].dotted === !!dots) || ''
+		const number = rest.match(/=\s*(\d+(?:[.,]\d+)?)/)
+		const known = key && number
+		return { text: (known ? words.replace(/\s*\($/, '') : plainText(value)).trim(), unit: known ? key : '', bpm: known ? parseFloat(number[1].replace(',', '.')) : 0 }
+	}
+
+	tempoElement(chordRest) {
+		return this.elementsAt(0, chordRest.measureIndex, 0, this.startOf(chordRest), e => e.tagName === 'Tempo')[0] || null
+	}
+
+	/** Sets the tempo from a chord on for all staves; null removes the marking. */
+	setTempo(locator, tempo) {
+		const same = JSON.stringify(this.tempoAt(locator)) === JSON.stringify(tempo)
+		if (!same) this.change(() => {
+			const chordRest = this.resolve(locator)
+			let element = this.tempoElement(chordRest)
+			if (!tempo) { this.removeAt(element); return }
+			if (tempo.unit && !(tempo.bpm >= 5 && tempo.bpm <= 999)) throw new EditError('Das Tempo muss zwischen 5 und 999 liegen')
+			if (!element) {
+				element = create(this.xml, 'Tempo', [['tempo', ''], ['followText', 1], ['text', '']])
+				this.insertAt(0, chordRest.measureIndex, 0, this.startOf(chordRest), element)
+				// Words alone keep the tempo played so far (stored as quarter notes per second).
+				let current = 120
+				for (const [tick, bpm] of [...this.score.tempos].sort((a, b) => a[0] - b[0])) if (tick <= chordRest.tick) current = bpm
+				setChildText(element, 'tempo', Number((current / 60).toFixed(6)))
+			}
+			const value = setChildText(element, 'text', '')
+			if (!tempo.unit) { value.textContent = tempo.text; removeChild(element, 'followText'); return }
+			const unit = TEMPO_UNITS[tempo.unit]
+			const sym = name => { const e = this.xml.createElement('sym'); e.textContent = name; return e }
+			if (tempo.text) appendAll(value, this.xml.createTextNode(tempo.text + ' '))
+			appendAll(value, sym(unit.symbol))
+			if (unit.dotted) appendAll(value, sym('metAugmentationDot'))
+			appendAll(value, this.xml.createTextNode(' = ' + String(tempo.bpm)))
+			setChildText(element, 'followText', 1, ['text'])
+			setChildText(element, 'tempo', Number((tempo.bpm * unit.quarters / 60).toFixed(6)), ['followText', 'text'])
+		})
+		return locator
 	}
 
 	// ---- spanner ends -------------------------------------------------------------------------------------
@@ -878,6 +1111,8 @@ export class ScoreEditor {
 		}
 	}
 }
+
+const plainText = element => (element ? element.textContent || '' : '').replace(/\u00a0/g, ' ').trim()
 
 const verseOf = lyrics => parseInt(textOf(lyrics, 'no'), 10) || 0
 

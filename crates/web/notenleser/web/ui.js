@@ -175,6 +175,35 @@ export function promptDialog(root, title, label, value) {
 	return result
 }
 
+/**
+ * Asks for several values. fields: [{name, label, value, type, options: [[value, label]], hint}] with type 'text'
+ * (default), 'lines', 'number' or 'select'; extra: [[value, label]] further buttons that close the dialog.
+ * Resolves with {name: text}, the value of an extra button, or null when cancelled.
+ */
+export function formDialog(root, title, fields, extra = []) {
+	const inputs = fields.map(f => {
+		const attributes = { class: 'nl-input', name: f.name, 'aria-label': f.label }
+		if (f.type === 'select') return el('select', attributes, f.options.map(([value, label]) => el('option', { value, selected: value === f.value }, label)))
+		if (f.type === 'lines') { const area = el('textarea', { ...attributes, rows: Math.max(1, f.value.split('\n').length) }); area.value = f.value; return area }
+		return el('input', { ...attributes, type: 'text', inputmode: f.type === 'number' ? 'decimal' : null, value: f.value })
+	})
+	const values = () => Object.fromEntries(fields.map((f, i) => [f.name, inputs[i].value.trim()]))
+	const form = el('form', { class: 'nl-settings nl-form' }, fields.map((f, i) => el('label', {}, [
+		el('span', { class: 'nl-hint-text' }, f.label), inputs[i], f.hint ? el('span', { class: 'nl-hint-text' }, f.hint) : null,
+	])))
+	const result = dialog(root, title, form, close => {
+		form.addEventListener('submit', e => { e.preventDefault(); close(values()) })
+		form.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); close(values()) } })
+		return [
+			...extra.map(([value, label]) => el('button', { class: 'nl-button', type: 'button', onclick: () => close(value) }, label)),
+			el('button', { class: 'nl-button', type: 'button', onclick: () => close(null) }, 'Abbrechen'),
+			el('button', { class: 'nl-button nl-primary', type: 'button', onclick: () => close(values()) }, 'Übernehmen'),
+		]
+	})
+	inputs[0].focus()
+	return result
+}
+
 /** Keyboard shortcuts of the editor. */
 export function showEditHelp(root) {
 	const rows = [

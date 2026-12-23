@@ -4,8 +4,8 @@ import { scoreParts } from '../core/performance.js'
 import { AudioPlayer } from './audioPlayer.js'
 import { SoundBank } from './soundBank.js'
 import { CameraGestures, drawGestureDebug } from './cameraGestures.js'
-import { button, choiceDialog, el, promptDialog, showEditHelp, showPartsDialog, showSettingsDialog } from './ui.js'
-import { DURATION_NAMES, EditError, STEP_NAMES, ScoreEditor, noteName } from '../core/scoreEditor.js'
+import { button, choiceDialog, el, formDialog, promptDialog, showEditHelp, showPartsDialog, showSettingsDialog } from './ui.js'
+import { DURATION_NAMES, EditError, STEP_NAMES, TEMPO_UNITS, ScoreEditor, noteName } from '../core/scoreEditor.js'
 import { chordAt, chordBox } from '../core/scoreHits.js'
 
 // Taken from the NotenLeser (https://github.com/ManniManfred/NotenLeser) and reduced to MuseScore files from
@@ -194,9 +194,13 @@ export class Reader {
 					b('Pause', () => this.removeSelected(), 'Zur Pause machen (Entf, 0)'),
 					b('+ Takt', () => this.insertMeasure(), 'Leeren Takt nach dem gewählten einfügen'),
 					b('− Takt', () => this.deleteMeasure(), 'Gewählten Takt löschen'),
-					b('Titel', () => this.editTitle(), 'Titel ändern'),
 				]),
-				group([this.lyricsButton]),
+				group([
+					this.lyricsButton,
+					b('Text', () => this.editTexts(), 'Text über oder unter der Note, Studierzeichen'),
+					b('Tempo', () => this.editTempo(), 'Tempo ab der gewählten Note'),
+					b('Titel', () => this.editInfo(), 'Titel, Komponist und andere Angaben ändern'),
+				]),
 				group([this.undoButton, this.redoButton]),
 				group([
 					b('?', () => showEditHelp(this.root), 'Tastatur und Hinweise'),
@@ -1347,12 +1351,45 @@ export class Reader {
 		})
 	}
 
-	async editTitle() {
-		const title = await promptDialog(this.root, 'Titel', 'Titel der Noten (leer = ohne Titel)', this.doc.score.title)
-		if (title === null || title === this.doc.score.title) return
-		const run = () => { this.editor.setTitle(title) }
+	async editInfo() {
+		const info = this.editor.info()
+		const field = (name, label, type) => ({ name, label, value: info[name], type })
+		const values = await formDialog(this.root, 'Titel und Angaben', [
+			field('title', 'Titel', 'lines'), field('subtitle', 'Untertitel', 'lines'), field('composer', 'Komponist', 'lines'),
+			field('lyricist', 'Textdichter', 'lines'), field('arranger', 'Bearbeiter (nur in den Dateiangaben)'),
+			field('copyright', 'Copyright (nur in den Dateiangaben)'),
+		])
+		if (!values) return
+		const run = () => { this.editor.setInfo(values) }
 		run.withoutSelection = true
 		this.edit(run)
+	}
+
+	async editTexts() {
+		if (!this.selectedChord()) { this.toast('Bitte zuerst eine Note oder Pause antippen'); return }
+		const texts = this.editor.textsAt(this.selection)
+		const values = await formDialog(this.root, 'Texte an dieser Stelle', [
+			{ name: 'above', label: 'Text über der Notenzeile, z. B. „lebhaft“', value: texts.above },
+			{ name: 'below', label: 'Text unter der Notenzeile', value: texts.below },
+			{ name: 'mark', label: 'Studierzeichen für alle Stimmen, z. B. „A“', value: texts.mark },
+		])
+		if (values) this.edit(() => this.editor.setTexts(this.selection, values))
+	}
+
+	async editTempo() {
+		if (!this.selectedChord()) { this.toast('Bitte zuerst eine Note oder Pause antippen'); return }
+		const old = this.editor.tempoAt(this.selection)
+		const tempo = old || { text: '', unit: '1/4', bpm: 0 }
+		const answer = await formDialog(this.root, 'Tempo ab dieser Stelle', [
+			{ name: 'text', label: 'Bezeichnung, z. B. „Allegro“ (darf leer sein)', value: tempo.text },
+			{ name: 'unit', label: 'Notenwert', type: 'select', value: tempo.unit, options: [...Object.entries(TEMPO_UNITS).map(([key, u]) => [key, u.label]), ['', 'ohne Zahl']] },
+			{ name: 'bpm', label: 'Schläge pro Minute', type: 'number', value: tempo.bpm ? String(tempo.bpm) : '' },
+		], old ? [['remove', 'Entfernen']] : [])
+		if (!answer) return
+		if (answer === 'remove') { this.edit(() => this.editor.setTempo(this.selection, null)); return }
+		const bpm = parseFloat(answer.bpm.replace(',', '.')) || 0
+		const unit = bpm || !answer.text ? answer.unit : ''
+		this.edit(() => this.editor.setTempo(this.selection, { text: answer.text, unit, bpm: unit ? bpm : 0 }))
 	}
 
 	undo() {
