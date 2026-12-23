@@ -26,7 +26,7 @@ use serde::Serialize;
 use shared::{DocumentDetail, DocumentSummary, ListResponse};
 use wasm_bindgen::prelude::*;
 
-use crate::js::{notenleser_close, notenleser_open, notenleser_request_close};
+use crate::js::{noten_preview_close, noten_preview_open, notenleser_close, notenleser_open, notenleser_request_close};
 use crate::state::{ctx, Ctx};
 
 /// Größte Seite der Dokumentliste, die der Server liefert
@@ -262,6 +262,48 @@ pub fn NotenLeser() -> impl IntoView {
     });
 
     view! { <div class="notenleser-layer" node_ref=root></div> }
+}
+
+/// Vorschau einer MuseScore-Datei: alle Seiten untereinander. Bei Änderung der
+/// Adresse (z. B. neue Version) baut die umgebende Ansicht die Komponente neu auf.
+#[component]
+pub fn ScorePreview(
+    /// Adresse der MuseScore-Datei
+    url: String,
+    /// CSS-Klasse des Rahmens (Größe)
+    #[prop(into)]
+    class: String,
+) -> impl IntoView {
+    let root = NodeRef::<leptos::html::Div>::new();
+    let error = RwSignal::new(None::<String>);
+    let view_id = StoredValue::new(None::<u32>);
+
+    Effect::new(move |done: Option<bool>| {
+        if done == Some(true) {
+            return true;
+        }
+        let Some(el) = root.get() else { return false };
+        let on_error = Closure::<dyn FnMut(String)>::new(move |e: String| error.set(Some(e)));
+        let id = noten_preview_open(&el, &url, on_error.as_ref().unchecked_ref());
+        // Fehlerrückruf lebt so lange wie die Seite (noten_preview_close macht ihn wirkungslos)
+        on_error.forget();
+        view_id.set_value(Some(id));
+        true
+    });
+    on_cleanup(move || {
+        if let Some(id) = view_id.try_get_value().flatten() {
+            noten_preview_close(id);
+        }
+    });
+
+    view! {
+        <div class=format!("noten-frame {class}")>
+            <div class="noten-seiten" class:hidden=move || error.get().is_some() node_ref=root>
+                <div class="muted center">"Lade…"</div>
+            </div>
+            {move || error.get().map(|e| view! { <div class="pdf-error muted">{e}</div> })}
+        </div>
+    }
 }
 
 #[cfg(test)]

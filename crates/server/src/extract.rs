@@ -46,6 +46,8 @@ const T_OCR_PAGE: u64 = 180;
 const ZIP_MAX_ENTRIES: usize = 20_000;
 const ZIP_MAX_ENTRY: u64 = 256 * 1024 * 1024;
 const ZIP_MAX_TOTAL: u64 = 1024 * 1024 * 1024;
+/// Größtes Vorschaubild, das aus einem MuseScore-Archiv gelesen wird
+const THUMB_MAX: u64 = 16 * 1024 * 1024;
 
 pub async fn extract(path: &Path, ext: &str, opts: &ExtractOptions) -> Result<Extracted> {
     let mut out = match ext {
@@ -561,6 +563,33 @@ pub fn strip_rtf(rtf: &str) -> String {
     out
 }
 
+/// Vorschaubild, das MuseScore im Archiv ablegt (erste Seite). Nicht jede
+/// Datei hat eins, dann `false`.
+fn musescore_thumbnail(src: &Path, dest: &Path) -> Result<bool> {
+    let mut z = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(src)?))?;
+    check_zip(&mut z)?;
+    let mut png = Vec::new();
+    match z.by_name("Thumbnails/thumbnail.png") {
+        Ok(e) => e.take(THUMB_MAX).read_to_end(&mut png)?,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    let img = image::ImageReader::new(std::io::Cursor::new(png)).with_guessed_format()?.decode()?;
+    let mut page = img.thumbnail(480, 640).to_rgba8();
+    // Das Papier kann durchsichtig sein: auf Weiß legen, sonst würde es schwarz
+    for p in page.pixels_mut() {
+        let a = p.0[3] as u32;
+        for c in &mut p.0[..3] {
+            *c = ((*c as u32 * a + 255 * (255 - a)) / 255) as u8;
+        }
+        p.0[3] = 255;
+    }
+    let rgb = image::DynamicImage::ImageRgba8(page).to_rgb8();
+    let mut f = std::io::BufWriter::new(std::fs::File::create(dest)?);
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, 80).encode_image(&rgb)?;
+    Ok(true)
+}
+
 /// Vorschaubild erzeugen (JPEG, max. 480 px Breite).
 pub async fn thumbnail(path: &Path, ext: &str, dest: &Path, tmp_dir: &Path) -> Result<bool> {
     match ext {
@@ -586,6 +615,11 @@ pub async fn thumbnail(path: &Path, ext: &str, dest: &Path, tmp_dir: &Path) -> R
                 Ok(true)
             })
             .await?
+        }
+        "mscz" => {
+            let src = path.to_path_buf();
+            let dst = dest.to_path_buf();
+            tokio::task::spawn_blocking(move || musescore_thumbnail(&src, &dst)).await?
         }
         _ => Ok(false),
     }
@@ -644,6 +678,33 @@ mod tests {
         if let Ok(p) = std::env::var("BUERO_TEST_MSCZ") {
             println!("{}", extract(Path::new(&p), "mscz", &opts).await.unwrap().text);
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn musescore_thumb() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("buero-mscz-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, dest) = (dir.join("lied"), dir.join("bild.jpg"));
+        let write = |with_image: bool| {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&src).unwrap());
+            z.start_file("Lied.mscx", zip::write::SimpleFileOptions::default()).unwrap();
+            if with_image {
+                // Durchsichtiges Papier
+                let mut png = std::io::Cursor::new(Vec::new());
+                image::RgbaImage::new(100, 140).write_to(&mut png, image::ImageFormat::Png).unwrap();
+                z.start_file("Thumbnails/thumbnail.png", zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(png.get_ref()).unwrap();
+            }
+            z.finish().unwrap();
+        };
+        write(false);
+        assert!(!thumbnail(&src, "mscz", &dest, &dir).await.unwrap());
+        write(true);
+        assert!(thumbnail(&src, "mscz", &dest, &dir).await.unwrap());
+        let img = image::load_from_memory(&std::fs::read(&dest).unwrap()).unwrap().to_rgb8();
+        assert!(img.get_pixel(50, 50).0.iter().all(|&c| c > 250));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

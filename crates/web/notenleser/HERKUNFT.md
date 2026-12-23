@@ -106,6 +106,12 @@ erzeugt; die Regeln folgen den MuseScore-Quellen (`horizontalspacing.cpp`, `syst
 - `web/reader.js`: ▶ wird beim Abspielen zu ⏸, daneben ■ zum Beenden. Wird die Seite verdeckt, pausiert die
   Wiedergabe, statt zu enden.
 
+## Vorschau (nur in Büro)
+
+- `vorschau.js` (neu): zeigt alle Seiten untereinander in der Detailansicht und auf der Freigabeseite
+  (`crates/web/src/components/notenleser.rs`, `ScorePreview`).
+- `web/reader.js`: `createCanvas` und `loadMusicFont` sind dafür exportiert.
+
 ## Klänge
 
 Die Klänge der Wiedergabe (`sounds/*.wav`, ca. 23 MB, FluidR3Mono GM, MIT) liegen

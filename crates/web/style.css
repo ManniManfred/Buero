@@ -293,6 +293,12 @@ button.link.th-sort.active { color: var(--accent); }
 .pdf-frame.preview, .pdf-frame.public-preview { border: none; background: transparent; }
 .pdf-host { flex: 1; min-height: 0; }
 .pdf-error { padding: 16px; text-align: center; }
+/* Noten-Vorschau (ScorePreview in components/notenleser.rs, notenleser/vorschau.js) */
+.noten-frame { overflow: hidden; background: var(--bg); }
+.noten-seiten { height: 100%; overflow-y: auto; box-sizing: border-box; padding: 8px; }
+.noten-seiten.hidden { display: none; }
+.noten-seite { max-width: 900px; margin: 0 auto 8px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .3); }
+.noten-seite canvas { display: block; width: 100%; height: 100%; }
 .fulltext {
   height: 100%; overflow: auto; margin: 0; padding: 12px; background: var(--bg); border-radius: var(--radius);
   white-space: pre-wrap; font-size: 12.5px; line-height: 1.5;

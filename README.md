@@ -254,6 +254,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   ändern, mit Rückgängig/Wiederholen. Geändert wird die MuseScore-Datei selbst,
   alles Übrige (Layout, Texte, Einstellungen, Einzelstimmen) bleibt erhalten;
   „Speichern“ bzw. Strg+S legt eine neue Version an (mit neuem Vorschaubild).
+  Die Detailansicht und Freigaben einer einzelnen Datei zeigen die Noten außerdem
+  direkt als **Vorschau** (alle Seiten zum Rollen); das Vorschaubild in Listen
+  stammt aus der `.mscz`-Datei, sofern MuseScore dort eins abgelegt hat.
 - **Eigener Titel und eigenes Logo** (Einstellungen → Erscheinungsbild): statt
   „Büro“ und dem Ordner-Symbol – in der Seitenleiste, bei der Anmeldung, auf
   Freigabeseiten, im Fenstertitel und als Favicon. Logo als PNG, JPEG, WebP, GIF

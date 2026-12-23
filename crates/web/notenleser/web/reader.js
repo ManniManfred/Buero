@@ -1529,7 +1529,7 @@ function roundRect(c, x, y, width, height, radius) {
 	else c.rect(x, y, width, height)
 }
 
-function createCanvas(width, height) {
+export function createCanvas(width, height) {
 	const canvas = document.createElement('canvas')
 	canvas.width = width; canvas.height = height
 	return canvas
@@ -1541,7 +1541,7 @@ let fontPromise = null
  * Loads the Leland music font once, and MuseScore's text font Edwin from the same folder (texts take as much
  * room as in MuseScore); engraving measures and draws with them. Without Edwin a similar font is used.
  */
-function loadMusicFont(url) {
+export function loadMusicFont(url) {
 	if (!fontPromise) {
 		const face = new FontFace(MUSIC_FONT, `url(${url})`)
 		const texts = TEXT_FONT_FILES.map(([file, style, weight]) =>

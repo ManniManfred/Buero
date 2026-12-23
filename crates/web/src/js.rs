@@ -165,6 +165,32 @@ export function notenleser_request_close() {
   return true;
 }
 
+// Vorschau einer MuseScore-Datei (crates/web/notenleser/vorschau.js), auch mehrere zugleich.
+// Liefert eine Nummer für noten_preview_close.
+const notenPreviews = new Map();
+let notenPreviewNext = 0;
+
+export function noten_preview_open(root, url, onError) {
+  const id = ++notenPreviewNext;
+  notenPreviews.set(id, null);
+  const fail = (m) => { if (notenPreviews.has(id)) onError("Noten können nicht angezeigt werden: " + m); };
+  const base = location.pathname.startsWith("/s/") ? new URL("/", location.href) : document.baseURI;
+  import(new URL("notenleser/vorschau.js", base).href)
+    .then((m) => {
+      if (notenPreviews.has(id)) notenPreviews.set(id, m.open(root, { url, onError: fail }));
+    })
+    .catch((e) => fail(e && e.message ? e.message : e));
+  return id;
+}
+
+export function noten_preview_close(id) {
+  const view = notenPreviews.get(id);
+  notenPreviews.delete(id);
+  if (view) {
+    try { view.destroy(); } catch (e) { console.warn(e); }
+  }
+}
+
 // PDF-Ansicht (crates/web/pdfansicht/, eigener Ordner in dist/, mit pdf.js): wird erst beim
 // ersten Öffnen geladen. pdf_open liefert eine Nummer für pdf_close; mehrere Ansichten zugleich gehen.
 // onClose: nur bei fullscreen (Ansicht existiert nur als Vollbild), sonst null.
@@ -321,6 +347,8 @@ extern "C" {
     );
     pub fn notenleser_close();
     pub fn notenleser_request_close() -> bool;
+    pub fn noten_preview_open(root: &web_sys::Element, url: &str, on_error: &js_sys::Function) -> u32;
+    pub fn noten_preview_close(id: u32);
     #[allow(clippy::too_many_arguments)]
     pub fn pdf_open(
         root: &web_sys::Element,
