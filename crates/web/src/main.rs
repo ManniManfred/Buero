@@ -369,6 +369,12 @@ fn Main() -> impl IntoView {
                 .unwrap_or_else(|| c.editor_title.get_untracked());
             view! { <components::office::OfficeEditor id=id title=title /> }
         })}
+        {move || c.craft_doc.get().map(|id| {
+            let found = c.results.with_untracked(|r| r.iter().find(|d| d.id == id).map(|d| (d.title.clone(), d.original_filename.clone())));
+            let (title, file) = found.unwrap_or_else(|| (c.editor_title.get_untracked(), String::new()));
+            let app = shared::craft_app(shared::extension_of(&file)).unwrap_or("");
+            view! { <components::craft::CraftEditor id=id title=title app=app /> }
+        })}
         {move || c.tupfer_doc.get().map(|id| {
             let title = c.results.with_untracked(|r| r.iter().find(|d| d.id == id).map(|d| d.title.clone()))
                 .unwrap_or_else(|| c.editor_title.get_untracked());

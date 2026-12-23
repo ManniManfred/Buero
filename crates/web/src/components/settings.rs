@@ -284,6 +284,8 @@ fn SharesPane() -> impl IntoView {
 fn MaintenancePane() -> impl IntoView {
     let c = ctx();
     view! {
+        <crate::components::craft::WebAppsSection />
+        <hr />
         <h3>"Wartung"</h3>
         <p class="muted small">"Suchindex aus der Datenbank neu aufbauen (z. B. nach einem Update)."</p>
         <div class="button-row">

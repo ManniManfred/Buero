@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Manfred Roßkamp
 
-//! Kleine JavaScript-Helfer: Zwischenablage, Euro-Office-Editor, Tupfer Designer, Noten- und PDF-Ansicht, Diashow.
+//! Kleine JavaScript-Helfer: Zwischenablage, Euro-Office-Editor, Craft-Editoren, Tupfer Designer, Noten- und PDF-Ansicht, Diashow.
 
 use wasm_bindgen::prelude::*;
 
@@ -107,6 +107,35 @@ export function tupfer_unlisten() {
 
 // Fragt den Designer, ob es ungespeicherte Änderungen gibt (Antwort über tupfer_listen, art "status")
 export function tupfer_ask(frameId) {
+  const f = document.getElementById(frameId);
+  if (!f || !f.contentWindow) return false;
+  f.contentWindow.postMessage({ quelle: "buero", art: "geaendert?" }, "*");
+  return true;
+}
+
+let craftListener = null;
+
+// Meldungen der Vermittlungsseite der Craft-Editoren (/craft-host/, siehe dort host.js)
+export function craft_listen(frameId, onEvent) {
+  craft_unlisten();
+  craftListener = (e) => {
+    const f = document.getElementById(frameId);
+    const d = e.data || {};
+    if (!f || e.source !== f.contentWindow || d.quelle !== "craft") return;
+    onEvent(String(d.art || ""), String(d.text || ""), d.geaendert === true);
+  };
+  window.addEventListener("message", craftListener);
+}
+
+export function craft_unlisten() {
+  if (craftListener) {
+    window.removeEventListener("message", craftListener);
+    craftListener = null;
+  }
+}
+
+// Fragt nach ungespeicherten Änderungen (Antwort über craft_listen, art "status")
+export function craft_ask(frameId) {
   const f = document.getElementById(frameId);
   if (!f || !f.contentWindow) return false;
   f.contentWindow.postMessage({ quelle: "buero", art: "geaendert?" }, "*");
@@ -328,6 +357,9 @@ extern "C" {
     pub fn drop_entries(dt: &web_sys::DataTransfer) -> js_sys::Promise;
     pub fn office_open(script_url: &str, element_id: &str, config_json: &str, on_event: &js_sys::Function);
     pub fn office_close();
+    pub fn craft_listen(frame_id: &str, on_event: &js_sys::Function);
+    pub fn craft_unlisten();
+    pub fn craft_ask(frame_id: &str) -> bool;
     pub fn tupfer_listen(frame_id: &str, on_event: &js_sys::Function);
     pub fn tupfer_unlisten();
     pub fn tupfer_ask(frame_id: &str) -> bool;

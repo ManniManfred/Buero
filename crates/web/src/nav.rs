@@ -8,7 +8,7 @@
 //!
 //! Aufbau der Adresse (Teile in dieser Reihenfolge, alle optional):
 //! `#/uebersicht` bzw. `#/betrieb[/schlaege|/tiere|/austausch]` (Bereich Betrieb) · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` ·
-//! `/text/<id>` · `/office/<id>` · `/tupfer/<id>` · `/noten/<id>` · `/diashow/<id>` · `/einstellungen` · `/scannen`,
+//! `/text/<id>` · `/office/<id>` · `/craft/<id>` · `/tupfer/<id>` · `/noten/<id>` · `/diashow/<id>` · `/einstellungen` · `/scannen`,
 //! dahinter `?q=…&tags=1,2&bezug=3,4&art=pdf&sort=…&unter=1` (`bezug`: Schläge bzw. Tiere).
 
 use std::cell::{Cell, RefCell};
@@ -39,6 +39,7 @@ struct Route {
     doc: Option<i64>,
     text: Option<i64>,
     office: Option<i64>,
+    craft: Option<i64>,
     tupfer: Option<i64>,
     noten: Option<i64>,
     diashow: Option<i64>,
@@ -57,6 +58,7 @@ impl Route {
             doc: c.selected.get(),
             text: c.text_doc.get(),
             office: c.office_doc.get(),
+            craft: c.craft_doc.get(),
             tupfer: c.tupfer_doc.get(),
             noten: c.noten.get(),
             diashow: c.diashow.get(),
@@ -79,7 +81,7 @@ impl Route {
 
     /// Ohne die Ebenen (Detailansicht, Editoren, Einstellungen, Scanner)
     fn base(&self) -> Self {
-        Route { doc: None, text: None, office: None, tupfer: None, noten: None, diashow: None, settings: false, scan: false, ..self.clone() }
+        Route { doc: None, text: None, office: None, craft: None, tupfer: None, noten: None, diashow: None, settings: false, scan: false, ..self.clone() }
     }
 
     /// `self` entsteht aus `old` nur durch Schließen von Ebenen
@@ -92,6 +94,7 @@ impl Route {
             && sub(&self.doc, &old.doc)
             && sub(&self.text, &old.text)
             && sub(&self.office, &old.office)
+            && sub(&self.craft, &old.craft)
             && sub(&self.tupfer, &old.tupfer)
             && sub(&self.noten, &old.noten)
             && sub(&self.diashow, &old.diashow)
@@ -103,6 +106,7 @@ impl Route {
     fn closes_guarded_layer_of(&self, old: &Route) -> bool {
         (old.text.is_some() && self.text != old.text)
             || (old.office.is_some() && self.office != old.office)
+            || (old.craft.is_some() && self.craft != old.craft)
             || (old.tupfer.is_some() && self.tupfer != old.tupfer)
             || (old.scan && !self.scan)
     }
@@ -129,6 +133,7 @@ impl Route {
             ("dokument", self.doc),
             ("text", self.text),
             ("office", self.office),
+            ("craft", self.craft),
             ("tupfer", self.tupfer),
             ("noten", self.noten),
             ("diashow", self.diashow),
@@ -195,6 +200,7 @@ impl Route {
                 "dokument" => r.doc = id(),
                 "text" => r.text = id(),
                 "office" => r.office = id(),
+                "craft" => r.craft = id(),
                 "tupfer" => r.tupfer = id(),
                 "noten" => r.noten = id(),
                 "diashow" => r.diashow = id(),
@@ -232,6 +238,7 @@ impl Route {
             doc: self.doc,
             text: self.text,
             office: self.office,
+            craft: self.craft,
             tupfer: self.tupfer,
             noten: self.noten,
             diashow: self.diashow,
@@ -271,6 +278,7 @@ impl Route {
         set(c.selected, &self.doc);
         set(c.text_doc, &self.text);
         set(c.office_doc, &self.office);
+        set(c.craft_doc, &self.craft);
         set(c.tupfer_doc, &self.tupfer);
         set(c.noten, &self.noten);
         set(c.diashow, &self.diashow);

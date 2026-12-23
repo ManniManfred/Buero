@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Manfred Roßkamp
+//
+// Vorgemerkte Speicherungen der Craft-Editoren: Was ohne Verbindung gespeichert wurde, liegt
+// im Cache „buero-pending“ und wird hochgeladen, sobald der Server wieder erreichbar ist –
+// von der Vermittlungsseite (host.js) beim nächsten Öffnen und von der Oberfläche beim
+// Offline-Abgleich (offline.rs). Jeder Eintrag: Datei als Rumpf, Angaben in Kopfzeilen.
+
+const PENDING = "buero-pending";
+const DOCS = "buero-offline";
+
+export function supported() {
+  return "caches" in self;
+}
+
+// Speicherung vormerken. meta: {doc, name, kind: "version" | "new", collections: [ids]}
+export async function queue(meta, bytes) {
+  const cache = await caches.open(PENDING);
+  const key = `/__pending/${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  await cache.put(key, new Response(bytes, {
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "X-Doc": String(meta.doc),
+      "X-Name": encodeURIComponent(meta.name),
+      "X-Kind": meta.kind,
+      "X-Collections": (meta.collections || []).join(","),
+    },
+  }));
+  // Offline gespeichertes Dokument: neue Fassung gleich in den Cache, damit sie beim
+  // erneuten Öffnen (noch ohne Verbindung) erscheint. Der nächste Abgleich holt den Stand vom Server.
+  if (meta.kind === "version") {
+    const docs = await caches.open(DOCS);
+    const path = `/api/documents/${meta.doc}/file`;
+    const old = await docs.match(path, { ignoreVary: true });
+    if (old) {
+      const h = new Headers(old.headers);
+      h.delete("Content-Length");
+      h.delete("ETag");
+      await docs.put(path, new Response(bytes, { status: 200, headers: h }));
+    }
+  }
+}
+
+export async function count() {
+  if (!supported()) return 0;
+  return (await (await caches.open(PENDING)).keys()).length;
+}
+
+function withLock(f) {
+  if (navigator.locks && navigator.locks.request) return navigator.locks.request("buero-pending", f);
+  return f();
+}
+
+// Vorgemerktes hochladen. base: Adresse des Servers ("" = eigene), token: Sitzung (oder "").
+// Ergebnis: {uploaded, failed, error}
+export function flush(base, token) {
+  if (!supported()) return Promise.resolve({ uploaded: 0, failed: 0, error: "" });
+  return withLock(() => run(base || "", token || ""));
+}
+
+async function run(base, token) {
+  const cache = await caches.open(PENDING);
+  const keys = (await cache.keys()).sort((a, b) => (a.url < b.url ? -1 : 1));
+  let uploaded = 0, failed = 0, error = "";
+  for (const key of keys) {
+    const r = await cache.match(key);
+    if (!r) continue;
+    const doc = Number(r.headers.get("X-Doc"));
+    const name = decodeURIComponent(r.headers.get("X-Name") || "Dokument");
+    const kind = r.headers.get("X-Kind");
+    const collections = r.headers.get("X-Collections") || "";
+    const blob = await r.blob();
+    let res;
+    try {
+      res = await upload(base, token, { doc, name, kind, collections }, blob);
+      // Dokument inzwischen gelöscht: als neues Dokument ablegen
+      if (res.status === 404 && kind === "version") res = await upload(base, token, { doc, name, kind: "new", collections }, blob);
+    } catch (e) {
+      error = "Server nicht erreichbar";
+      break;
+    }
+    if (res.ok) {
+      await cache.delete(key);
+      uploaded++;
+    } else if (res.status === 401 || res.status === 503 || res.headers.get("X-Buero-Offline")) {
+      error = res.status === 401 ? "Nicht angemeldet" : "Server nicht erreichbar";
+      break;
+    } else {
+      failed++;
+      error = `${name}: ${await message(res)}`;
+    }
+  }
+  return { uploaded, failed, error };
+}
+
+async function message(res) {
+  try {
+    const j = await res.json();
+    if (j && j.error) return j.error;
+  } catch (e) { /* kein JSON */ }
+  return `Fehler ${res.status}`;
+}
+
+// Speichern über die API: neue Version eines Dokuments oder neues Dokument in dessen Sammlungen
+// (gibt es dort schon eines mit diesem Namen, wird es dessen neue Version).
+// Ohne `basis`: Eine inzwischen neuere Version auf dem Server bleibt in den Versionen erhalten.
+export function upload(base, token, { doc, name, kind, collections, basis }, blob) {
+  const form = new FormData();
+  form.append("file", blob, name);
+  const headers = { "X-Buero-Sync": "1" };
+  if (token) headers.Authorization = "Bearer " + token;
+  if (kind === "version") {
+    const q = basis !== undefined && basis !== null ? `?basis=${basis}` : "";
+    return fetch(`${base}/api/documents/${doc}/versions${q}`, { method: "POST", body: form, headers });
+  }
+  const ids = Array.isArray(collections) ? collections.join(",") : collections || "";
+  if (ids) form.append("collection_ids", ids);
+  form.append("same_name", "version");
+  return fetch(`${base}/api/documents`, { method: "POST", body: form, headers });
+}

@@ -271,6 +271,7 @@ fn DetailBody(
     let open_doc = s.clone();
     let ext =shared::extension_of(&s.original_filename).to_ascii_lowercase();
     let tupfer_ext = ext.clone();
+    let craft_ext = ext.clone();
     let dia_btn = crate::components::diashow::is_media(&kind).then(|| view! {
         <button title="Bilder und Videos der Liste ab diesem als Diashow zeigen (Vollbild)"
             on:click=move |_| { c.diashow_play.set(true); c.diashow.set(Some(id)); }>
@@ -293,6 +294,22 @@ fn DetailBody(
             view! {
                 <button class="primary" title="In Euro-Office öffnen" on:click=move |_| c.office_doc.set(Some(id))>
                     <Icon name="file-pen" />{if edit { "Bearbeiten" } else { "Ansehen" }}
+                </button>
+            }
+        })
+    };
+    // Craft-Editor (WordCraft, GridCraft, DeckCraft): ergänzend zu Euro-Office, ohne Document Server
+    // und auch offline; mit Euro-Office (online) heißt der Knopf wie der Editor
+    let craft_btn = move || {
+        let app = shared::craft_app(&craft_ext)?;
+        let f = c.features.get();
+        f.webapps.contains_key(app).then(|| {
+            let name = shared::craft_name(app);
+            let online = crate::offline::offline().online.get();
+            let label = if f.office && online { name.to_string() } else { "Bearbeiten".to_string() };
+            view! {
+                <button class:primary=!f.office || !online title=format!("In {name} bearbeiten") on:click=move |_| c.craft_doc.set(Some(id))>
+                    <Icon name="file-pen" />{label}
                 </button>
             }
         })
@@ -326,6 +343,7 @@ fn DetailBody(
             {noten_btn}
             {dia_btn}
             {office_btn}
+            {craft_btn}
             {tupfer_btn}
             {text_btn}
             <button on:click=move |_| open_document(c, &open_doc, &open_url)><Icon name="external" />"Öffnen"</button>

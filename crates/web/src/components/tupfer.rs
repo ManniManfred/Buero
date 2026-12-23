@@ -56,7 +56,8 @@ pub fn TupferEditor(id: i64, title: String) -> impl IntoView {
         asking.set(n);
         set_timeout(
             move || {
-                if asking.get_untracked() == n {
+                // Ebene evtl. schon zu (Antwort kam rechtzeitig): dann gibt es das Signal nicht mehr
+                if asking.try_get_untracked() == Some(n) {
                     asking.set(0);
                     close_now();
                 }

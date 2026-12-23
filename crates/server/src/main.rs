@@ -23,6 +23,7 @@ mod tasks;
 mod storage;
 mod templates;
 mod util;
+mod webapps;
 mod worker;
 
 use std::sync::Arc;
@@ -96,6 +97,7 @@ async fn run(config: &config::Config) -> anyhow::Result<bool> {
             share_limit: security::Limiter::new("Freigabe-Passwort"),
             share_uploads: Default::default(),
             seen_base: Default::default(),
+            webapps: webapps::WebApps::new(config),
         }),
     };
 
@@ -108,6 +110,7 @@ async fn run(config: &config::Config) -> anyhow::Result<bool> {
     api::farm_hit_spawn(state.clone());
     worker::requeue_pending(&state).await?;
     preview::spawn_backfill(state.clone());
+    webapps::spawn(state.clone());
     worker::spawn_name_scans(state.clone());
 
     let app = api::router(state.clone());

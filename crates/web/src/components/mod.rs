@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod blink;
+pub mod craft;
 pub mod farm;
 pub mod farm_dashboard;
 pub mod farm_io;

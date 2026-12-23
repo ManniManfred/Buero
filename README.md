@@ -81,7 +81,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   erkannten Text. Mit Verbindung werden neue und geänderte Dokumente beim Start
   nachgeladen; Übersicht, Speicherbedarf und „Alle löschen“ unter
   Einstellungen → Offline. Word-, Excel- und PowerPoint-Dateien lassen sich
-  offline in WordCraft, GridCraft und DeckCraft bearbeiten; Gespeichertes wird
+  offline in WordCraft, GridCraft und DeckCraft bearbeiten (wenn der Editor
+  vorher einmal mit Verbindung geöffnet war); Gespeichertes wird
   hochgeladen, sobald der Server wieder erreichbar ist (siehe
   [Craft-Editoren](#craft-editoren-wordcraft-gridcraft-deckcraft)). Abmelden
   löscht die Offline-Daten (auch noch nicht hochgeladene Speicherungen). Braucht
@@ -554,9 +555,10 @@ Document Server. Das Docker-Image bringt ihre Web-Versionen mit
   bleibt unter „Versionen“ erhalten. „Speichern unter“ und Exporte (PDF, …)
   werden neue Dokumente in denselben Sammlungen (bzw. neue Versionen eines
   gleichnamigen Dokuments dort).
-- **Offline**: Der Service Worker speichert einen Editor beim ersten Öffnen und
-  lädt ihn für die Dateitypen der offline gespeicherten Dokumente vor. Ohne
-  Verbindung wird „Speichern“ vorgemerkt und beim nächsten Abgleich hochgeladen.
+- **Offline**: Der Service Worker speichert einen Editor beim ersten Öffnen
+  (mit Verbindung) und startet ihn danach auch offline; vorgeladen wird nichts
+  (WordCraft allein sind rund 45 MB Download). Ohne Verbindung wird
+  „Speichern“ vorgemerkt und hochgeladen, sobald der Server wieder erreichbar ist.
 - **Desktop-Client**: Der Editor läuft über die Vermittlungsseite
   `/craft-host/` des Servers (die Host-Anbindung der Craft-Apps verlangt
   denselben Ursprung).

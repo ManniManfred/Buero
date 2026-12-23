@@ -90,6 +90,8 @@ pub fn router(state: AppState) -> Router {
             post(branding::set_logo).delete(branding::delete_logo).layer(DefaultBodyLimit::max(branding::MAX_LOGO + 1024)),
         )
         .route("/api/office/config/{id}", get(office::config))
+        .route("/api/webapps", get(crate::webapps::list))
+        .route("/api/webapps/check", post(crate::webapps::check_now))
         .route("/api/stats", get(stats))
         .route("/api/tasks", get(tasks))
         .route("/api/dashboard", get(dashboard::dashboard))
@@ -115,6 +117,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/public/branding", get(branding::get))
         .route("/api/public/branding/logo", get(branding::logo))
         .route("/api/public/web-files", get(web_files))
+        .route("/api/public/webapp-versions", get(crate::webapps::versions))
         .route("/api/auth/status", get(auth::status))
         .route("/api/auth/login", post(auth::login))
         .route("/api/desktop", get(desktop::list))
@@ -147,16 +150,25 @@ pub fn router(state: AppState) -> Router {
     );
 
     // Tupfer Designer (WebAssembly) zum Bearbeiten von .tupfer-Projekten; spricht selbst die API an
-    let tupfer = tower::ServiceBuilder::new()
-        .layer(middleware::from_fn(tupfer_cache))
-        .service(ServeDir::new(&state.config.tupfer_dir).precompressed_br().precompressed_gzip());
+    // (aktuelle Fassung, mitgeliefert oder nachgeladen – siehe webapps.rs)
+    let tupfer = Router::new()
+        .route("/tupfer", get(crate::webapps::serve_tupfer))
+        .route("/tupfer/", get(crate::webapps::serve_tupfer))
+        .route("/tupfer/{*rest}", get(crate::webapps::serve_tupfer))
+        .layer(middleware::from_fn(tupfer_cache));
+    // Craft-Editoren (WordCraft, GridCraft, DeckCraft), je Version eine eigene Adresse
+    let craft = Router::new()
+        .route("/webapps/{app}/{version}", get(crate::webapps::serve_craft))
+        .route("/webapps/{app}/{version}/", get(crate::webapps::serve_craft))
+        .route("/webapps/{app}/{version}/{*rest}", get(crate::webapps::serve_craft));
     // Klänge der Noten-Ansicht (die Ansicht selbst liegt in der Weboberfläche unter /notenleser/)
     let sounds = ServeDir::new(&state.config.notenleser_sounds_dir);
 
     Router::new()
         .merge(public)
         .merge(protected)
-        .nest_service("/tupfer", tupfer)
+        .merge(tupfer)
+        .merge(craft)
         .nest_service("/notenleser/sounds", sounds)
         .nest_service("/desktop", ServeDir::new(&state.config.desktop_dir))
         .fallback_service(spa)

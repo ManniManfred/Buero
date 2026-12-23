@@ -97,6 +97,8 @@ pub struct Ctx {
     pub share_target: RwSignal<Option<ShareTarget>>,
     /// Dokument, das gerade in Euro-Office geöffnet ist
     pub office_doc: RwSignal<Option<i64>>,
+    /// Dokument, das gerade in einem Craft-Editor (WordCraft, GridCraft, DeckCraft) geöffnet ist
+    pub craft_doc: RwSignal<Option<i64>>,
     /// Dokument, das gerade im Tupfer Designer geöffnet ist
     pub tupfer_doc: RwSignal<Option<i64>>,
     /// MuseScore-Dokument in der Noten-Ansicht (0 = erstes Lied der Sammlung)
@@ -157,6 +159,7 @@ impl Ctx {
             features: RwSignal::new(Features::default()),
             share_target: RwSignal::new(None),
             office_doc: RwSignal::new(None),
+            craft_doc: RwSignal::new(None),
             tupfer_doc: RwSignal::new(None),
             noten: RwSignal::new(None),
             noten_edit: RwSignal::new(false),

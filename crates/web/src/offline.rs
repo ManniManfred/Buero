@@ -100,6 +100,8 @@ export function offline_clear() {
   return locked(async () => {
     await caches.delete(DOCS);
     await caches.delete(API);
+    // Ohne Verbindung gespeicherte, noch nicht hochgeladene Dokumente (Craft-Editoren)
+    await caches.delete("buero-pending");
     return true;
   });
 }
@@ -128,6 +130,15 @@ async function sync(base, token, onProgress) {
     if (!r.ok) throw Object.assign(new Error(`Fehler ${r.status} bei ${path}`), { status: r.status });
     return r;
   };
+
+  // Ohne Verbindung Gespeichertes (Craft-Editoren) zuerst hochladen, damit unten der neue Stand kommt
+  let uploaded = 0;
+  try {
+    const pending = await import(new URL("craft-host/pending.js", document.baseURI).href);
+    const r = await pending.flush(base, token);
+    uploaded = r.uploaded;
+    if (r.error && !r.uploaded) console.warn("Vorgemerkte Speicherungen:", r.error);
+  } catch (e) { console.warn("Vorgemerkte Speicherungen:", e); }
 
   const cache = await caches.open(DOCS);
   const idx = await readIndex(cache);
@@ -238,7 +249,7 @@ async function sync(base, token, onProgress) {
 
   // Oberfläche vollständig vorladen (PDF-, Noten-, Bildansicht), sobald etwas offline liegt
   if (Object.keys(idx.docs).length) await precache().catch((e) => console.warn("Vorladen:", e));
-  return JSON.stringify({ downloaded, removed, failed, error });
+  return JSON.stringify({ downloaded, removed, failed, error, uploaded });
 }
 
 function precache() {
@@ -282,6 +293,9 @@ struct SyncResult {
     removed: u32,
     failed: u32,
     error: String,
+    /// Ohne Verbindung gespeicherte Dokumente, die jetzt hochgeladen wurden
+    #[serde(default)]
+    uploaded: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -409,8 +423,12 @@ pub fn sync(c: Ctx, quiet: bool) {
             Some(r) if !r.error.is_empty() => {
                 c.notify(format!("Offline speichern: {} ({} Dokument(e) nicht geladen)", r.error, r.failed), true)
             }
-            Some(r) if !quiet || r.downloaded > 0 || r.removed > 0 => {
+            Some(r) if !quiet || r.downloaded > 0 || r.removed > 0 || r.uploaded > 0 => {
                 let mut parts = Vec::new();
+                if r.uploaded > 0 {
+                    parts.push(format!("{} vorgemerkte Speicherung(en) hochgeladen", r.uploaded));
+                    c.reload();
+                }
                 if r.downloaded > 0 {
                     parts.push(format!("{} geladen", r.downloaded));
                 }

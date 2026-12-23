@@ -665,6 +665,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "calamine",
+ "flate2",
  "futures-util",
  "hex",
  "hmac",

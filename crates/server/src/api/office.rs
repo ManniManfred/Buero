@@ -34,9 +34,10 @@ const FILE_LINK_SECS: i64 = 24 * 3600;
 pub async fn features(State(st): State<AppState>) -> Json<Features> {
     Json(Features {
         office: st.config.office_url.is_some(),
-        tupfer: st.config.tupfer_dir.join("index.html").is_file(),
+        tupfer: st.webapps.current("tupfer").is_some(),
         notenleser_sounds: st.config.notenleser_sounds_dir.join("0.wav").is_file(),
         farm: super::farm::enabled(&st).await,
+        webapps: st.webapps.craft_versions(),
     })
 }
 

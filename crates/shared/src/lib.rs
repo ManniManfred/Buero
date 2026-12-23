@@ -515,6 +515,53 @@ pub struct Features {
     /// Landwirtschaft: Schläge und Tiere (Einstellungen → Betrieb)
     #[serde(default)]
     pub farm: bool,
+    /// Verfügbare Craft-Editoren (`wordcraft`, `gridcraft`, `deckcraft`) mit ihrer aktuellen
+    /// Version; ausgeliefert unter `/webapps/<app>/<version>/`
+    #[serde(default)]
+    pub webapps: std::collections::BTreeMap<String, String>,
+}
+
+/// Stand einer Web-Anwendung, die Büro mitbringt und selbst aktuell hält
+/// (WordCraft, GridCraft, DeckCraft, Tupfer Designer)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WebAppInfo {
+    pub id: String,
+    pub name: String,
+    /// Verwendete Version, `None` = nicht vorhanden oder abgeschaltet
+    pub version: Option<String>,
+    /// Die verwendete Version kommt aus dem Docker-Image (nicht nachgeladen)
+    pub bundled: bool,
+    /// Neueste Version laut GitHub bei der letzten Prüfung
+    pub latest: Option<String>,
+    /// Zeitpunkt der letzten Prüfung (Unix-Sekunden)
+    pub checked_at: Option<i64>,
+    /// Fehler der letzten Prüfung bzw. des Nachladens
+    pub error: Option<String>,
+    /// Feste Version oder `off` (`BUERO_WEBAPP_PIN`)
+    pub pinned: Option<String>,
+    /// Lädt der Server neue Versionen selbst nach (`BUERO_WEBAPP_UPDATES`)
+    pub auto_update: bool,
+}
+
+/// Craft-Editor für eine Dateiendung: WordCraft (Text), GridCraft (Tabellen), DeckCraft (Präsentationen)
+pub fn craft_app(extension: &str) -> Option<&'static str> {
+    Some(match extension.to_ascii_lowercase().as_str() {
+        "docx" | "docm" | "dotx" | "dotm" | "doc" | "odt" | "rtf" => "wordcraft",
+        "xlsx" | "xlsm" | "xltx" => "gridcraft",
+        "pptx" | "potx" | "ppsx" | "ppt" | "pot" | "pps" => "deckcraft",
+        _ => return None,
+    })
+}
+
+/// Anzeigename eines Craft-Editors
+pub fn craft_name(app: &str) -> &'static str {
+    match app {
+        "wordcraft" => "WordCraft",
+        "gridcraft" => "GridCraft",
+        "deckcraft" => "DeckCraft",
+        "tupfer" => "Tupfer Designer",
+        _ => "Editor",
+    }
 }
 
 /// Eigener Titel und eigenes Logo der Oberfläche (ohne Anmeldung lesbar)

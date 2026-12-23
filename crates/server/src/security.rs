@@ -392,19 +392,7 @@ pub fn file_frame_ancestors() -> String {
 pub fn build_csp(web_dir: &Path, office_url: Option<&str>) -> HeaderValue {
     let mut scripts = vec!["'self'".to_string(), "'wasm-unsafe-eval'".to_string()];
     if let Ok(html) = std::fs::read_to_string(web_dir.join("index.html")) {
-        let mut rest = html.as_str();
-        while let Some(start) = rest.find("<script") {
-            let after = &rest[start..];
-            let Some(tag_end) = after.find('>') else { break };
-            let tag = &after[..tag_end];
-            let body_start = &after[tag_end + 1..];
-            let Some(close) = body_start.find("</script>") else { break };
-            if !tag.contains("src=") {
-                let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(&body_start.as_bytes()[..close]));
-                scripts.push(format!("'sha256-{hash}'"));
-            }
-            rest = &body_start[close..];
-        }
+        scripts.extend(inline_script_hashes(&html));
     }
     let office = office_url.map(origin).unwrap_or_default();
     if !office.is_empty() {
@@ -418,6 +406,25 @@ pub fn build_csp(web_dir: &Path, office_url: Option<&str>) -> HeaderValue {
     );
     HeaderValue::from_str(csp.split_whitespace().collect::<Vec<_>>().join(" ").as_str())
         .unwrap_or_else(|_| HeaderValue::from_static("frame-ancestors 'self'"))
+}
+
+/// CSP-Hashes (`'sha256-…'`) der Inline-Skripte einer Seite
+pub fn inline_script_hashes(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(start) = rest.find("<script") {
+        let after = &rest[start..];
+        let Some(tag_end) = after.find('>') else { break };
+        let tag = &after[..tag_end];
+        let body_start = &after[tag_end + 1..];
+        let Some(close) = body_start.find("</script>") else { break };
+        if !tag.contains("src=") {
+            let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(&body_start.as_bytes()[..close]));
+            out.push(format!("'sha256-{hash}'"));
+        }
+        rest = &body_start[close..];
+    }
+    out
 }
 
 /// `https://host:port/pfad` → `https://host:port`
@@ -454,7 +461,17 @@ pub async fn security_headers(State(st): State<AppState>, req: Request, next: Ne
         .is_some_and(|v| v.starts_with("text/html"));
     // Tupfer Designer (eigene Anwendung) und Dateien der API bringen ihre eigenen Regeln mit
     if html && !path.starts_with("/api/") && !path.starts_with("/tupfer") && !h.contains_key(header::CONTENT_SECURITY_POLICY) {
-        h.insert(header::CONTENT_SECURITY_POLICY, st.csp.clone());
+        if path.starts_with("/craft-host/") {
+            // Vermittlungsseite der Craft-Editoren: läuft als iframe, im Desktop-Client von dessen
+            // eigenem Ursprung aus (wie der Tupfer Designer)
+            let csp = st.csp.to_str().unwrap_or("").replace("frame-ancestors 'self'", &file_frame_ancestors());
+            if let Ok(v) = HeaderValue::from_str(&csp) {
+                h.insert(header::CONTENT_SECURITY_POLICY, v);
+            }
+            h.remove(header::X_FRAME_OPTIONS);
+        } else {
+            h.insert(header::CONTENT_SECURITY_POLICY, st.csp.clone());
+        }
     }
     res
 }

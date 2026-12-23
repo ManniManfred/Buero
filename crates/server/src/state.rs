@@ -43,6 +43,8 @@ pub struct Inner {
     /// Basis-Adresse der letzten angemeldeten Anfrage – für Hintergrundaufträge,
     /// die Euro-Office einen Link auf Büro geben müssen (ohne `BUERO_PUBLIC_URL`)
     pub seen_base: std::sync::RwLock<Option<String>>,
+    /// Craft-Editoren und Tupfer Designer (mitgeliefert bzw. nachgeladen)
+    pub webapps: crate::webapps::WebApps,
 }
 
 impl std::ops::Deref for AppState {
@@ -144,6 +146,7 @@ pub(crate) async fn test_state() -> (AppState, tokio::sync::mpsc::UnboundedRecei
     let (search, _) = crate::search::SearchIndex::open(&dir.join("index")).unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
     let csp = crate::security::build_csp(&config.web_dir, None);
+    let webapps = crate::webapps::WebApps::new(&config);
     let state = AppState {
         inner: Arc::new(Inner {
             config,
@@ -162,6 +165,7 @@ pub(crate) async fn test_state() -> (AppState, tokio::sync::mpsc::UnboundedRecei
             share_limit: crate::security::Limiter::new("Test"),
             share_uploads: Default::default(),
             seen_base: Default::default(),
+            webapps,
         }),
     };
     (state, rx)

@@ -42,16 +42,21 @@ RUN touch crates/shared/src/lib.rs crates/server/src/main.rs crates/web/src/main
  && cd /src && cargo build --release -p buero-server
 
 # ---------------------------------------------------------------------------
-# Tupfer Designer (Web-Version) zum Bearbeiten von .tupfer-Projekten: aus dem
-# Release-Paket für Nextcloud (enthält die Web-Version im Ordner editor/).
-# Feste Version z. B. mit
-#   --build-arg TUPFER_URL=https://github.com/ManniManfred/Tupfer/releases/download/v1.37.0/Tupfer-Designer-Nextcloud.tar.gz
-FROM ${RUNTIME_IMAGE} AS tupfer
-ARG TUPFER_URL=https://github.com/ManniManfred/Tupfer/releases/latest/download/Tupfer-Designer-Nextcloud.tar.gz
-ADD ${TUPFER_URL} /tmp/tupfer.tar.gz
-RUN tar -xzf /tmp/tupfer.tar.gz -C /tmp \
- && test -f /tmp/tupfer/editor/index.html \
- && mv /tmp/tupfer/editor /tupfer
+# Web-Anwendungen aus ihrem jeweils neuesten GitHub-Release (Prüfsumme laut GitHub):
+# - Tupfer Designer (Bearbeiten von .tupfer-Projekten): aus dem Paket für Nextcloud
+#   (Web-Version im Ordner editor/). Feste Version z. B. mit
+#     --build-arg TUPFER_URL=https://github.com/ManniManfred/Tupfer/releases/download/v1.37.0/Tupfer-Designer-Nextcloud.tar.gz
+# - Craft-Editoren für Word-, Excel- und PowerPoint-Dateien; weglassen mit --build-arg CRAFT_APPS=""
+#   (der Server lädt sie dann selbst ins Datenverzeichnis, sofern BUERO_WEBAPP_UPDATES nicht aus ist).
+# Neuere Versionen lädt der Server im Betrieb selbst nach (README, „Editoren aktuell halten“).
+FROM ${RUNTIME_IMAGE} AS webapps
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl jq unzip gzip \
+ && rm -rf /var/lib/apt/lists/*
+ARG TUPFER_URL=
+ARG CRAFT_APPS="wordcraft gridcraft deckcraft"
+COPY docker/webapps.sh /usr/local/bin/webapps.sh
+RUN sh /usr/local/bin/webapps.sh
 
 # ---------------------------------------------------------------------------
 # Klänge für die Wiedergabe in der Noten-Ansicht (MuseScore-Dateien): aus dem
@@ -85,7 +90,8 @@ COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod 755 /usr/local/bin/docker-entrypoint.sh
 COPY --from=builder /src/target/release/buero-server /usr/local/bin/buero-server
 COPY --from=builder /src/crates/web/dist /app/web
-COPY --from=tupfer /tupfer /app/tupfer
+COPY --from=webapps /tupfer /app/tupfer
+COPY --from=webapps /craft /app/craft
 COPY --from=notenleser /notenleser-sounds /app/notenleser-sounds
 # Installationsdateien des Desktop-Clients (vom Release-Workflow abgelegt, lokal meist leer)
 COPY desktop-dist/ /app/desktop/
@@ -93,6 +99,7 @@ COPY desktop-dist/ /app/desktop/
 ENV BUERO_DATA_DIR=/data \
     BUERO_WEB_DIR=/app/web \
     BUERO_TUPFER_DIR=/app/tupfer \
+    BUERO_CRAFT_DIR=/app/craft \
     BUERO_NOTENLESER_SOUNDS_DIR=/app/notenleser-sounds \
     BUERO_DESKTOP_DIR=/app/desktop \
     PORT=80 \

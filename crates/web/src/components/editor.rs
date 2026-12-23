@@ -286,6 +286,12 @@ pub fn new_document(c: Ctx) {
                 match kind.as_str() {
                     "text" | "markdown" => c.text_doc.set(Some(d.id)),
                     _ if c.features.get_untracked().office => c.office_doc.set(Some(d.id)),
+                    // Ohne Euro-Office: im passenden Craft-Editor (WordCraft, GridCraft, DeckCraft)
+                    _ if shared::craft_app(shared::extension_of(&d.original_filename))
+                        .is_some_and(|app| c.features.get_untracked().webapps.contains_key(app)) =>
+                    {
+                        c.craft_doc.set(Some(d.id))
+                    }
                     _ => c.notify(format!("„{}“ angelegt – zum Bearbeiten öffnen bzw. herunterladen", d.original_filename), false),
                 }
             }

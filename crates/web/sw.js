@@ -10,6 +10,10 @@
 // - API: zuletzt geladene Stammdaten (Sammlungen, Tags, Anmeldestatus, …).
 // - DOCS: offline gespeicherte Dokumente samt Verzeichnis INDEX. Befüllt wird er von
 //   der Oberfläche (src/offline.rs), hier wird nur gelesen.
+// - WEBAPPS: Craft-Editoren (/webapps/<app>/<version>/…). Eine Adresse gehört zu genau einer
+//   Version, also Cache zuerst. Gefüllt beim ersten Öffnen eines Editors; alte Versionen
+//   räumt das Vorladen der Oberfläche weg.
+// - buero-pending: ohne Verbindung gespeicherte Dokumente (craft-host/pending.js), hier unbeteiligt.
 //
 // Fremde Pfade (/tupfer, /mcp, /desktop, Freigaben, alles außer GET) gehen unverändert
 // an den Server.
@@ -17,6 +21,7 @@
 const APP = "buero-app";
 const API = "buero-api";
 const DOCS = "buero-offline";
+const WEBAPPS = "buero-webapps";
 const INDEX = "/__offline/index.json";
 const MANIFEST = "/__app/manifest.json";
 const TIMEOUT_MS = 8000;
@@ -68,6 +73,9 @@ self.addEventListener("fetch", (e) => {
   if (p === "/api/documents") return e.respondWith(documentList(req, url));
   if (META.has(p)) return e.respondWith(networkFirst(req, API, p, true));
   if (PASS.some((r) => r.test(p))) return;
+  if (p.startsWith("/webapps/")) return e.respondWith(cacheFirst(req, WEBAPPS, p));
+  // Vermittlungsseite der Craft-Editoren (eigene index.html, nicht die der Oberfläche)
+  if (p.startsWith("/craft-host/")) return e.respondWith(networkFirst(req, APP, p.endsWith("/") ? p + "index.html" : p, false));
   // Oberfläche (auch Freigabeseiten /s/…: dieselbe index.html)
   if (req.mode === "navigate") return e.respondWith(networkFirst(req, APP, "/", false));
   e.respondWith(networkFirst(req, APP, p, false));
@@ -95,6 +103,20 @@ async function networkFirst(req, cacheName, key, isApi) {
   } catch (err) {
     if (cached) return cached;
     return isApi ? offlineError() : Response.error();
+  }
+}
+
+// Unveränderliche Dateien (Craft-Editoren): Cache zuerst, sonst laden und merken
+async function cacheFirst(req, cacheName, key) {
+  const cache = await caches.open(cacheName);
+  const cached = await cache.match(key, { ignoreVary: true, ignoreSearch: true });
+  if (cached) return cached;
+  try {
+    const r = await fetch(req);
+    if (r.ok && r.status === 200 && r.type === "basic") await cache.put(key, r.clone()).catch(() => {});
+    return r;
+  } catch (err) {
+    return Response.error();
   }
 }
 
@@ -358,5 +380,19 @@ async function precache() {
     if (p !== MANIFEST && !keep.has(p)) await cache.delete(req);
   }
   await cache.put(MANIFEST, new Response(JSON.stringify(next), { headers: { "Content-Type": "application/json" } }));
+  await cleanupWebapps().catch((e) => console.warn("Editoren aufräumen:", e));
   return { loaded: loaded - failed, failed };
+}
+
+// Alte Versionen der Craft-Editoren entfernen (vorgeladen werden sie nicht: das wären bis zu
+// 45 MB Download und über 100 MB Speicher je Editor – gespeichert wird er beim ersten Öffnen)
+async function cleanupWebapps() {
+  const r = await fetch("/api/public/webapp-versions", { cache: "no-store" });
+  if (!r.ok) throw new Error(`Versionen der Editoren: Fehler ${r.status}`);
+  const current = new Set((await r.json()).map((a) => `/webapps/${a.app}/${a.version}/`));
+  const cache = await caches.open(WEBAPPS);
+  for (const req of await cache.keys()) {
+    const p = new URL(req.url).pathname;
+    if (!current.has(p.split("/").slice(0, 4).join("/") + "/")) await cache.delete(req);
+  }
 }

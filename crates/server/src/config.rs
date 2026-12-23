@@ -36,6 +36,12 @@ pub struct Config {
     /// GitHub-Repository (`besitzer/name`), dessen Release zur Server-Version die
     /// Installationsdateien liefert, wenn `desktop_dir` keine enthält; `None` = aus
     pub desktop_repo: Option<String>,
+    /// Mitgelieferte Web-Versionen von WordCraft, GridCraft und DeckCraft (`<app>/` mit `VERSION`)
+    pub craft_dir: PathBuf,
+    /// Abstand der Suche nach neuen Releases der Web-Anwendungen; `None` = aus
+    pub webapp_updates: Option<std::time::Duration>,
+    /// Feste Versionen bzw. abgeschaltete Web-Anwendungen (`wordcraft=0.21.0,deckcraft=off`)
+    pub webapp_pins: std::collections::HashMap<String, String>,
 }
 
 fn env(key: &str) -> Option<String> {
@@ -83,6 +89,44 @@ impl Config {
                 Some(r) => Some(r.trim().trim_matches('/').to_string()),
                 None => Some(env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://github.com/").to_string()),
             },
+            craft_dir: env("BUERO_CRAFT_DIR").unwrap_or_else(|| "./craft".into()).into(),
+            webapp_updates: parse_updates(env("BUERO_WEBAPP_UPDATES").as_deref()),
+            webapp_pins: parse_pins(env("BUERO_WEBAPP_PIN").as_deref().unwrap_or("")),
         }
+    }
+}
+
+/// `BUERO_WEBAPP_UPDATES`: `off`/`0`/`false` = aus, Zahl = Stunden, sonst alle 6 Stunden
+fn parse_updates(v: Option<&str>) -> Option<std::time::Duration> {
+    let hours = match v.map(str::trim) {
+        Some("off" | "0" | "false" | "aus") => return None,
+        Some(h) => h.parse::<f64>().ok().filter(|h| *h > 0.0).unwrap_or(6.0),
+        None => 6.0,
+    };
+    Some(std::time::Duration::from_secs_f64((hours * 3600.0).max(600.0)))
+}
+
+/// `wordcraft=0.21.0, tupfer=off` → Zuordnung (Namen klein geschrieben)
+fn parse_pins(v: &str) -> std::collections::HashMap<String, String> {
+    v.split([',', ';', ' '])
+        .filter_map(|p| p.split_once('='))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().trim_start_matches('v').to_string()))
+        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn updates_and_pins() {
+        assert_eq!(parse_updates(None), Some(std::time::Duration::from_secs(6 * 3600)));
+        assert_eq!(parse_updates(Some("off")), None);
+        assert_eq!(parse_updates(Some("2")), Some(std::time::Duration::from_secs(2 * 3600)));
+        let p = parse_pins("WordCraft=v0.21.0, deckcraft=off;x");
+        assert_eq!(p.get("wordcraft").map(String::as_str), Some("0.21.0"));
+        assert_eq!(p.get("deckcraft").map(String::as_str), Some("off"));
+        assert_eq!(p.len(), 2);
     }
 }
