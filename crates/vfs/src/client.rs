@@ -6,7 +6,8 @@
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use serde::de::DeserializeOwned;
 use shared::{
@@ -18,6 +19,24 @@ use ureq::unversioned::multipart::{Form, Part};
 /// Dateien über dieser Größe werden in Stücken dieser Größe hochgeladen
 /// (bleibt unter üblichen Proxy-Grenzen wie 100 MB)
 const CHUNK_SIZE: u64 = 64 * 1024 * 1024;
+
+/// So lange darf eine Verbindung beim Lesen bzw. Schreiben stillstehen, bevor
+/// die Anfrage abbricht. Gilt je Lese-/Schreibvorgang, nicht für die ganze
+/// Übertragung: Große Dateien über eine langsame, aber laufende Leitung
+/// brechen also nicht ab, eine tote Verbindung (z. B. nach dem Standby vom
+/// Router vergessen) fällt aber nach einer Minute auf statt erst, wenn TCP
+/// nach 15–30 Minuten aufgibt.
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Auf die Antwort nach einem großen Upload länger warten: Der Server bildet
+/// dann erst die Prüfsumme der ganzen Datei
+const SLOW_RESPONSE_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Liegt die letzte Anfrage nach der Wanduhr länger zurück, werden die
+/// gemerkten Verbindungen verworfen (ureq selbst behält sie höchstens so
+/// lange). ureq misst das Alter mit einer Uhr, die im Standby steht: Nach
+/// Stunden im Ruhezustand gälte eine längst tote Verbindung sonst als frisch.
+const POOL_MAX_IDLE: Duration = Duration::from_secs(15);
 
 /// Fehler einer API-Anfrage
 #[derive(Debug, Clone)]
@@ -60,7 +79,44 @@ impl<R: Read> Read for Counting<'_, R> {
 pub struct Client {
     base: String,
     token: Option<String>,
+    /// Gemeinsam für alle Kopien des Clients (ein Verbindungs-Pool)
+    pool: Arc<Mutex<Pool>>,
+}
+
+struct Pool {
     agent: ureq::Agent,
+    /// Wanduhr-Zeit der letzten Anfrage
+    last_use: SystemTime,
+}
+
+/// Neuer Agent (eigener, leerer Verbindungs-Pool)
+fn new_agent() -> ureq::Agent {
+    let builder = ureq::Agent::config_builder();
+    // Unter Windows ist nur das Feature "native-tls" aktiv (SChannel + Windows-Zertifikatsspeicher);
+    // ureq wählt standardmäßig Rustls und bricht dann bei https ab.
+    #[cfg(windows)]
+    let builder = builder.tls_config(
+        ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::NativeTls)
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .build(),
+    );
+    builder
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_per_read(Some(STALL_TIMEOUT))
+        .timeout_per_write(Some(STALL_TIMEOUT))
+        .max_idle_age(POOL_MAX_IDLE)
+        .user_agent("Buero-Desktop")
+        .build()
+        .new_agent()
+}
+
+/// Muss der Pool verworfen werden? Ja, wenn die letzte Anfrage nach der
+/// Wanduhr länger als [`POOL_MAX_IDLE`] zurückliegt (dazwischen evtl. Standby).
+/// Geht die Uhr rückwärts, bleibt er.
+fn pool_stale(last_use: SystemTime, now: SystemTime) -> bool {
+    now.duration_since(last_use).is_ok_and(|gap| gap > POOL_MAX_IDLE)
 }
 
 type Resp = ureq::http::Response<ureq::Body>;
@@ -76,23 +132,23 @@ pub struct Logo {
 
 impl Client {
     pub fn new(base: &str, token: Option<String>) -> Self {
-        let builder = ureq::Agent::config_builder();
-        // Unter Windows ist nur das Feature "native-tls" aktiv (SChannel + Windows-Zertifikatsspeicher);
-        // ureq wählt standardmäßig Rustls und bricht dann bei https ab.
-        #[cfg(windows)]
-        let builder = builder.tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::NativeTls)
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        );
-        let agent = builder
-            .http_status_as_error(false)
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .user_agent("Buero-Desktop")
-            .build()
-            .new_agent();
-        Client { base: base.trim().trim_end_matches('/').to_string(), token: token.filter(|t| !t.is_empty()), agent }
+        Client {
+            base: base.trim().trim_end_matches('/').to_string(),
+            token: token.filter(|t| !t.is_empty()),
+            pool: Arc::new(Mutex::new(Pool { agent: new_agent(), last_use: SystemTime::now() })),
+        }
+    }
+
+    /// Agent für die nächste Anfrage. Nach längerer Pause (z. B. Standby)
+    /// mit frischem Pool, damit keine tote Verbindung wiederverwendet wird.
+    fn agent(&self) -> ureq::Agent {
+        let mut p = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        let now = SystemTime::now();
+        if pool_stale(p.last_use, now) {
+            p.agent = new_agent();
+        }
+        p.last_use = now;
+        p.agent.clone()
     }
 
     fn url(&self, path: &str) -> String {
@@ -131,7 +187,7 @@ impl Client {
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> ApiResult<T> {
-        Self::json(self.auth(self.agent.get(&self.url(path))).call())
+        Self::json(self.auth(self.agent().get(&self.url(path))).call())
     }
 
     /// Prüft Adresse und Anmeldung.
@@ -151,7 +207,7 @@ impl Client {
     pub fn branding_logo(&self) -> ApiResult<Option<Logo>> {
         let b: shared::Branding = self.get("/api/public/branding")?;
         let Some(v) = b.logo else { return Ok(None) };
-        let mut r = Self::check(self.agent.get(&self.url(&format!("/api/public/branding/logo?v={v}"))).call())?;
+        let mut r = Self::check(self.agent().get(&self.url(&format!("/api/public/branding/logo?v={v}"))).call())?;
         let ext = match r.headers().get("content-type").and_then(|h| h.to_str().ok()).unwrap_or("") {
             "image/svg+xml" => "svg",
             "image/jpeg" => "jpg",
@@ -204,7 +260,7 @@ impl Client {
     /// kennt die Abfrage noch nicht.
     pub fn sync_listing(&self, since: Option<&str>) -> ApiResult<Option<SyncListing>> {
         let url = self.url(&format!("/api/sync?since={}", since.unwrap_or_default()));
-        let r = match Self::check(self.auth(self.agent.get(&url)).call()) {
+        let r = match Self::check(self.auth(self.agent().get(&url)).call()) {
             Err(e) if e.status == Some(404) => return Ok(None),
             r => r?,
         };
@@ -227,13 +283,10 @@ impl Client {
     pub fn download_progress(&self, id: i64, dest: &Path, received: &AtomicU64) -> ApiResult<u64> {
         static PART: AtomicU64 = AtomicU64::new(0);
         let req = self
-            .agent
-            .get(&self.url(&format!("/api/documents/{id}/file")))
-            .config()
-            // Hängt die Verbindung, nicht ewig warten
-            .timeout_recv_response(Some(Duration::from_secs(60)))
-            .timeout_recv_body(Some(Duration::from_secs(3600)))
-            .build();
+            .agent()
+            .get(&self.url(&format!("/api/documents/{id}/file")));
+        // Hängt die Verbindung, greift STALL_TIMEOUT; die Dauer der ganzen
+        // Übertragung ist nicht begrenzt (große Dateien, langsame Leitung)
         let mut r = Self::check(self.auth(req).call())?;
         // Eigener Name je Vorgang: ein abgebrochener, noch hängender Vorgang
         // kommt einem neuen nicht in die Quere
@@ -297,7 +350,13 @@ impl Client {
             match self.upload_chunked(file, len) {
                 Ok(id) => {
                     let form = form().part("upload_id", Part::text(&id).file_name(filename));
-                    let res = Self::json(self.auth(self.agent.post(&self.url(path))).send(form));
+                    let req = self
+                        .agent()
+                        .post(&self.url(path))
+                        .config()
+                        .timeout_per_read(Some(SLOW_RESPONSE_TIMEOUT))
+                        .build();
+                    let res = Self::json(self.auth(req).send(form));
                     if res.is_err() {
                         self.discard_chunked(&id);
                     }
@@ -310,14 +369,14 @@ impl Client {
         }
         let mut reader = open(file)?;
         let form = form().part("file", Part::reader(&mut reader).file_name(filename));
-        Self::json(self.auth(self.agent.post(&self.url(path))).send(form))
+        Self::json(self.auth(self.agent().post(&self.url(path))).send(form))
     }
 
     /// Lädt `file` in Stücken hoch und liefert die Upload-Kennung. Ein
     /// abgebrochenes Stück wird ein paar Mal wiederholt.
     fn upload_chunked(&self, file: &Path, len: u64) -> ApiResult<String> {
         use std::io::{Seek, SeekFrom};
-        let start: ChunkedUpload = Self::json(self.auth(self.agent.post(&self.url("/api/uploads"))).send_empty())?;
+        let start: ChunkedUpload = Self::json(self.auth(self.agent().post(&self.url("/api/uploads"))).send_empty())?;
         let id = start.id;
         let io = |e: std::io::Error| ApiError { status: None, message: format!("Lokale Datei: {e}") };
         let res = (|| {
@@ -329,7 +388,7 @@ impl Client {
                 loop {
                     f.seek(SeekFrom::Start(offset)).map_err(io)?;
                     let req = self
-                        .agent
+                        .agent()
                         .put(&self.url(&format!("/api/uploads/{id}?offset={offset}")))
                         .header("Content-Type", "application/octet-stream")
                         .header("Content-Length", &n.to_string());
@@ -364,7 +423,7 @@ impl Client {
     }
 
     fn discard_chunked(&self, id: &str) {
-        let _ = self.auth(self.agent.delete(&self.url(&format!("/api/uploads/{id}")))).call();
+        let _ = self.auth(self.agent().delete(&self.url(&format!("/api/uploads/{id}")))).call();
     }
 
     /// Neue Version hochladen. `basis`: Version, auf der die Änderung beruht
@@ -380,24 +439,24 @@ impl Client {
     }
 
     pub fn update_document(&self, id: i64, u: &DocumentUpdate) -> ApiResult<DocumentSummary> {
-        Self::json(self.auth(self.agent.patch(&self.url(&format!("/api/documents/{id}")))).send_json(u))
+        Self::json(self.auth(self.agent().patch(&self.url(&format!("/api/documents/{id}")))).send_json(u))
     }
 
     pub fn delete_document(&self, id: i64) -> ApiResult<()> {
-        Self::check(self.auth(self.agent.delete(&self.url(&format!("/api/documents/{id}")))).call()).map(|_| ())
+        Self::check(self.auth(self.agent().delete(&self.url(&format!("/api/documents/{id}")))).call()).map(|_| ())
     }
 
     pub fn create_collection(&self, name: &str, parent: Option<i64>) -> ApiResult<Collection> {
         let input = CollectionInput { name: Some(name.to_string()), parent_id: parent, color: None, ai_locked: None };
-        Self::json(self.auth(self.agent.post(&self.url("/api/collections"))).send_json(&input))
+        Self::json(self.auth(self.agent().post(&self.url("/api/collections"))).send_json(&input))
     }
 
     pub fn update_collection(&self, id: i64, input: &CollectionInput) -> ApiResult<Collection> {
-        Self::json(self.auth(self.agent.patch(&self.url(&format!("/api/collections/{id}")))).send_json(input))
+        Self::json(self.auth(self.agent().patch(&self.url(&format!("/api/collections/{id}")))).send_json(input))
     }
 
     pub fn delete_collection(&self, id: i64) -> ApiResult<()> {
-        Self::check(self.auth(self.agent.delete(&self.url(&format!("/api/collections/{id}")))).call()).map(|_| ())
+        Self::check(self.auth(self.agent().delete(&self.url(&format!("/api/collections/{id}")))).call()).map(|_| ())
     }
 }
 
@@ -410,4 +469,36 @@ fn mtime_of(file: &Path) -> Option<String> {
 
 fn open(file: &Path) -> ApiResult<std::fs::File> {
     std::fs::File::open(file).map_err(|e| ApiError { status: None, message: format!("Lokale Datei: {e}") })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pool_dropped_after_pause() {
+        let t = SystemTime::now();
+        assert!(!pool_stale(t, t + Duration::from_secs(5)));
+        // fünf Stunden Standby
+        assert!(pool_stale(t, t + Duration::from_secs(5 * 3600)));
+        // Uhr zurückgestellt: Pool bleibt
+        assert!(!pool_stale(t, t - Duration::from_secs(3600)));
+    }
+
+    /// Nach einer Pause gibt es einen neuen Agent (leerer Pool), für alle
+    /// Kopien des Clients derselbe; ohne Pause bleibt er
+    #[test]
+    fn agent_renewed_after_pause() {
+        let id = |a: &ureq::Agent| a.config() as *const _ as usize;
+        let c = Client::new("http://127.0.0.1:9", None);
+        let c2 = c.clone();
+        // festhalten, damit der neue Agent nicht an derselben Adresse liegen kann
+        let old = c.agent();
+        let first = id(&old);
+        assert_eq!(id(&c2.agent()), first);
+        c.pool.lock().unwrap().last_use -= Duration::from_secs(3600);
+        let renewed = id(&c2.agent());
+        assert_ne!(renewed, first);
+        assert_eq!(id(&c.agent()), renewed);
+    }
 }

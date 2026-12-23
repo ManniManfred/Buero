@@ -119,6 +119,9 @@ impl Filesystem for Fs {
         // `ls -l` und Dateimanager: Einträge samt Attributen in einem Rutsch
         // statt je Datei ein eigenes `lookup`
         let _ = config.add_capabilities(InitFlags::FUSE_DO_READDIRPLUS | InitFlags::FUSE_READDIRPLUS_AUTO);
+        // `O_TRUNC` kommt mit dem Öffnen an statt als eigenes Kürzen davor
+        // bzw. danach: Überschreiben (z. B. mit `cp`) ergibt so eine Version
+        let _ = config.add_capabilities(InitFlags::FUSE_ATOMIC_O_TRUNC);
         Ok(())
     }
 

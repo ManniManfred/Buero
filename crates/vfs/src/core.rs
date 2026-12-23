@@ -451,8 +451,24 @@ struct Handle {
     work_copy: bool,
 }
 
+/// Eigene Änderung am Stand (siehe [`Vfs::apply`])
+type Change = Arc<dyn Fn(&mut HashMap<i64, Collection>, &mut HashMap<i64, DocumentSummary>) + Send + Sync>;
+
+/// So lange bleibt ein Kürzen ohne eigenen Schreib-Handle (z. B. `O_TRUNC`
+/// vor dem Öffnen) liegen, ob gleich jemand die Datei zum Schreiben öffnet
+const PARK_TIME: Duration = Duration::from_secs(2);
+
 struct State {
     snap: Arc<Snapshot>,
+    /// Während ein Neuladen läuft: eigene Änderungen seitdem, die auf den
+    /// neu geladenen Stand noch einmal angewendet werden
+    replay: Option<Vec<Change>>,
+    /// Handles, die [`Vfs::set_size`] für ein Kürzen ohne eigenen Handle
+    /// geöffnet hat (seit wann): Öffnet gleich jemand die Datei zum Schreiben,
+    /// übernimmt er den Handle, sonst lädt [`Vfs::poll`] nach [`PARK_TIME`]
+    /// hoch. So wird `cp` auf eine vorhandene Datei eine einzige neue Version
+    /// statt erst einer leeren und dann eines Konflikts.
+    parked: HashMap<u64, Instant>,
     loaded: Option<Instant>,
     locals: HashMap<u64, LocalFile>,
     next_local: u64,
@@ -498,6 +514,13 @@ impl State {
     }
 }
 
+impl Drop for Vfs {
+    fn drop(&mut self) {
+        // Eine eben gekürzte Datei nicht verlieren
+        self.release_parked(true);
+    }
+}
+
 /// Fund beim Auflösen eines Namens
 #[derive(Clone, Copy, Debug)]
 enum Found {
@@ -512,6 +535,7 @@ pub struct Vfs {
     case_insensitive: bool,
     started: SystemTime,
     state: Mutex<State>,
+    /// Immer nur ein Neuladen zugleich (Dateizugriffe warten nie darauf)
     refreshing: Mutex<()>,
     /// Laufende Downloads je Dokument (verschiedene Dokumente laden parallel)
     downloading: Mutex<HashMap<i64, Arc<Mutex<()>>>>,
@@ -535,6 +559,8 @@ impl Vfs {
         }
         let mut st = State {
             snap: Arc::new(Snapshot::default()),
+            replay: None,
+            parked: HashMap::new(),
             loaded: None,
             locals: HashMap::new(),
             next_local: 1,
@@ -633,6 +659,7 @@ impl Vfs {
         if let Some(log) = &self.log {
             log.lock().unwrap_or_else(|e| e.into_inner()).started();
         }
+        self.lock().replay = Some(Vec::new());
         let loaded = self.client.collections().and_then(|c| Ok((c, self.client.all_documents()?)));
         let finished = |res: std::result::Result<Pass, String>| {
             if let Some(log) = &self.log {
@@ -641,9 +668,19 @@ impl Vfs {
         };
         match loaded {
             Ok((colls, docs)) => {
-                let snap = Arc::new(Snapshot::build(colls, docs));
+                let mut snap = Arc::new(Snapshot::build(colls, docs));
                 let (old, first) = {
                     let mut st = self.lock();
+                    // Eigene Änderungen während des Ladens: womöglich hat der
+                    // Server noch den Stand von vorher geliefert
+                    let replay = st.replay.take().unwrap_or_default();
+                    if !replay.is_empty() {
+                        let (mut colls, mut docs) = (snap.colls.clone(), snap.docs.clone());
+                        for f in &replay {
+                            f(&mut colls, &mut docs);
+                        }
+                        snap = Arc::new(Snapshot::build(colls.into_values().collect(), docs.into_values().collect()));
+                    }
                     let old = std::mem::replace(&mut st.snap, snap.clone());
                     let first = st.loaded.is_none();
                     st.loaded = Some(Instant::now());
@@ -660,6 +697,7 @@ impl Vfs {
             Err(e) => {
                 finished(Err(format!("Server nicht erreichbar: {e}")));
                 let mut st = self.lock();
+                st.replay = None;
                 if st.loaded.is_some() {
                     // Alten Stand weiter zeigen, später erneut versuchen
                     st.loaded = Some(Instant::now());
@@ -686,20 +724,23 @@ impl Vfs {
 
     /// Eigene Änderung in den Stand übernehmen, ohne alles neu zu laden (das
     /// macht [`Vfs::poll`] wenig später). Dauert bei vielen Dokumenten ein
-    /// paar Millisekunden statt mehrerer Anfragen an den Server.
-    fn apply(&self, f: impl FnOnce(&mut HashMap<i64, Collection>, &mut HashMap<i64, DocumentSummary>)) {
-        // Ein laufendes Neuladen hat womöglich den Stand von vor der Änderung
-        // geholt: erst danach nachtragen
-        let _r = self.refreshing.lock().unwrap_or_else(|e| e.into_inner());
-        let snap = self.lock().snap.clone();
-        let (mut colls, mut docs) = (snap.colls.clone(), snap.docs.clone());
+    /// paar Millisekunden statt mehrerer Anfragen an den Server. Wartet nicht
+    /// auf ein laufendes Neuladen (das kann bei schlechter Verbindung dauern):
+    /// Die Änderung wird stattdessen auf dessen Ergebnis noch einmal angewendet.
+    fn apply(&self, f: impl Fn(&mut HashMap<i64, Collection>, &mut HashMap<i64, DocumentSummary>) + Send + Sync + 'static) {
+        let f: Change = Arc::new(f);
+        let mut st = self.lock();
+        let (mut colls, mut docs) = (st.snap.colls.clone(), st.snap.docs.clone());
         f(&mut colls, &mut docs);
-        let snap = Snapshot::build(colls.into_values().collect(), docs.into_values().collect());
-        self.lock().snap = Arc::new(snap);
+        st.snap = Arc::new(Snapshot::build(colls.into_values().collect(), docs.into_values().collect()));
+        if let Some(r) = &mut st.replay {
+            r.push(f);
+        }
     }
 
     fn apply_doc(&self, d: &DocumentSummary) {
-        self.apply(|_, docs| {
+        let d = d.clone();
+        self.apply(move |_, docs| {
             docs.insert(d.id, d.clone());
         });
     }
@@ -707,6 +748,7 @@ impl Vfs {
     /// Im Hintergrund regelmäßig aufrufen: lädt den Stand neu, wenn er zu alt
     /// ist (bei Zugriffen nach wenigen Sekunden, sonst seltener).
     pub fn poll(&self) {
+        self.release_parked(false);
         let idle = self.last_access.lock().unwrap_or_else(|e| e.into_inner()).elapsed() > IDLE_AFTER;
         let max_age = if idle { REFRESH_IDLE } else { REFRESH_AFTER };
         let due = self.lock().loaded.is_none_or(|t| t.elapsed() >= max_age);
@@ -924,6 +966,30 @@ impl Vfs {
         if write || !matches!(key, Key::Doc(..)) {
             self.lock().page_cache.remove(&ino);
         }
+        // Eben ohne Handle gekürzt: Wer jetzt schreibt, übernimmt den Handle,
+        // wer liest, sieht den gekürzten Inhalt
+        let parked = {
+            let mut st = self.lock();
+            let fh = st.parked.keys().copied().find(|f| st.handles.get(f).is_some_and(|h| h.key == key));
+            if write {
+                if let Some(f) = fh {
+                    st.parked.remove(&f);
+                }
+            }
+            fh.and_then(|f| st.handles.get(&f).map(|h| (f, h.file.clone(), h.path.clone())))
+        };
+        if let Some((fh, file, path)) = parked {
+            if write {
+                if truncate {
+                    file.set_len(0)?;
+                }
+                return Ok((fh, false));
+            }
+            let file = Arc::new(File::open(&path)?);
+            let mut st = self.lock();
+            let h = Handle { key, file, path, write: false, dirty: false, base_version: None, work_copy: false };
+            return Ok((self.add_handle(&mut st, h), false));
+        }
         match key {
             Key::Dir(_) => Err(Error::IsDir),
             Key::Doc(_, id) => {
@@ -1079,28 +1145,60 @@ impl Vfs {
         Ok(done)
     }
 
-    /// Größe ändern (über offenes Handle oder direkt)
+    /// Größe ändern (über offenes Handle oder direkt). Ohne eigenen
+    /// Schreib-Handle wird nicht sofort hochgeladen: Ist die Datei schon zum
+    /// Schreiben offen, gilt die Änderung dort (hochgeladen beim Schließen);
+    /// sonst bleibt ein eigener Handle kurz geparkt (siehe `State::parked`).
     pub fn set_size(&self, ino: Ino, fh: Option<u64>, size: u64) -> Result<Attr> {
         let own = fh.filter(|f| self.lock().handles.get(f).is_some_and(|h| h.write));
-        let fh_used = match own {
-            Some(f) => f,
-            None => self.open(ino, true, size == 0)?,
+        let targets: Vec<Arc<File>> = {
+            let mut st = self.lock();
+            match own {
+                Some(f) => st.handles.get_mut(&f).map(|h| h.file.clone()).into_iter().collect(),
+                None => {
+                    let key = st.key(ino)?;
+                    st.handles.values().filter(|h| h.key == key && h.write).map(|h| h.file.clone()).collect()
+                }
+            }
         };
-        let res = (|| {
-            let file = {
-                let mut st = self.lock();
-                let h = st.handles.get_mut(&fh_used).ok_or(Error::Invalid)?;
-                h.dirty = true;
-                h.file.clone()
-            };
+        let targets = if targets.is_empty() {
+            let fh = self.open(ino, true, size == 0)?;
+            let mut st = self.lock();
+            st.parked.insert(fh, Instant::now());
+            st.handles.get(&fh).map(|h| h.file.clone()).into_iter().collect()
+        } else {
+            targets
+        };
+        for file in &targets {
             file.set_len(size)?;
-            Ok::<_, Error>(())
-        })();
-        if own.is_none() {
-            self.release(fh_used)?;
         }
-        res?;
+        {
+            let mut st = self.lock();
+            for h in st.handles.values_mut() {
+                if targets.iter().any(|f| Arc::ptr_eq(f, &h.file)) {
+                    h.dirty = true;
+                }
+            }
+        }
         self.getattr(ino)
+    }
+
+    /// Geparkte Handles (siehe `State::parked`) schließen und damit
+    /// hochladen: die abgelaufenen bzw. mit `all` alle
+    pub fn release_parked(&self, all: bool) {
+        let due: Vec<u64> = {
+            let mut st = self.lock();
+            let due: Vec<u64> =
+                st.parked.iter().filter(|(_, t)| all || t.elapsed() >= PARK_TIME).map(|(f, _)| *f).collect();
+            for f in &due {
+                st.parked.remove(f);
+            }
+            due
+        };
+        for fh in due {
+            // Fehler meldet `release` selbst (und legt den Inhalt beiseite)
+            let _ = self.release(fh);
+        }
     }
 
     pub fn handle_attr(&self, fh: u64) -> Result<Attr> {
@@ -1333,7 +1431,7 @@ impl Vfs {
             }
             Dir::Inbox => {
                 self.client.delete_document(id).map_err(|e| self.failed("Löschen", &shown, e))?;
-                self.apply(|_, docs| {
+                self.apply(move |_, docs| {
                     docs.remove(&id);
                 });
                 "Am Server gelöscht"
@@ -1365,8 +1463,9 @@ impl Vfs {
         let c = self.client.create_collection(name, dir.collection()).map_err(|e| self.failed("Ordner anlegen", &shown, e))?;
         self.mine(Own::Coll(c.id));
         self.act(ActKind::Upload, shown, "Als Sammlung angelegt");
-        self.apply(|colls, _| {
-            colls.insert(c.id, c.clone());
+        let new = c.clone();
+        self.apply(move |colls, _| {
+            colls.insert(new.id, new.clone());
         });
         let mut st = self.lock();
         let key = Key::Dir(Dir::Coll(c.id));
@@ -1396,7 +1495,7 @@ impl Vfs {
         self.client.delete_collection(c).map_err(|e| self.failed("Ordner löschen", &shown, e))?;
         self.mine(Own::Coll(c));
         self.act(ActKind::Remove, shown, "Sammlung gelöscht");
-        self.apply(|colls, docs| {
+        self.apply(move |colls, docs| {
             colls.remove(&c);
             for d in docs.values_mut() {
                 d.collection_ids.retain(|x| *x != c);
@@ -1465,8 +1564,8 @@ impl Vfs {
         let updated = self.client.update_collection(c, &input).map_err(|e| self.failed("Umbenennen", &before, e))?;
         self.mine(Own::Coll(c));
         self.act(ActKind::Change, after, format!("Sammlung umbenannt bzw. verschoben (vorher „{before}“)"));
-        self.apply(|colls, _| {
-            colls.insert(c, updated);
+        self.apply(move |colls, _| {
+            colls.insert(c, updated.clone());
         });
         Ok(())
     }
@@ -1788,5 +1887,227 @@ mod tests {
         let s = Snapshot::build(vec![], docs);
         assert_eq!(s.entries[&Dir::Inbox].len(), 20_000);
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
+    /// Nachgestellter Server mit einem Dokument (Nr. 10 in Sammlung 1):
+    /// liefert Liste und Datei, nimmt neue Versionen an (409 bei veralteter
+    /// Basis) und merkt sich, was hochgeladen wurde
+    struct FakeServer {
+        url: String,
+        state: Arc<Mutex<Served>>,
+    }
+
+    struct Served {
+        doc: DocumentSummary,
+        content: Vec<u8>,
+        uploads: Vec<Vec<u8>>,
+        /// Dokumentliste erst nach einer halben Sekunde liefern
+        slow_list: bool,
+    }
+
+    impl FakeServer {
+        fn start(content: &[u8]) -> Self {
+            use std::io::{BufRead, BufReader, Read, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let mut d = doc(10, "16-22 Jagdleitsignale", "16-22 Jagdleitsignale.mscz", &[1]);
+            d.size = content.len() as i64;
+            let state = Arc::new(Mutex::new(Served { doc: d, content: content.to_vec(), uploads: Vec::new(), slow_list: false }));
+            let st = state.clone();
+            std::thread::spawn(move || {
+                for conn in listener.incoming() {
+                    let Ok(conn) = conn else { break };
+                    let mut r = BufReader::new(conn.try_clone().unwrap());
+                    let mut w = conn;
+                    let mut line = String::new();
+                    if r.read_line(&mut line).is_err() {
+                        continue;
+                    }
+                    let mut parts = line.split_whitespace();
+                    let (method, path) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
+                    let (mut len, mut chunked) = (0usize, false);
+                    loop {
+                        let mut h = String::new();
+                        r.read_line(&mut h).unwrap();
+                        let h = h.trim().to_lowercase();
+                        if h.is_empty() {
+                            break;
+                        }
+                        if let Some(v) = h.strip_prefix("content-length:") {
+                            len = v.trim().parse().unwrap();
+                        }
+                        if h.starts_with("transfer-encoding:") && h.contains("chunked") {
+                            chunked = true;
+                        }
+                    }
+                    let mut body = Vec::new();
+                    if chunked {
+                        loop {
+                            let mut size = String::new();
+                            r.read_line(&mut size).unwrap();
+                            let n = usize::from_str_radix(size.trim().split(';').next().unwrap(), 16).unwrap();
+                            let mut chunk = vec![0; n + 2];
+                            r.read_exact(&mut chunk).unwrap();
+                            if n == 0 {
+                                break;
+                            }
+                            body.extend_from_slice(&chunk[..n]);
+                        }
+                    } else {
+                        body.resize(len, 0);
+                        r.read_exact(&mut body).unwrap();
+                    }
+                    if path.starts_with("/api/documents?") && st.lock().unwrap().slow_list {
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                    let mut s = st.lock().unwrap();
+                    let (status, ctype, out): (u16, &str, Vec<u8>) = if path == "/api/collections" {
+                        (200, "application/json", serde_json::to_vec(&vec![coll(1, None, "G-Gruppe")]).unwrap())
+                    } else if path.starts_with("/api/documents?") {
+                        let l = shared::ListResponse { total: 1, items: vec![s.doc.clone()], took_ms: 0.0, fuzzy: false };
+                        (200, "application/json", serde_json::to_vec(&l).unwrap())
+                    } else if path == "/api/documents/10/file" {
+                        (200, "application/octet-stream", s.content.clone())
+                    } else if method == "POST" && path.starts_with("/api/documents/10/versions") {
+                        let basis = path.split("basis=").nth(1).and_then(|b| b.parse::<i64>().ok());
+                        if basis.is_some_and(|b| b != s.doc.version) {
+                            (409, "application/json", br#"{"error":"Inzwischen gibt es eine neuere Version"}"#.to_vec())
+                        } else {
+                            // Inhalt des Felds „file“ aus dem Formular
+                            let text = body.clone();
+                            let start = find(&text, b"name=\"file\"").unwrap();
+                            let data = start + find(&text[start..], b"\r\n\r\n").unwrap() + 4;
+                            let end = data + find(&text[data..], b"\r\n--").unwrap();
+                            let content = text[data..end].to_vec();
+                            s.doc.version += 1;
+                            s.doc.size = content.len() as i64;
+                            s.content = content.clone();
+                            s.uploads.push(content);
+                            (200, "application/json", serde_json::to_vec(&s.doc).unwrap())
+                        }
+                    } else {
+                        (404, "application/json", br#"{"error":"unbekannt"}"#.to_vec())
+                    };
+                    drop(s);
+                    let head = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        out.len()
+                    );
+                    let _ = w.write_all(head.as_bytes());
+                    let _ = w.write_all(&out);
+                }
+            });
+            FakeServer { url, state }
+        }
+
+        /// Hochgeladene Versionen (Inhalt)
+        fn uploads(&self) -> Vec<Vec<u8>> {
+            self.state.lock().unwrap().uploads.clone()
+        }
+
+        fn version(&self) -> i64 {
+            self.state.lock().unwrap().doc.version
+        }
+    }
+
+    fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+        hay.windows(needle.len()).position(|w| w == needle)
+    }
+
+    /// Laufwerk am nachgestellten Server; liefert es und die Inode der Datei
+    fn drive(srv: &FakeServer) -> (Arc<Vfs>, Ino, PathBuf) {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let cache = std::env::temp_dir().join(format!("buero-vfs-test-{}-{n}", std::process::id()));
+        let vfs = Arc::new(Vfs::new(Client::new(&srv.url, None), cache.clone(), false).unwrap());
+        vfs.refresh(true).unwrap();
+        let dir = vfs.lookup(ROOT_INO, "G-Gruppe").unwrap().ino;
+        let file = vfs.lookup(dir, "16-22 Jagdleitsignale.mscz").unwrap().ino;
+        (vfs, file, cache)
+    }
+
+    /// `cp` auf eine vorhandene Datei ohne `FUSE_ATOMIC_O_TRUNC`: Kürzen ohne
+    /// Handle, dann Öffnen, Schreiben, Schließen. Früher lud das Kürzen sofort
+    /// eine leere Version hoch, das Schreiben scheiterte dann an der alten
+    /// Basis (409) und landete als Konflikt-Kopie. Jetzt: genau eine Version.
+    #[test]
+    fn truncate_then_write_is_one_version() {
+        let srv = FakeServer::start(b"alter Inhalt");
+        let (vfs, f, cache) = drive(&srv);
+
+        let a = vfs.set_size(f, None, 0).unwrap();
+        assert_eq!(a.size, 0);
+        assert!(srv.uploads().is_empty(), "Kürzen allein lädt nicht sofort hoch");
+        // Wer liest, sieht die gekürzte Datei
+        let r = vfs.open(f, false, false).unwrap();
+        assert_eq!(vfs.read(r, 0, &mut [0; 32]).unwrap(), 0);
+        vfs.release(r).unwrap();
+
+        let fh = vfs.open(f, true, false).unwrap();
+        vfs.write(fh, 0, b"neuer Inhalt").unwrap();
+        vfs.release(fh).unwrap();
+        vfs.release_parked(true);
+        assert_eq!(srv.uploads(), vec![b"neuer Inhalt".to_vec()]);
+        assert_eq!(srv.version(), 2);
+        assert_eq!(vfs.getattr(f).unwrap().size, 12);
+        drop(vfs);
+        let _ = std::fs::remove_dir_all(cache);
+    }
+
+    /// Andere Reihenfolge: erst zum Schreiben geöffnet, dann ohne Handle
+    /// gekürzt – das Kürzen gilt für den offenen Handle
+    #[test]
+    fn open_then_truncate_is_one_version() {
+        let srv = FakeServer::start(b"alter Inhalt, etwas laenger");
+        let (vfs, f, cache) = drive(&srv);
+
+        let fh = vfs.open(f, true, false).unwrap();
+        vfs.set_size(f, None, 0).unwrap();
+        vfs.write(fh, 0, b"kurz").unwrap();
+        vfs.release(fh).unwrap();
+        vfs.release_parked(true);
+        assert_eq!(srv.uploads(), vec![b"kurz".to_vec()]);
+        drop(vfs);
+        let _ = std::fs::remove_dir_all(cache);
+    }
+
+    /// Nur gekürzt (`truncate -s 0`): die leere Version kommt etwas später
+    #[test]
+    fn truncate_alone_uploads_later() {
+        let srv = FakeServer::start(b"alter Inhalt");
+        let (vfs, f, cache) = drive(&srv);
+
+        vfs.set_size(f, None, 0).unwrap();
+        vfs.release_parked(false);
+        assert!(srv.uploads().is_empty(), "noch nicht abgelaufen");
+        std::thread::sleep(PARK_TIME + Duration::from_millis(200));
+        vfs.poll();
+        assert_eq!(srv.uploads(), vec![Vec::<u8>::new()]);
+        assert_eq!(vfs.getattr(f).unwrap().size, 0);
+        drop(vfs);
+        let _ = std::fs::remove_dir_all(cache);
+    }
+
+    /// Eigene Änderungen warten nicht auf ein laufendes (langsames) Neuladen
+    /// und gehen nicht verloren, wenn es den Stand von vorher liefert
+    #[test]
+    fn own_change_survives_refresh() {
+        let srv = FakeServer::start(b"x");
+        let (vfs, _, cache) = drive(&srv);
+        srv.state.lock().unwrap().slow_list = true;
+        let bg = vfs.clone();
+        let refresh = std::thread::spawn(move || bg.refresh(true));
+        std::thread::sleep(Duration::from_millis(150));
+        let t = Instant::now();
+        vfs.apply_doc(&doc(11, "Neu", "neu.txt", &[1]));
+        assert!(t.elapsed() < Duration::from_millis(200), "wartet nicht aufs Neuladen: {:?}", t.elapsed());
+        assert!(vfs.lock().snap.docs.contains_key(&11), "sofort sichtbar");
+        refresh.join().unwrap().unwrap();
+        let st = vfs.lock();
+        assert!(st.snap.docs.contains_key(&11) && st.snap.docs.contains_key(&10));
+        assert!(st.replay.is_none());
+        drop(st);
+        drop(vfs);
+        let _ = std::fs::remove_dir_all(cache);
     }
 }
