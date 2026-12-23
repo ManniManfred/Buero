@@ -145,6 +145,17 @@ export class ScoreEngraver {
 		}
 	}
 
+	/**
+	 * Whether a clef change inside or at the end of a measure is drawn: not if the clef stays the same and not
+	 * at the end of a section (MuseScore shows no courtesy clef there).
+	 */
+	showsClefChange(measureIndex, staff, change) {
+		const measure = this.score.measures[measureIndex]
+		if (change.tick <= measure.tick) return false
+		if (measure.sectionBreak && change.tick >= measure.tick + measure.ticks) return false
+		return change.clef !== this.clefAt(measureIndex, staff, change.tick - 1)
+	}
+
 	clefAt(measureIndex, staff, tick) {
 		let clef = this.clefAtStart[measureIndex][staff]
 		for (const change of this.score.measures[measureIndex].staves[staff].clefs) if (change.tick <= tick) clef = change.clef
@@ -197,10 +208,10 @@ export class ScoreEngraver {
 		for (let m = 0; m < score.measures.length; m++) {
 			const measure = score.measures[m]
 			const tickSet = new Set()
-			for (const staffMeasure of measure.staves) {
+			measure.staves.forEach((staffMeasure, s) => {
 				for (const chordRest of staffMeasure.chordRests) tickSet.add(chordRest.tick)
-				for (const change of staffMeasure.clefs) if (change.tick > measure.tick) tickSet.add(change.tick)
-			}
+				for (const change of staffMeasure.clefs) if (this.showsClefChange(m, s, change)) tickSet.add(change.tick)
+			})
 			if (tickSet.size === 0) tickSet.add(measure.tick)
 			const ticks = [...tickSet].sort((a, b) => a - b)
 			const n = ticks.length
@@ -228,7 +239,7 @@ export class ScoreEngraver {
 						dots = Math.max(dots, chordRest.dots * 0.55)
 						for (const lyric of chordRest.lyrics) lyricWidth[i] = Math.max(lyricWidth[i], this.measurer.textWidth(lyric.text, LYRICS, 0))
 					}
-					for (const change of staffMeasure.clefs) if (change.tick === tick && tick > measure.tick) extra = Math.max(extra, 2.6)
+					for (const change of staffMeasure.clefs) if (change.tick === tick && this.showsClefChange(m, s, change)) extra = Math.max(extra, 2.6)
 				}
 				ms.base[i] = onlyMeasureRests && any ? 5.5 : this.durationSpace(next - tick) + dots
 				ms.extra[i] = extra
@@ -676,30 +687,39 @@ export class ScoreEngraver {
 		const hasTitle = (score.title + score.subtitle + score.composer + score.lyricist).trim() !== ''
 		if (hasTitle) {
 			page.title = true
-			let cursor = this.marginTop
-			if (score.title) cursor += TITLE * 1.1
-			if (score.subtitle) cursor += SUBTITLE * 1.4
-			if (score.composer || score.lyricist) cursor += COMPOSER * 1.8
+			const cursor = this.marginTop + frameHeight(score)
 			page.titleBottom = cursor
 			y = cursor + 2
 		}
 		this.pages.push(page)
 		let previous = null
 		for (const system of this.systems) {
-			let staffTop
-			if (previous === null || page.systems.length === 0) staffTop = y - system.top
-			else {
+			// Title frame of a later piece above the system (the first one is the page title above).
+			const frame = system.first > 0 ? this.score.measures[system.first].frame : null
+			const frameSpace = frame ? frameHeight(frame) + 2 : 0
+			let staffTop, frameTop = 0
+			if (previous === null || page.systems.length === 0) {
+				frameTop = y
+				staffTop = y + frameSpace - system.top
+			} else {
 				const previousStaffTop = page.y[page.y.length - 1]
 				const previousBottomLine = previousStaffTop + previous.staffY[staffCount - 1] + 4
-				const distance = Math.max(SYSTEM_DISTANCE, (previousStaffTop + previous.bottom) - previousBottomLine + (-system.top) + 1.5)
-				staffTop = previousBottomLine + distance
+				if (frame) {
+					frameTop = previousStaffTop + Math.max(previous.bottom, previous.staffY[staffCount - 1] + 4) + 3
+					staffTop = Math.max(previousBottomLine + SYSTEM_DISTANCE, frameTop + frameSpace - system.top)
+				} else {
+					const distance = Math.max(SYSTEM_DISTANCE, (previousStaffTop + previous.bottom) - previousBottomLine + (-system.top) + 1.5)
+					staffTop = previousBottomLine + distance
+				}
 			}
 			const pageBreak = previous !== null && score.measures[previous.last].pageBreak
 			if (page.systems.length > 0 && (pageBreak || staffTop + system.bottom > usableBottom)) {
 				page = newPage()
 				this.pages.push(page)
-				staffTop = this.marginTop - system.top
+				frameTop = this.marginTop
+				staffTop = this.marginTop + frameSpace - system.top
 			}
+			if (frame) page.frames.push({ frame, top: frameTop, system: page.systems.length })
 			page.systems.push(system); page.y.push(staffTop)
 			previous = system
 		}
@@ -717,6 +737,7 @@ export class ScoreEngraver {
 				const gap = layout.y[i] - (layout.y[i - 1] + above.staffY[staffCount - 1] + 4)
 				const extra = Math.max(0, Math.min(add, MAX_SYSTEM_DISTANCE - gap))
 				for (let j = i; j < n; j++) layout.y[j] += extra
+				for (const frame of layout.frames) if (frame.system >= i) frame.top += extra
 			}
 		}
 	}
@@ -745,6 +766,8 @@ export class ScoreEngraver {
 			ratios[i * 2] = Math.max(0, (y + system.top - 1.0) / this.pageHeight)
 			ratios[i * 2 + 1] = Math.min(1, (y + system.bottom + 1.0) / this.pageHeight)
 		}
+		// A system shows the title of its piece with it.
+		for (const frame of page.frames) ratios[frame.system * 2] = Math.max(0, (frame.top - 0.5) / this.pageHeight)
 		for (let i = 1; i < n; i++) {
 			if (ratios[i * 2] < ratios[i * 2 - 1]) {
 				const middle = (ratios[i * 2] + ratios[i * 2 - 1]) / 2
@@ -828,21 +851,24 @@ export class ScoreEngraver {
 	drawPage(painter, pageIndex) {
 		const score = this.score
 		const page = this.pages[pageIndex]
-		if (page.title) {
-			let y = this.marginTop
-			const center = this.pageWidth / 2
-			if (score.title) { y += TITLE * 1.1; painter.text(score.title, center, y - TITLE * 0.25, TITLE, 0, CENTER) }
-			if (score.subtitle) { y += SUBTITLE * 1.4; painter.text(score.subtitle, center, y - SUBTITLE * 0.3, SUBTITLE, 0, CENTER) }
-			if (score.composer || score.lyricist) {
-				y += COMPOSER * 1.8
-				painter.text(score.composer, this.pageWidth - this.marginRight, y - COMPOSER * 0.3, COMPOSER, 0, RIGHT)
-				painter.text(score.lyricist, this.marginLeft, y - COMPOSER * 0.3, COMPOSER, 0, LEFT)
-			}
-		}
+		if (page.title) this.drawFrame(painter, score, this.marginTop)
+		for (const { frame, top } of page.frames) this.drawFrame(painter, frame, top)
 		page.systems.forEach((system, i) => this.drawSystem(new OffsetPainter(painter, 0, page.y[i]), system))
 	}
 
 	// ---- drawing ------------------------------------------------------------------------------------------
+
+	/** Title, subtitle, composer and lyricist of a title frame, starting at y. */
+	drawFrame(painter, frame, y) {
+		const center = this.pageWidth / 2
+		if (frame.title) { y += TITLE * 1.1; painter.text(frame.title, center, y - TITLE * 0.25, TITLE, 0, CENTER) }
+		if (frame.subtitle) { y += SUBTITLE * 1.4; painter.text(frame.subtitle, center, y - SUBTITLE * 0.3, SUBTITLE, 0, CENTER) }
+		if (frame.composer || frame.lyricist) {
+			y += COMPOSER * 1.8
+			painter.text(frame.composer, this.pageWidth - this.marginRight, y - COMPOSER * 0.3, COMPOSER, 0, RIGHT)
+			painter.text(frame.lyricist, this.marginLeft, y - COMPOSER * 0.3, COMPOSER, 0, LEFT)
+		}
+	}
 
 	drawSystem(p, system) {
 		const staffCount = this.staffCount, staves = this.score.staves
@@ -891,6 +917,25 @@ export class ScoreEngraver {
 				p.text(name, system.x0 - this.bracketWidth() - 0.6, center + NAME * 0.35, NAME, 0, RIGHT)
 			}
 		}
+	}
+
+	/**
+	 * The measure whose number is shown above a system, like MuseScore: the first one, or the second if the first
+	 * is not counted (a pickup); none at the start of a section.
+	 */
+	numberedMeasure(system) {
+		const measures = this.score.measures
+		const firstInSection = m => m === 0 || measures[m - 1].sectionBreak
+		let placement = system.measures[0]
+		if (!placement) return null
+		if (!placement.measure.counted) {
+			placement = system.measures[1]
+			if (!placement) return null
+		}
+		const m = placement.index
+		if (!placement.measure.counted || firstInSection(m)) return null
+		if (!measures[m - 1].counted && firstInSection(m - 1)) return null
+		return placement
 	}
 
 	drawBarline(p, type, x, system, firstStaff, lastStaff) {
@@ -973,12 +1018,15 @@ export class ScoreEngraver {
 		// Mid-measure clef changes are drawn small in front of their segment.
 		for (const placement of system.measures) {
 			for (const change of placement.measure.staves[s].clefs) {
-				if (change.tick > placement.measure.tick) drawClef(p, change.clef, placement.xAt(change.tick) - 2.3, 0.75)
+				if (this.showsClefChange(placement.index, s, change)) drawClef(p, change.clef, placement.xAt(change.tick) - 2.3, 0.75)
 			}
 		}
 		if (s === 0 && !system.firstSystem) {
-			const measure = this.score.measures[system.first]
-			p.text(String(measure.number), system.x0, -1.9, NUMBER, ITALIC, LEFT)
+			const numbered = this.numberedMeasure(system)
+			if (numbered !== null) {
+				const x = numbered.systemStart ? system.x0 : numbered.x
+				p.text(String(numbered.measure.number), x, -1.9, NUMBER, ITALIC, LEFT)
+			}
 		}
 
 		const chords = system.chords[s]
@@ -1198,7 +1246,16 @@ export class ScoreEngraver {
 	}
 }
 
-function newPage() { return { systems: [], y: [], title: false, titleBottom: 0 } }
+function newPage() { return { systems: [], y: [], frames: [], title: false, titleBottom: 0 } }
+
+/** Height of the texts of a title frame. */
+function frameHeight(frame) {
+	let height = 0
+	if (frame.title) height += TITLE * 1.1
+	if (frame.subtitle) height += SUBTITLE * 1.4
+	if (frame.composer || frame.lyricist) height += COMPOSER * 1.8
+	return height
+}
 
 function fixedWidth(ms, systemStart) {
 	let sum = ms.lead + (systemStart ? 0 : ms.changes) + ms.trail

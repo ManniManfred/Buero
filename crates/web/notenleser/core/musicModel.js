@@ -25,6 +25,8 @@ export function newMeasure() {
 		startRepeat: false, irregular: false, endRepeat: 0,
 		endBarline: null, // null or "double", "end", "dashed", "dotted", "heavy", "reverse-end", "end-repeat"
 		lineBreak: false, pageBreak: false, number: 0,
+		sectionBreak: false, startWithMeasureOne: true, numberOffset: 0, counted: true,
+		frame: null, // title frame (VBox) above the measure: {title, subtitle, composer, lyricist}
 		staves: [],
 	}
 }

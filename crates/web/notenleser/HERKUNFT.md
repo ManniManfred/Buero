@@ -10,7 +10,7 @@ ersten Öffnen per `import()`.
 
 ## Unverändert übernommen
 
-`core/glyphs.js`, `core/musicModel.js`, `core/scoreEngraver.js`, `core/navigator.js`,
+`core/glyphs.js`, `core/navigator.js`,
 `core/performance.js`, `core/gestureTracker.js`, `web/audioPlayer.js`,
 `web/soundBank.js`, `web/cameraGestures.js`, `fonts/Leland.otf` (mit
 `fonts/Leland-LICENSE.txt`).
@@ -32,6 +32,15 @@ Bei Fehlerkorrekturen im NotenLeser lassen sich diese Dateien einfach neu kopier
   und seitenweise (`systemwise`, merkt sich der Knopf „System“/„Seitenweise“).
 - `notenleser.css`: ohne Startseite, Dateiauswahl und Zusammenstellungen.
 - `index.js` (neu): Einstieg für Büro.
+
+## Mehrere Stücke in einer Datei (nur in Büro)
+
+- `core/museScoreReader.js`, `core/musicModel.js`: Titelrahmen (VBox) zwischen Takten gehören zum
+  folgenden Takt (`measure.frame`) und beenden das System; Abschnittswechsel (`sectionBreak`,
+  `startWithMeasureOne`) und `noOffset` zählen die Taktnummern wie MuseScore.
+- `core/scoreEngraver.js`: zeichnet diese Titel über dem System (auch im Systemmodus sichtbar), Taktnummern
+  wie MuseScore (nicht am Abschnittsanfang, nicht über Auftakten) und Schlüsselwechsel nur, wenn sich der
+  Schlüssel ändert und nicht am Ende eines Abschnitts.
 
 ## Bearbeiten (nur in Büro)
 

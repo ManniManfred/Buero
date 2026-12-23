@@ -220,30 +220,27 @@ class Reader {
 	}
 
 	readStaff(staffElement, staffIndex) {
-		let measureIndex = 0
+		let measureIndex = 0, frame = null
 		this.timeN = 4; this.timeD = 4
 		for (const element of children(staffElement)) {
 			const tag = element.tagName
 			if (tag === 'VBox' || tag === 'TBox') {
-				if (staffIndex === 0 && measureIndex === 0) this.readTitleFrame(element)
-				else if (measureIndex > 0) applyLayoutBreaks(element, this.score.measures[measureIndex - 1])
+				if (staffIndex === 0 && measureIndex === 0) Object.assign(this.score, readTitleFrame(element, this.score))
+				else if (measureIndex > 0) {
+					const previous = this.score.measures[measureIndex - 1]
+					applyLayoutBreaks(element, previous)
+					// A frame between measures (e.g. the title of the next piece) always ends the system.
+					previous.lineBreak = true
+					if (staffIndex === 0) {
+						const texts = readTitleFrame(element, frame || { title: '', subtitle: '', composer: '', lyricist: '' })
+						if ((texts.title + texts.subtitle + texts.composer + texts.lyricist).trim() !== '') frame = texts
+					}
+				}
 			} else if (tag === 'Measure') {
-				this.readMeasure(element, staffIndex, measureIndex++)
+				this.readMeasure(element, staffIndex, measureIndex)
+				if (frame !== null) { this.score.measures[measureIndex].frame = frame; frame = null }
+				measureIndex++
 			}
-		}
-	}
-
-	readTitleFrame(frame) {
-		const score = this.score
-		for (const textElement of children(frame, 'Text')) {
-			const style = text(textElement, 'style').toLowerCase()
-			const textChild = child(textElement, 'text')
-			const value = textChild ? richText(textChild) : textContent(textElement).trim()
-			if (!value) continue
-			if (style === 'title') score.title = value
-			else if (style === 'subtitle') score.subtitle = value
-			else if (style === 'composer') score.composer = value
-			else if (style === 'lyricist' || style === 'poet') score.lyricist = value
 		}
 	}
 
@@ -277,6 +274,7 @@ class Reader {
 			measure.ticks = length === '' ? this.fractionTicks(this.timeN + '/' + this.timeD) : this.fractionTicks(length)
 		}
 		if (child(element, 'irregular')) measure.irregular = true
+		if (staffIndex === 0) measure.numberOffset = intValue(child(element, 'noOffset'), 0)
 		if (child(element, 'startRepeat')) measure.startRepeat = true
 		const endRepeat = child(element, 'endRepeat')
 		if (endRepeat) measure.endRepeat = Math.max(2, intValue(endRepeat, 2))
@@ -626,11 +624,16 @@ class Reader {
 		}
 		score.spanners = score.spanners.filter(s => !(s.kind === SpannerKind.SLUR && (!s.start || !s.end || s.start === s.end)))
 		this.linkTies()
+		// Measure numbers like MuseScore: offset per measure, irregular measures (pickups) are not counted,
+		// a section break starts again with measure one unless switched off.
 		let number = 1
 		score.measures.forEach((measure, i) => {
 			const pickup = i === 0 && measure.ticks < this.fractionTicks(measure.timeN + '/' + measure.timeD)
+			number += measure.numberOffset
 			measure.number = number
-			if (!measure.irregular && !pickup) number++
+			measure.counted = !measure.irregular && !pickup
+			if (measure.counted) number++
+			if (measure.sectionBreak && measure.startWithMeasureOne) number = 1
 		})
 		if (lastMeasure && lastMeasure.endBarline === null && lastMeasure.endRepeat === 0) lastMeasure.endBarline = 'end'
 	}
@@ -687,7 +690,27 @@ function applyLayoutBreaks(element, measure) {
 		const type = text(layoutBreak, 'subtype')
 		if (type === 'page') measure.pageBreak = true
 		else if (type === 'line' || type === 'section') measure.lineBreak = true
+		if (type === 'section') {
+			measure.sectionBreak = true
+			measure.startWithMeasureOne = intValue(child(layoutBreak, 'startWithMeasureOne'), 1) !== 0
+		}
 	}
+}
+
+/** Title, subtitle, composer and lyricist of a frame (VBox), starting from the given values. */
+function readTitleFrame(frame, values) {
+	const result = { title: values.title, subtitle: values.subtitle, composer: values.composer, lyricist: values.lyricist }
+	for (const textElement of children(frame, 'Text')) {
+		const style = text(textElement, 'style').toLowerCase()
+		const textChild = child(textElement, 'text')
+		const value = textChild ? richText(textChild) : textContent(textElement).trim()
+		if (!value) continue
+		if (style === 'title') result.title = value
+		else if (style === 'subtitle') result.subtitle = value
+		else if (style === 'composer') result.composer = value
+		else if (style === 'lyricist' || style === 'poet') result.lyricist = value
+	}
+	return result
 }
 
 function readVoltaDetails(volta, spanner) {
