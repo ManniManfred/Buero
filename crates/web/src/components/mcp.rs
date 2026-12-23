@@ -151,7 +151,7 @@ pub fn McpSection() -> impl IntoView {
     view! {
         <h3>"KI-Zugang (MCP)"</h3>
         <p class="muted small">
-            "KI-Assistenten wie Claude können über "<code>{endpoint}</code>" Dokumente suchen und den erkannten Text lesen – "
+            "KI-Assistenten wie Claude können über "<code>{endpoint}</code>" Dokumente suchen, den erkannten Text lesen und Originaldateien herunterladen – "
             "nur mit einem Zugangsschlüssel von hier, normalerweise nur lesend. Schlüssel mit „Hochladen“ dürfen zusätzlich "
             "Dokumente hochladen, Tags vergeben, in Sammlungen einordnen und ein fehlendes Datum eintragen. "
             "Mit „Bearbeiten“ dürfen sie Titel, Notiz, Datum, Tags und Sammlungen von Dokumenten ändern, "

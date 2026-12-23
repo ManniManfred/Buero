@@ -122,6 +122,7 @@ pub fn router(state: AppState) -> Router {
         // KI-Zugang, geprüft über eigene Zugangsschlüssel (api_tokens)
         .route("/mcp", get(mcp::get_mcp).post(mcp::post_mcp))
         .route("/mcp/upload", post(mcp::upload_multipart))
+        .route("/mcp/documents/{id}/file", get(mcp::download_file))
         // Auslöser für Kamera-Aufnahmen (z. B. vom Handy), geprüft über eigenen Schlüssel
         .route("/api/blink/trigger", post(blink::trigger))
         .route("/api/blink/helper/poll", post(blink::helper_poll))

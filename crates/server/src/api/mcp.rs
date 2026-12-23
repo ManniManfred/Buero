@@ -11,6 +11,9 @@
 //!   `POST /mcp/upload`), Tags vergeben (`add_tags`) und Dokumente in
 //!   Sammlungen einordnen, die bei Bedarf angelegt werden (`add_to_collection`),
 //!   sowie ein fehlendes Dokumentdatum eintragen (`set_document_dates`).
+//! - Originaldateien sichtbarer Dokumente liefert `download_document` (Base64)
+//!   und für große Dateien `GET /mcp/documents/{id}/file` – auch bei nur
+//!   lesenden Schlüsseln.
 //! - Bearbeiten nur mit `can_edit` (`update_document`: Titel, Notiz, Datum,
 //!   Tags und Sammlungen ändern), endgültig Löschen nur mit `can_delete`
 //!   (`delete_documents`). Beides nur für sichtbare Dokumente; Sammlungen
@@ -43,6 +46,8 @@ use crate::util::now;
 
 const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const TOKEN_PREFIX: &str = "bmcp_";
+/// Größte Datei, die `download_document` in der Antwort mitschickt
+const MAX_RPC_DOWNLOAD: i64 = 10 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Zugangsschlüssel verwalten (geschützte API der Oberfläche)
@@ -363,8 +368,13 @@ async fn handle(st: &AppState, msg: Value, perm: Perm) -> Option<Value> {
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            Ok(match call_tool(st, name, &args, perm).await {
-                Ok(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
+            let result = if name == "download_document" {
+                download_document(st, &args, perm).await
+            } else {
+                call_tool(st, name, &args, perm).await.map(|text| json!([{ "type": "text", "text": text }]))
+            };
+            Ok(match result {
+                Ok(content) => json!({ "content": content, "isError": false }),
                 Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
             })
         }
@@ -381,7 +391,8 @@ fn instructions(perm: Perm) -> String {
         "Zugriff auf die persönliche Dokumentenverwaltung Büro. \
          Mit search_documents suchen (Treffer enthalten kurze Ausschnitte), mit get_document \
          den erkannten Text eines Dokuments lesen. Den Volltext nur abrufen, wenn er für die \
-         Frage nötig ist. Manche Sammlungen sind für diesen Zugang gesperrt und unsichtbar.",
+         Frage nötig ist. Die Originaldatei liefert download_document (Base64), große Dateien \
+         GET /mcp/documents/{id}/file mit demselben Schlüssel. Manche Sammlungen sind für diesen Zugang gesperrt und unsichtbar.",
     );
     if perm.scoped {
         s.push_str(
@@ -460,6 +471,19 @@ fn tool_defs(perm: Perm) -> Value {
                     "max_chars": { "type": "integer", "minimum": 0, "maximum": 100000, "default": 20000,
                                    "description": "0 = nur Metadaten" }
                 },
+                "required": ["id"]
+            },
+            "annotations": ro
+        },
+        {
+            "name": "download_document",
+            "title": "Originaldatei herunterladen",
+            "description": "Originaldatei eines Dokuments (aktuelle Version) als eingebettete Ressource \
+                (Base64), max. 10 MB. Nur verwenden, wenn die Datei selbst gebraucht wird – zum Lesen \
+                genügt get_document. Größere Dateien per GET /mcp/documents/{id}/file mit demselben Schlüssel.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "integer" } },
                 "required": ["id"]
             },
             "annotations": ro
@@ -801,6 +825,66 @@ async fn get_document(st: &AppState, lock: &Access, args: &Value) -> Result<Valu
         "text_truncated": end < total,
         "text": part,
     }))
+}
+
+/// Dokument, sofern für den Schlüssel sichtbar. Unsichtbare verhalten sich wie
+/// nicht vorhandene, damit nicht erkennbar ist, dass es sie gibt.
+async fn visible_doc(st: &AppState, lock: &Access, id: i64) -> AppResult<Option<db::DocRow>> {
+    let Some(summary) = db::summary(&st.pool, id).await? else { return Ok(None) };
+    if lock.blocks(&summary.collection_ids) {
+        return Ok(None);
+    }
+    Ok(db::get_doc(&st.pool, id).await?)
+}
+
+/// Originaldatei als eingebettete Ressource; liefert die Inhaltsliste der Antwort
+async fn download_document(st: &AppState, args: &Value, perm: Perm) -> Result<Value, String> {
+    use base64::Engine;
+    let id = int(args, "id").ok_or("Parameter id fehlt")?;
+    let lock = Access::load(st, perm).await.map_err(|e| e.message)?;
+    let doc = visible_doc(st, &lock, id)
+        .await
+        .map_err(|e| e.message)?
+        .ok_or_else(|| format!("Dokument {id} nicht gefunden"))?;
+    if doc.size > MAX_RPC_DOWNLOAD {
+        return Err(format!(
+            "Datei ist zu groß für diesen Weg ({} Bytes, höchstens {MAX_RPC_DOWNLOAD}). \
+             Stattdessen GET /mcp/documents/{id}/file mit demselben Schlüssel abrufen.",
+            doc.size
+        ));
+    }
+    let bytes = tokio::fs::read(st.storage.file_path(&doc.sha256)).await.map_err(err)?;
+    let mime = super::documents::guess_mime(&doc.original_filename, Some(&doc.mime));
+    let meta = json!({
+        "id": id,
+        "filename": doc.original_filename,
+        "mime": mime,
+        "size_bytes": bytes.len(),
+        "sha256": doc.sha256,
+        "version": doc.version,
+    });
+    Ok(json!([
+        { "type": "text", "text": serde_json::to_string_pretty(&meta).unwrap_or_default() },
+        { "type": "resource", "resource": {
+            "uri": format!("buero://documents/{id}"),
+            "mimeType": mime,
+            "blob": base64::engine::general_purpose::STANDARD.encode(&bytes),
+        } }
+    ]))
+}
+
+/// `GET /mcp/documents/{id}/file`: Originaldatei ohne Größengrenze
+pub async fn download_file(State(st): State<AppState>, Path(id): Path<i64>, req: Request) -> Response {
+    let perm = match check_token(&st, bearer(&req)).await {
+        Ok(p) => p,
+        Err(e) => return unauthorized(e),
+    };
+    let result = async {
+        let lock = Access::load(&st, perm).await?;
+        let doc = visible_doc(&st, &lock, id).await?.ok_or_else(AppError::not_found)?;
+        super::documents::serve_document(&st, &doc, None, true, req).await
+    };
+    result.await.unwrap_or_else(IntoResponse::into_response)
 }
 
 async fn list_collections(st: &AppState, lock: &Access) -> Result<Value, String> {

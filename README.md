@@ -151,6 +151,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Eingang –, lädt nur dorthin hoch und legt neue Sammlungen nur darunter an;
   die Sperre geht weiterhin vor. Einrichten in Claude Code:
   `claude mcp add --transport http buero https://…/mcp --header "Authorization: Bearer bmcp_…"`
+  Die **Originaldatei** eines sichtbaren Dokuments liefert `download_document`
+  (Base64, bis 10 MB), größere Dateien `GET /mcp/documents/{id}/file`:
+  `curl -OJ -H "Authorization: Bearer bmcp_…" https://…/mcp/documents/123/file`
   Einzelne Schlüssel dürfen auf Wunsch (Häkchen „Hochladen“ in den
   Einstellungen) zusätzlich **Dokumente hochladen, Tags vergeben und in Sammlungen
   einordnen** – ohne Vorhandenes zu ändern: per MCP mit `upload_document` (Datei
