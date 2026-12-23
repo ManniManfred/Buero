@@ -137,10 +137,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/office/callback/{id}", post(office::callback));
 
     let web = &state.config.web_dir;
-    let spa = ServeDir::new(web)
-        .precompressed_br()
-        .precompressed_gzip()
-        .fallback(ServeFile::new(web.join("index.html")));
+    let spa = tower::ServiceBuilder::new().layer(middleware::from_fn(web_cache)).service(
+        ServeDir::new(web)
+            .precompressed_br()
+            .precompressed_gzip()
+            .fallback(ServeFile::new(web.join("index.html"))),
+    );
 
     // Tupfer Designer (WebAssembly) zum Bearbeiten von .tupfer-Projekten; spricht selbst die API an
     let tupfer = tower::ServiceBuilder::new()
@@ -232,6 +234,39 @@ async fn tupfer_cache(req: axum::extract::Request, next: middleware::Next) -> ax
     res
 }
 
+/// Zwischenspeichern der Weboberfläche: Dateien, deren Namen Trunk eine Prüfsumme gibt (`web-<16 hex>.js`,
+/// `web-<16 hex>_bg.wasm`, `style-<16 hex>.css`), ändern sich nie und bleiben ein Jahr im Browser. Alle übrigen
+/// (`index.html`, `sw.js`, die Ansichten unter `/notenleser/`, `/pdfansicht/`, `/diashow/` mit festen Namen)
+/// prüft der Browser jedes Mal nach (bei unveränderter Datei nur eine kurze 304-Antwort) – sonst nimmt er nach
+/// einem Update noch stunden- oder tagelang die alte Fassung aus seinem Zwischenspeicher.
+async fn web_cache(req: axum::extract::Request, next: middleware::Next) -> axum::response::Response {
+    use axum::http::{header, HeaderValue};
+    let fingerprinted = has_trunk_hash(req.uri().path());
+    let mut res = next.run(req).await;
+    if res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED {
+        let h = res.headers_mut();
+        h.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(if fingerprinted { "public, max-age=31536000, immutable" } else { "no-cache" }),
+        );
+        h.append(header::VARY, HeaderValue::from_static("accept-encoding"));
+    }
+    res
+}
+
+/// true für Dateinamen mit Trunks Prüfsumme: `name-<16 Zeichen 0–9, a–f>` (auch mit `_bg`) vor der Endung.
+fn has_trunk_hash(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or("");
+    let Some((stem, ext)) = name.split_once('.') else {
+        return false;
+    };
+    let stem = stem.strip_suffix("_bg").unwrap_or(stem);
+    let Some((_, hash)) = stem.rsplit_once('-') else {
+        return false;
+    };
+    !ext.is_empty() && hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// true für Dateinamen der Form `name.<10 Zeichen a–z, 0–9>.endung`, wie sie das .NET-SDK beim Veröffentlichen vergibt.
 fn has_fingerprint(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or("");
@@ -297,7 +332,20 @@ async fn reprocess_failed(State(st): State<AppState>) -> AppResult<StatusCode> {
 
 #[cfg(test)]
 mod tests {
-    use super::has_fingerprint;
+    use super::{has_fingerprint, has_trunk_hash};
+
+    #[test]
+    fn web_trunk_hash() {
+        assert!(has_trunk_hash("/web-1a2b3c4d5e6f7a8b.js"));
+        assert!(has_trunk_hash("/web-1a2b3c4d5e6f7a8b_bg.wasm"));
+        assert!(has_trunk_hash("/style-0123456789abcdef.css"));
+        assert!(!has_trunk_hash("/index.html"));
+        assert!(!has_trunk_hash("/sw.js"));
+        assert!(!has_trunk_hash("/notenleser/core/scoreEngraver.js"));
+        assert!(!has_trunk_hash("/notenleser/fonts/Edwin-Roman.otf"));
+        assert!(!has_trunk_hash("/pdfansicht/pdf.worker.min.mjs"));
+        assert!(!has_trunk_hash("/s/abc"));
+    }
 
     #[test]
     fn tupfer_fingerprint() {
