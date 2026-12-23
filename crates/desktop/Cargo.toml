@@ -28,6 +28,10 @@ tokio = { version = "1", features = ["sync"] }
 # Scannen über die Windows-Bilderfassung (WIA, Automatisierung über IDispatch)
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Variant"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Einstellungen der Webansicht (dieselbe Version wie in Tauri)
+webkit2gtk = "2.0"
+
 [features]
 # Von der Tauri-CLI im Release-Build gesetzt
 custom-protocol = ["tauri/custom-protocol"]

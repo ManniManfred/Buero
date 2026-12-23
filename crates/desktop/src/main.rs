@@ -832,10 +832,28 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Vollbild von WebKit abschalten (auch der Knopf am Video): es bringt das Programm
+/// zum Absturz. Ersatz: `vollbild.js`
+#[cfg(target_os = "linux")]
+fn disable_webkit_fullscreen(app: &tauri::AppHandle) {
+    use webkit2gtk::{SettingsExt, WebViewExt};
+    let Some(w) = app.get_webview_window("main") else { return };
+    let _ = w.with_webview(|webview| {
+        if let Some(settings) = webview.inner().settings() {
+            settings.set_enable_fullscreen(false);
+        }
+    });
+}
+
 fn main() {
-    tauri::Builder::default()
-        // Muss als erstes Plugin stehen
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+    let builder = tauri::Builder::default();
+    // Muss als erstes Plugin stehen
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)));
+    #[cfg(target_os = "linux")]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("vollbild").js_init_script(include_str!("vollbild.js")).build(),
+    );
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::Builder::new().args([AUTOSTART_ARG]).build())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -867,6 +885,8 @@ fn main() {
             activity_open
         ])
         .setup(|app| {
+            #[cfg(target_os = "linux")]
+            disable_webkit_fullscreen(app.handle());
             setup_tray(app.handle())?;
             // Das Fenster startet unsichtbar (tauri.conf.json), damit es beim
             // Autostart nicht kurz aufblitzt
