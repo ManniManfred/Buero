@@ -19,6 +19,7 @@ const TEXT = 10 * PT, TEMPO = 12 * PT, NUMBER = 8 * PT, TUPLET = 10 * PT, REHEAR
 // Measures in a system may exceed the width by this much (MuseScore spaces a little tighter in context than
 // the single measures it is measured against here).
 const BREAK_TOLERANCE = 0.8
+const LEDGER_PAIR_DISTANCE = 2.2, STEM_UP_DOWN_DISTANCE = 2.16
 // Room a normal barline takes between two measures (measured against MuseScore 4).
 const BARLINE_WIDTH = 0.35
 // Room after the last syllable of a measure when a hyphen leads into the next measure (measured against MuseScore).
@@ -212,24 +213,56 @@ export class ScoreEngraver {
 			return widths[cr.value] ?? 1.3
 		}
 		if (!unbeamed || cr.value < 8 || cr.notes.length === 0) return 1.3
-		let up
-		if (cr.stemDirection !== 0) up = cr.stemDirection > 0
-		else if (staffMeasure.chordRests.some(other => other.voice !== cr.voice)) up = cr.voice % 2 === 0
-		else {
-			let low = -Infinity, high = Infinity
-			for (const note of cr.notes) { low = Math.max(low, note.position); high = Math.min(high, note.position) }
-			up = low - 4 > 4 - high
-		}
-		return up ? 1.18 + 1.16 : 1.3
+		return this.stemUp(cr, staffMeasure, [cr]) ? 1.18 + 1.16 : 1.3
 	}
 
-	/** Chords of a staff in a measure that are not beamed (same grouping as buildBeams). */
+	/** Stem direction of a chord before layout: forced, by voice, or by the notes of its beam group (group). */
+	stemUp(cr, staffMeasure, group) {
+		if (cr.stemDirection !== 0) return cr.stemDirection > 0
+		if (staffMeasure.chordRests.some(other => other.voice !== cr.voice)) return cr.voice % 2 === 0
+		let low = -Infinity, high = Infinity
+		for (const member of group) for (const note of member.notes) { low = Math.max(low, note.position); high = Math.min(high, note.position) }
+		return low - 4 > 4 - high
+	}
+
+	/**
+	 * Extra room MuseScore keeps between two neighbouring chords of a staff: ledger lines on the same side do
+	 * not touch, and a stem up followed by a stem down (in different beam groups) keeps apart. Both values are
+	 * measured against MuseScore 4.
+	 */
+	chordPairMinimum(a, b, staffMeasure, groups) {
+		if (a.rest || b.rest || a.notes.length === 0 || b.notes.length === 0) return 0
+		const side = cr => {
+			let top = false, bottom = false
+			for (const note of cr.notes) { if (note.position <= -2) top = true; if (note.position >= 10) bottom = true }
+			return [top, bottom]
+		}
+		const [aTop, aBottom] = side(a), [bTop, bBottom] = side(b)
+		let minimum = 0
+		if ((aTop && bTop) || (aBottom && bBottom)) minimum = LEDGER_PAIR_DISTANCE
+		const groupA = groups.get(a), groupB = groups.get(b)
+		if (a.value >= 2 && b.value >= 2 && (groupA === undefined || groupA !== groupB)) {
+			const members = group => group === undefined ? null : [...groups].filter(([, id]) => id === group).map(([cr]) => cr)
+			if (this.stemUp(a, staffMeasure, members(groupA) || [a]) && !this.stemUp(b, staffMeasure, members(groupB) || [b])) {
+				minimum = Math.max(minimum, STEM_UP_DOWN_DISTANCE)
+			}
+		}
+		return minimum
+	}
+
+	/** Chords of a staff in a measure that are not beamed (same grouping as buildBeams); .groups: beam groups. */
 	unbeamedChords(measure, staffMeasure) {
 		const result = new Set()
+		result.groups = new Map() // chord -> number of its beam group
+		let groupId = 0
 		for (let voice = 0; voice < 4; voice++) {
 			const list = staffMeasure.chordRests.filter(cr => cr.voice === voice).sort((a, b) => a.tick - b.tick)
 			let current = null
-			const close = () => { if (current !== null && current.length === 1) result.add(current[0]); current = null }
+			const close = () => {
+				if (current !== null && current.length === 1) result.add(current[0])
+				else if (current !== null) { groupId++; for (const cr of current) result.groups.set(cr, groupId) }
+				current = null
+			}
 			for (const cr of list) {
 				const beamable = !cr.rest && cr.value >= 8 && cr.beamMode !== 'no'
 				if (!beamable) {
@@ -307,6 +340,19 @@ export class ScoreEngraver {
 				ms.base[i] = Math.max(this.durationSpace(next - tick), right + dots + this.score.minNoteDistance)
 				rights[i] = right + dots
 				ms.extra[i] = extra
+			}
+			// Neighbouring chords of a staff that need more room (ledger lines, stem up then down).
+			for (let s = 0; s < this.staffCount; s++) {
+				const staffMeasure = measure.staves[s]
+				if (staffMeasure.chordRests.some(cr => cr.voice !== 0)) continue
+				const flagged = unbeamed[s] || (unbeamed[s] = this.unbeamedChords(measure, staffMeasure))
+				const at = new Map(staffMeasure.chordRests.map(cr => [cr.tick, cr]))
+				for (let i = 0; i + 1 < n; i++) {
+					const a = at.get(ticks[i]), b = at.get(ticks[i + 1])
+					if (!a || !b) continue
+					const minimum = this.chordPairMinimum(a, b, staffMeasure, flagged.groups)
+					if (minimum > 0) ms.base[i] = Math.max(ms.base[i], minimum - ms.extra[i + 1])
+				}
 			}
 			// Like MuseScore, a syllable keeps the minimum distance from the next syllable (with room for the hyphen
 			// between parts of a word), not from notes or rests without lyrics; missing room is spread over the

@@ -63,7 +63,7 @@ erzeugt; die Regeln folgen den MuseScore-Quellen (`horizontalspacing.cpp`, `syst
   - Seitenzahlen ab Seite 2, Studierzeichen am Zeilenanfang am Anfang der Notenzeile.
   - Balken wie MuseScores Standardgruppen: eine Note beginnt eine neue Gruppe nur an einer Grenze für ihren
     eigenen Notenwert (punktierte Achtel + Sechzehntel bekommen einen Balken).
-  - Mindestabstände: Fähnchen und Pausenzeichen nach rechts, `noteBarDistance` vor dem Taktstrich,
+  - Mindestabstände: Hilfslinien benachbarter Noten, Hals nach oben vor Hals nach unten, Fähnchen und Pausenzeichen nach rechts, `noteBarDistance` vor dem Taktstrich,
     `barNoteDistance` nach dem Taktstrich. Liedtext: Satzzeichen am Wortrand hängen aus, Silben mit
     Bindestrich halten nur Strichlänge plus Ränder Abstand, Silben nur zu Silben.
   - Jeder Abschnitt beginnt eingerückt mit den langen Instrumentnamen; Namen und Klammer so breit wie in
