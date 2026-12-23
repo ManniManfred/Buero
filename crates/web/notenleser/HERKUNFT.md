@@ -59,7 +59,10 @@ erzeugt; die Regeln folgen den MuseScore-Quellen (`horizontalspacing.cpp`, `syst
     MuseScore; der erste Rahmen unabhängig von der Notengröße; Texte in Punkt, nicht mit der Notengröße.
   - Notenzeilen und Systeme halten nur dort Abstand, wo sich ihre Inhalte nahekommen (Skyline).
     Dynamik und Gabeln stehen einzeln knapp unter den Noten an ihrer Stelle.
-  - Vertikale Verteilung (`enableVerticalSpread`, MuseScore 4) wie `PageLayout::distributeStaves`.
+  - Vertikale Verteilung (`enableVerticalSpread`, MuseScore 4) wie `PageLayout::distributeStaves`, ohne sie
+    wie `PageLayout::layoutPage` (kleinste Systemabstände zuerst, bis `maxSystemDistance`, auf jeder Seite).
+  - Ob eine Schlusszeile gestreckt wird, zählt wie MuseScore vom linken Rand an; ein Titel oben auf einer
+    Seite rückt unter die Seitenzahl.
   - Seitenzahlen ab Seite 2, Studierzeichen am Zeilenanfang am Anfang der Notenzeile.
   - Balken wie MuseScores Standardgruppen: eine Note beginnt eine neue Gruppe nur an einer Grenze für ihren
     eigenen Notenwert (punktierte Achtel + Sechzehntel bekommen einen Balken).

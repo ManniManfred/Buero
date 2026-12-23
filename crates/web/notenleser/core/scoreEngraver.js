@@ -19,12 +19,16 @@ const TEXT = 10 * PT, TEMPO = 12 * PT, NUMBER = 8 * PT, TUPLET = 10 * PT, REHEAR
 // Measures in a system may exceed the width by this much (MuseScore spaces a little tighter in context than
 // the single measures it is measured against here).
 const BREAK_TOLERANCE = 0.8
+// How far a frame at the top of a page moves down below the page number (measured against MuseScore 4).
+const HEADER_EXTENSION_MM = 4.5
 const LEDGER_PAIR_DISTANCE = 2.2, STEM_UP_DOWN_DISTANCE = 2.16
 // Room a normal barline takes between two measures (measured against MuseScore 4).
 const BARLINE_WIDTH = 0.35
 // Room after the last syllable of a measure when a hyphen leads into the next measure (measured against MuseScore).
 const LYRIC_DASH_TO_BARLINE = 1.6
-const FRAME_LINE = 1.5, MIN_VERTICAL_DISTANCE = 0.5, MIN_STRETCH = 0.6, GRACE = 0.6
+// Line height of frame texts and gap between separate texts (default staff spaces), measured against MuseScore 4.
+const FRAME_LINE = 1.1, FRAME_TEXT_GAP = 2.1
+const MIN_VERTICAL_DISTANCE = 0.5, MIN_STRETCH = 0.6, GRACE = 0.6
 const SHARP_POSITIONS = [0, 3, -1, 2, 5, 1, 4], FLAT_POSITIONS = [4, 1, 5, 2, 6, 3, 7]
 const SHARP_STEPS = [3, 0, 4, 1, 5, 2, 6], FLAT_STEPS = [6, 2, 5, 1, 4, 0, 3]
 const TPC_STEPS = [3, 0, 4, 1, 5, 2, 6]
@@ -465,10 +469,12 @@ export class ScoreEngraver {
 		}
 		const available = system.x1 - system.headerEnd
 		let factor = stretch <= 0 ? 1 : (available - fixed) / stretch
-		// The last system of the score or of a section stays at its natural width if it is short.
+		// The last system of the score or of a section stays at its natural width if it is short. Like MuseScore
+		// the width counts from the left margin (indent, names and header included) against the full line.
 		const lastMeasure = this.score.measures[system.last]
 		const lastSystem = system.last === this.score.measures.length - 1 || lastMeasure.sectionBreak
-		if (lastSystem && (fixed + stretch) < available * this.score.lastSystemFillLimit) factor = Math.min(factor, 1)
+		const natural = system.headerEnd - this.marginLeft + fixed + stretch
+		if (lastSystem && natural < (system.x1 - this.marginLeft) * this.score.lastSystemFillLimit) factor = Math.min(factor, 1)
 		factor = Math.max(MIN_STRETCH, factor)
 		let x = system.headerEnd
 		for (let m = system.first; m <= system.last; m++) {
@@ -875,8 +881,9 @@ export class ScoreEngraver {
 			if (page.systems.length > 0 && (pageBreak || staffTop + Math.max(system.bottom, lastLine + score.staffLowerBorder) > usableBottom)) {
 				page = newPage()
 				this.pages.push(page)
-				frameTop = this.marginTop
-				staffTop = frame ? this.marginTop + frameSpace + belowFrame(frame, system) : this.marginTop + Math.max(score.staffUpperBorder, -system.top)
+				// A frame at the top of a page moves down below the page number (MuseScore's header extension).
+				frameTop = this.marginTop + (score.showPageNumbers ? HEADER_EXTENSION_MM / Math.max(0.5, score.spatiumMm) : 0)
+				staffTop = frame ? frameTop + frameSpace + belowFrame(frame, system) : this.marginTop + Math.max(score.staffUpperBorder, -system.top)
 			}
 			if (frame) page.frames.push({ frame, top: frameTop, system: page.systems.length })
 			page.systems.push(system); page.y.push(staffTop)
@@ -886,24 +893,50 @@ export class ScoreEngraver {
 			for (const layout of this.pages) this.spreadPage(layout)
 			return
 		}
-		// Spread the systems of full pages over the page height like MuseScore does (not next to frames).
-		for (let p = 0; p + 1 < this.pages.length; p++) {
-			const layout = this.pages[p]
-			const n = layout.systems.length
-			const gaps = []
-			for (let i = 1; i < n; i++) if (!layout.frames.some(frame => frame.system === i)) gaps.push(i)
-			if (gaps.length === 0) continue
-			const lastSystem = layout.systems[n - 1]
-			const free = usableBottom - (layout.y[n - 1] + lastSystem.bottom)
-			if (free <= 0) continue
-			const add = free / gaps.length
-			for (const i of gaps) {
-				const above = layout.systems[i - 1]
-				const gap = layout.y[i] - (layout.y[i - 1] + above.staffY[staffCount - 1] + 4)
-				const extra = Math.max(0, Math.min(add, this.score.maxSystemDistance - gap))
-				for (let j = i; j < n; j++) layout.y[j] += extra
-				for (const frame of layout.frames) if (frame.system >= i) frame.top += extra
+		for (const layout of this.pages) this.stretchPage(layout)
+	}
+
+	/**
+	 * Without vertical spread, like MuseScore's PageLayout::layoutPage: the free space of a page goes to the gaps
+	 * between systems (not next to frames), first evening out the smallest gaps, each up to maxSystemDistance.
+	 */
+	stretchPage(page) {
+		const score = this.score, staffCount = this.staffCount
+		const n = page.systems.length
+		if (n < 2) return
+		const last = page.systems[n - 1], lastLine = page.y[n - 1] + last.staffY[staffCount - 1] + 4
+		let rest = this.pageHeight - this.marginBottom - Math.max(page.y[n - 1] + last.bottom, lastLine + score.staffLowerBorder)
+		const gaps = []
+		for (let i = 1; i < n; i++) {
+			if (page.frames.some(frame => frame.system === i)) continue
+			gaps.push({ index: i, gap: page.y[i] - (page.y[i - 1] + page.systems[i - 1].staffY[staffCount - 1] + 4), added: 0 })
+		}
+		if (gaps.length === 0 || rest <= 0) return
+		const maxDist = score.maxSystemDistance
+		const grow = (item, fill) => {
+			const total = item.gap + item.added + fill
+			item.added = (total > maxDist ? Math.max(maxDist, item.gap + item.added) : total) - item.gap
+		}
+		gaps.sort((x, y) => x.gap - y.gap)
+		let dist = gaps[0].gap
+		for (let i = 1; i < gaps.length; i++) {
+			let fill = gaps[i].gap - dist
+			if (fill > 0) {
+				let total = fill * i
+				if (total > rest) { total = rest; fill = rest / i }
+				for (let k = 0; k < i; k++) grow(gaps[k], fill)
+				rest -= total
+				if (rest <= 0) break
 			}
+			dist = gaps[i].gap
+		}
+		if (rest > 0) for (const item of gaps) grow(item, rest / gaps.length)
+		gaps.sort((x, y) => x.index - y.index)
+		let shift = 0, next = 0
+		for (let i = 1; i < n; i++) {
+			if (next < gaps.length && gaps[next].index === i) shift += gaps[next++].added
+			page.y[i] += shift
+			for (const frame of page.frames) if (frame.system === i) frame.top += shift
 		}
 	}
 
@@ -1173,10 +1206,13 @@ export class ScoreEngraver {
 			const size = sized(line, score.titleFontSize)
 			rows.push({ height: size * FRAME_LINE, size, texts: [[line.text, size, center, CENTER]] })
 		}
-		for (const line of frame.lines.subtitle) {
+		// Separate texts (title, subtitle, composer) keep a gap, lines of one text follow closely.
+		const gap = FRAME_TEXT_GAP * this.frameScale()
+		frame.lines.subtitle.forEach((line, i) => {
 			const size = sized(line, score.subTitleFontSize)
-			rows.push({ height: size * FRAME_LINE, size, texts: [[line.text, size, center, CENTER]] })
-		}
+			rows.push({ height: size * FRAME_LINE + (i === 0 && rows.length > 0 ? gap : 0), size, texts: [[line.text, size, center, CENTER]] })
+		})
+		const above = rows.length
 		const composer = frame.lines.composer, lyricist = frame.lines.lyricist
 		for (let i = 0; i < Math.max(composer.length, lyricist.length); i++) {
 			const texts = []
@@ -1189,7 +1225,7 @@ export class ScoreEngraver {
 				const s = sized(lyricist[i], score.lyricistFontSize); size = Math.max(size, s)
 				texts.push([lyricist[i].text, s, this.marginLeft, LEFT])
 			}
-			rows.push({ height: size * FRAME_LINE, size, texts, bottom: true })
+			rows.push({ height: size * FRAME_LINE + (i === 0 && above > 0 ? gap : 0), size, texts, bottom: true })
 		}
 		return rows
 	}
