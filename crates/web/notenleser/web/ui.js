@@ -232,6 +232,7 @@ export function showEditHelp(root) {
 		['T', 'Haltebogen zur nächsten gleichen Note'],
 		['L', 'Liedtext eingeben: Leertaste geht zur nächsten Note, - trennt Silben, _ lässt eine Note frei; '
 			+ 'eingefügte Zeilen („Wa-chet auf“) verteilen sich auf die Noten'],
+		['R', 'Triole: die Note wird die erste, Pausen folgen; bei punktierten Noten eine Duole. In einer Triole: auflösen'],
 		['S', 'Bindebogen: erst die erste, dann die letzte Note antippen (oder mit ← → gehen und S)'],
 		['< >', 'Crescendo / Diminuendo, ebenso bis zur letzten Note'],
 		['0, Entf', 'Note zur Pause machen (im Akkord: nur den gewählten Ton löschen)'],
@@ -241,7 +242,7 @@ export function showEditHelp(root) {
 	]
 	const table = el('table', { class: 'nl-keys' }, rows.map(([key, text]) => el('tr', {}, [el('th', {}, key), el('td', {}, text)])))
 	const notes = el('p', { class: 'nl-hint-text' }, 'Längere Noten verdrängen die folgenden Noten und Pausen im Takt, kürzere werden mit Pausen aufgefüllt. '
-		+ 'Über den Taktstrich hinaus und in Triolen lässt sich die Länge hier nicht ändern. Alles, was die Ansicht nicht kennt, '
+		+ 'Passt eine Länge nicht mehr in den Takt, geht die Note mit Haltebogen im nächsten weiter und ersetzt dort, was am Anfang steht. Alles, was die Ansicht nicht kennt, '
 		+ 'bleibt in der Datei unverändert erhalten.')
 	return dialog(root, 'Bearbeiten', [table, notes], close => [
 		el('button', { class: 'nl-button nl-primary', type: 'button', onclick: () => close(null) }, 'OK'),

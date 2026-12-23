@@ -269,7 +269,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Fermaten; Bindebögen (S) und Gabeln (`<` `>`) von der gewählten bis zur
   danach angetippten Note. **Tonart** und **Taktart** ab dem gewählten Takt;
   bei der Taktart werden die Takte neu aufgeteilt, Noten über einem Taktstrich
-  bekommen Haltebögen. Geändert wird die MuseScore-Datei selbst,
+  bekommen Haltebögen. **Triolen** (R) und Duolen; eine Länge, die nicht mehr
+  in den Takt passt, geht mit Haltebogen im nächsten weiter. Geändert wird die MuseScore-Datei selbst,
   alles Übrige (Layout, Texte, Einstellungen, Einzelstimmen) bleibt erhalten;
   „Speichern“ bzw. Strg+S legt eine neue Version an (mit neuem Vorschaubild).
   Die Detailansicht und Freigaben einer einzelnen Datei zeigen die Noten außerdem

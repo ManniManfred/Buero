@@ -175,6 +175,7 @@ export class Reader {
 		this.undoButton = b('↶', () => this.undo(), 'Rückgängig (Strg+Z)')
 		this.redoButton = b('↷', () => this.redo(), 'Wiederholen (Strg+Y)')
 		this.saveButton = b('Speichern', () => this.save(), 'Als neue Version speichern (Strg+S)')
+		this.tupletButton = b('Triole', () => this.edit(() => this.editor.toggleTuplet(this.selection)), 'Aus der Note eine Triole machen (punktiert: Duole) oder sie auflösen (R)')
 		this.dynamicButton = b('Dynamik', () => this.editDynamic(), 'Lautstärke an der gewählten Note: pp, p, mf, f …')
 		this.articulationButton = b('Zeichen', () => this.editArticulation(), 'Staccato, Tenuto, Akzent, Marcato, Fermate')
 		this.slurButton = b('Bindebogen', () => this.spanTo('Slur'), 'Bindebogen: danach die letzte Note antippen (S)')
@@ -186,7 +187,7 @@ export class Reader {
 			this.buildLyricsBar(b),
 			el('div', { class: 'nl-editbar-rows' }, [
 				group([...this.letterButtons, this.chordButton]),
-				group([...this.durationButtons, this.dotButton]),
+				group([...this.durationButtons, this.dotButton, this.tupletButton]),
 				group([
 					b('▲', () => this.transpose(1), 'Halbton höher (↑)'),
 					b('▼', () => this.transpose(-1), 'Halbton tiefer (↓)'),
@@ -1539,6 +1540,7 @@ export class Reader {
 		}
 		if (e.repeat) return false
 		const lower = key.toLowerCase()
+		if (lower === 'r') { this.edit(() => this.editor.toggleTuplet(this.selection)); return true }
 		if (lower === 't') { this.edit(() => this.editor.toggleTie(this.selection)); return true }
 		if (lower === 's') { this.spanTo('Slur'); return true }
 		if (key === '<') { this.spanTo('HairPin', 0); return true }
@@ -1562,6 +1564,7 @@ export class Reader {
 		this.chordButton.classList.toggle('nl-accent', this.chordMode)
 		for (const x of this.durationButtons) x.classList.toggle('nl-accent', !!chordRest && !chordRest.measureRest && Number(x.dataset.value) === chordRest.value)
 		this.dotButton.classList.toggle('nl-accent', !!chordRest && chordRest.dots > 0)
+		this.tupletButton.classList.toggle('nl-accent', !!chordRest && !!chordRest.tuplet)
 		const parts = []
 		if (chordRest) {
 			const score = this.doc.score
@@ -1573,7 +1576,7 @@ export class Reader {
 			}
 			parts.push(`Takt ${score.measures[chordRest.measureIndex].number}`)
 			if (chordRest.voice > 0) parts.push(`Stimme ${chordRest.voice + 1}`)
-			const length = chordRest.measureRest ? 'Taktpause' : (DURATION_NAMES[chordRest.value] || '') + (chordRest.dots ? ' punktiert' : '') + (chordRest.tuplet ? ' (Triole)' : '')
+			const length = chordRest.measureRest ? 'Taktpause' : (DURATION_NAMES[chordRest.value] || '') + (chordRest.dots ? ' punktiert' : '') + (chordRest.tuplet ? ` (${{ 2: 'Duole', 3: 'Triole' }[chordRest.tuplet.actual] || 'in Gruppe zu ' + chordRest.tuplet.actual})` : '')
 			const selected = this.editor.noteOf(chordRest, this.selection)
 			const notes = chordRest.rest ? (chordRest.measureRest ? '' : 'Pause') : (selected ? [selected] : [...chordRest.notes].reverse()).map(n => noteName(n.pitch, n.tpc)).join(' ')
 			parts.push(`<b>${escapeHtml([notes, length].filter(Boolean).join(' · '))}</b>`)

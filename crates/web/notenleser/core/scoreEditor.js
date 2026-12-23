@@ -525,11 +525,11 @@ export class ScoreEditor {
 	// ---- durations ----------------------------------------------------------------------------------------
 
 	/** The chords, rests, gaps and tuplets of a voice with their start and length in the measure. */
-	voiceItems(voiceElement, measureLength) {
+	voiceItems(voiceElement, measureLength, elements = kids(voiceElement)) {
 		const items = []
 		let position = new Frac(0)
 		const ratios = []
-		for (const element of kids(voiceElement)) {
+		for (const element of elements) {
 			const item = { element, start: position, length: new Frac(0), tuplet: ratios.length > 0 }
 			switch (element.tagName) {
 			case 'location': item.length = Frac.parse(textOf(element, 'fractions')); break
@@ -569,9 +569,9 @@ export class ScoreEditor {
 	}
 
 	/** Inserts rests for a gap after an element (in order). */
-	insertRests(after, start, length, measureLength) {
+	insertRests(after, start, length, measureLength, inTuplet = false) {
 		let reference = after
-		if (start.isZero() && length.cmp(measureLength) === 0) {
+		if (!inTuplet && start.isZero() && length.cmp(measureLength) === 0) {
 			const rest = create(this.xml, 'Rest', [['durationType', 'measure'], ['duration', measureLength.toString()]])
 			insertAfter(reference, rest)
 			return [rest]
@@ -594,54 +594,190 @@ export class ScoreEditor {
 	}
 
 	/**
-	 * Gives a chord or rest another length inside its measure. Shorter: rests fill the gap. Longer: the
-	 * following chords and rests of the voice make room; what is left of the last one becomes rests.
+	 * Gives a chord or rest another length. Shorter: rests fill the gap. Longer: the following chords and rests
+	 * of the voice make room; what is left of the last one becomes rests. Over a barline a note goes on tied in
+	 * the next measures. Inside a tuplet the length changes within the tuplet.
 	 */
 	setDuration(locator, value, dots) {
 		this.change(() => {
 			const chordRest = this.resolve(locator)
 			if (!chordRest) throw new EditError('Nichts ausgewählt')
-			if (chordRest.tuplet) throw new EditError('Die Länge von Noten in Triolen lässt sich hier nicht ändern')
 			const element = chordRest.element
 			const voiceElement = element.parentNode
 			const measureLength = this.measureLength(chordRest.measureIndex)
-			const items = this.voiceItems(voiceElement, measureLength)
-			const index = items.findIndex(item => item.element === element)
-			const { start, length: oldLength } = items[index]
 			const newLength = Frac.duration(value, dots)
-			if (start.add(newLength).cmp(measureLength) > 0) throw new EditError('Diese Länge passt nicht mehr in den Takt')
+			const tuplet = this.tupletOf(element)
+			const items = tuplet ? tuplet.items : this.voiceItems(voiceElement, measureLength)
+			const space = tuplet ? tuplet.length : measureLength
+			const { start, length: oldLength } = items.find(item => item.element === element)
 			if (newLength.cmp(oldLength) === 0 && textOf(element, 'durationType') !== 'measure') return false
-			setDurationElements(element, value, dots)
 			const end = start.add(newLength)
-			if (newLength.cmp(oldLength) < 0) {
-				this.insertRests(element, end, oldLength.sub(newLength), measureLength)
+			// The note now ends elsewhere, so it is no longer tied to the next one.
+			for (const note of kids(element, 'Note')) for (const s of kids(note, 'Spanner')) if (s.getAttribute('type') === 'Tie' && kid(s, 'next')) detach(s)
+			if (end.cmp(space) <= 0) {
+				setDurationElements(element, value, dots)
+				if (newLength.cmp(oldLength) < 0) this.insertRests(element, end, oldLength.sub(newLength), measureLength, !!tuplet)
+				else this.makeRoom(items, start.add(oldLength), end, element, measureLength, !!tuplet)
 				return true
 			}
-			let covered = start.add(oldLength)
-			const remove = []
-			for (let i = index + 1; i < items.length && covered.cmp(end) < 0; i++) {
-				const item = items[i]
-				const tag = item.element.tagName
-				if (tag === 'Tuplet' || item.tuplet) throw new EditError('Eine Triole steht im Weg')
-				if (tag === 'Chord' && isGrace(item.element)) { remove.push(item.element); continue }
-				if (tag === 'Chord' || tag === 'Rest' || tag === 'location') {
-					remove.push(item.element)
-					covered = covered.add(item.length)
-				}
+			if (tuplet) throw new EditError('Diese Länge passt nicht mehr in die Triole')
+			// Over the barline: this measure to its end, then the start of the following ones.
+			const cuts = [{ measure: chordRest.measureIndex, length: measureLength.sub(start) }]
+			for (let left = end.sub(measureLength), m = chordRest.measureIndex + 1; !left.isZero(); m++) {
+				if (m >= this.score.measures.length) throw new EditError('Danach kommt kein Takt mehr. Mit „+ Takt“ lässt sich einer anfügen.')
+				const next = this.measureLength(m)
+				const length = left.cmp(next) < 0 ? left : next
+				cuts.push({ measure: m, length })
+				left = left.sub(length)
 			}
-			// Grace notes before the next remaining chord belong to the removed one only if nothing follows.
-			for (const e of remove) {
-				if (isGrace(e)) {
-					let next = e.nextSibling
-					while (next && (next.nodeType !== ELEMENT_NODE || isGrace(next))) next = next.nextSibling
-					if (next && !remove.includes(next)) continue
+			this.makeRoom(items, start.add(oldLength), measureLength, element, measureLength, false)
+			const values = cuts.map(cut => (chordRest.rest ? [] : notesFor(cut.length)))
+			const parts = chordRest.rest ? [] : this.tieParts(element, values.flat())
+			let used = 0
+			cuts.forEach((cut, i) => {
+				let own = parts.slice(used, used += values[i].length)
+				if (i === 0) {
+					if (chordRest.rest) {
+						const rests = restsFor(start, cut.length)
+						setDurationElements(element, rests[0].value, rests[0].dots)
+						own = [element, ...rests.slice(1).map(r => this.restElement(r.value, r.dots))]
+					}
+					for (let k = 1; k < own.length; k++) insertAfter(own[k - 1], own[k])
+					return
 				}
-				detach(e)
-			}
-			if (covered.cmp(end) > 0) this.insertRests(element, end, covered.sub(end), measureLength)
+				if (chordRest.rest) own = restsFor(new Frac(0), cut.length).map(r => this.restElement(r.value, r.dots))
+				const voice = this.voiceElement(chordRest.staff, cut.measure, chordRest.voice, true)
+				const length = this.measureLength(cut.measure)
+				const nextItems = this.voiceItems(voice, length)
+				const first = nextItems.find(item => ['Chord', 'Rest', 'location', 'Tuplet', 'BarLine'].includes(item.element.tagName))
+				for (const e of own) voice.insertBefore(e, first ? first.element : null)
+				const lastOwn = own[own.length - 1]
+				const filled = nextItems.some(item => !item.length.isZero())
+				if (filled) this.makeRoom(nextItems, new Frac(0), cut.length, lastOwn, length, false)
+				else if (cut.length.cmp(length) < 0) this.insertRests(lastOwn, cut.length, length.sub(cut.length), length)
+			})
 			return true
 		})
 		return locator
+	}
+
+	/**
+	 * Removes what starts from a position (covered) up to an end in a voice or tuplet, for the element that now
+	 * lasts until there; what the last one lasted longer becomes rests behind that element.
+	 */
+	makeRoom(items, covered, end, element, measureLength, inTuplet) {
+		const remove = []
+		const from = covered
+		for (let i = items.findIndex(item => item.element === element) + 1; i < items.length && covered.cmp(end) < 0; i++) {
+			const item = items[i]
+			const tag = item.element.tagName
+			if (item.start.cmp(from) < 0) continue
+			if (tag === 'Tuplet' || item.tuplet) {
+				// A tuplet goes as a whole.
+				const last = items.findIndex((other, k) => k > i && other.element.tagName === 'endTuplet' && !(items[k + 1] && items[k + 1].tuplet))
+				const group = items.slice(i, last + 1)
+				const length = group.reduce((sum, g) => sum.add(g.length), new Frac(0))
+				if (last < 0 || covered.add(length).cmp(end) > 0) throw new EditError('Eine Triole steht im Weg')
+				remove.push(...group.map(g => g.element))
+				covered = covered.add(length)
+				i = last
+				continue
+			}
+			if (tag === 'Chord' && isGrace(item.element)) { remove.push(item.element); continue }
+			if (tag === 'Chord' || tag === 'Rest' || tag === 'location') {
+				remove.push(item.element)
+				covered = covered.add(item.length)
+			}
+		}
+		// Grace notes before the next remaining chord belong to the removed one only if nothing follows.
+		for (const e of remove) {
+			if (e.tagName === 'Chord' && isGrace(e)) {
+				let next = e.nextSibling
+				while (next && (next.nodeType !== ELEMENT_NODE || isGrace(next))) next = next.nextSibling
+				if (next && !remove.includes(next)) continue
+			}
+			detach(e)
+		}
+		if (covered.cmp(end) > 0) this.insertRests(element, end, covered.sub(end), measureLength, inTuplet)
+	}
+
+	// ---- tuplets ------------------------------------------------------------------------------------------
+
+	/**
+	 * The innermost tuplet around a chord or rest: {start, end: its <Tuplet> and <endTuplet>, items: what is
+	 * inside with written positions, length: the written length inside, sounding: how long it lasts}, or null.
+	 */
+	tupletOf(element) {
+		let depth = 0, start = element.previousSibling
+		for (; start; start = start.previousSibling) {
+			if (start.nodeType !== ELEMENT_NODE) continue
+			if (start.tagName === 'endTuplet') depth++
+			else if (start.tagName === 'Tuplet' && depth-- === 0) break
+		}
+		if (!start) return null
+		const inner = []
+		depth = 0
+		let end = start.nextSibling
+		for (; end; end = end.nextSibling) {
+			if (end.nodeType !== ELEMENT_NODE) continue
+			if (end.tagName === 'Tuplet') depth++
+			else if (end.tagName === 'endTuplet' && depth-- === 0) break
+			inner.push(end)
+		}
+		const items = this.voiceItems(null, new Frac(1), inner)
+		const length = items.reduce((sum, item) => sum.add(item.length), new Frac(0))
+		const ratio = new Frac(parseInt(textOf(start, 'normalNotes'), 10) || 2, parseInt(textOf(start, 'actualNotes'), 10) || 3)
+		return { start, end, items, length, sounding: length.mul(ratio) }
+	}
+
+	/**
+	 * Makes a note or rest into a tuplet of the same total length: three in the time of two, for dotted lengths
+	 * two in the time of three. The note becomes the first one, rests follow. In a tuplet: dissolves it, its
+	 * first note or rest gets the whole length.
+	 */
+	toggleTuplet(locator) {
+		let first = null
+		this.change(() => {
+			const chordRest = this.resolve(locator)
+			if (!chordRest) throw new EditError('Nichts ausgewählt')
+			let element = chordRest.element
+			const tuplet = this.tupletOf(element)
+			if (tuplet) {
+				first = tuplet.items.map(i => i.element).find(e => (e.tagName === 'Chord' || e.tagName === 'Rest') && !isGrace(e))
+				const values = durationFor(tuplet.sounding)
+				if (!first || !values) throw new EditError('Diese Triole lässt sich nicht auflösen')
+				for (const { element: e } of tuplet.items) {
+					if (e === first) continue
+					if (['Tuplet', 'endTuplet', 'location', 'Rest'].includes(e.tagName) || (e.tagName === 'Chord' && !(isGrace(e) && precedes(e, first)))) detach(e)
+				}
+				for (const note of kids(first, 'Note')) for (const s of kids(note, 'Spanner')) if (s.getAttribute('type') === 'Tie' && kid(s, 'next')) detach(s)
+				setDurationElements(first, values.value, values.dots)
+				detach(tuplet.start)
+				detach(tuplet.end)
+				return true
+			}
+			if (chordRest.measureRest) element = this.splitMeasureRest(chordRest)
+			const value = valueOf(element), dots = parseInt(textOf(element, 'dots'), 10) || 0
+			if (dots > 1) throw new EditError('Aus einer doppelt punktierten Note lässt sich keine Triole machen')
+			const [actual, normal] = dots === 1 ? [2, 3] : [3, 2]
+			const base = value === 0 ? 1 : value * 2
+			const type = DURATION_TYPES.find(([, v]) => v === base)
+			if (!type || base > 64) throw new EditError('Diese Note ist für eine Triole zu kurz')
+			for (const note of kids(element, 'Note')) for (const s of kids(note, 'Spanner')) if (s.getAttribute('type') === 'Tie' && kid(s, 'next')) detach(s)
+			const start = create(this.xml, 'Tuplet', [['normalNotes', normal], ['actualNotes', actual], ['baseNote', type[0]]])
+			appendAll(start, create(this.xml, 'Number', [['style', 'tuplet'], ['text', actual]]))
+			// Grace notes of the first note stand inside, directly before it.
+			let before = element
+			for (let e = element.previousSibling; e && (e.nodeType !== ELEMENT_NODE || (e.tagName === 'Chord' && isGrace(e))); e = e.previousSibling) if (e.nodeType === ELEMENT_NODE) before = e
+			element.parentNode.insertBefore(start, before)
+			setDurationElements(element, base, 0)
+			let last = element
+			for (let i = 1; i < actual; i++) { const rest = this.restElement(base, 0); insertAfter(last, rest); last = rest }
+			insertAfter(last, this.xml.createElement('endTuplet'))
+			first = element
+			return true
+		})
+		return first ? this.locatorOfElement(locator, first) : locator
 	}
 
 	toggleDot(locator) {
@@ -1624,6 +1760,12 @@ export function parseSyllables(input) {
 		})
 	}
 	return result
+}
+
+/** Whether a sibling stands before another one. */
+function precedes(element, other) {
+	for (let e = element.nextSibling; e; e = e.nextSibling) if (e === other) return true
+	return false
 }
 
 function noteOwner(spanner) {
