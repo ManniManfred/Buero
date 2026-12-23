@@ -31,4 +31,12 @@ libc = "0.2"
 # Sync-Ordner wie OneDrive/Nextcloud (Cloud Files API)
 cloud-filter = "0.0.7"
 # Verzeichnisse samt Platzhalter-Status auflisten (dieselbe Fassung wie cloud-filter)
-windows = { version = "0.62", features = ["Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows = { version = "0.62", features = ["Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell"] }
+# Logo des Servers als Ordnersymbol (.ico)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico"] }
+resvg = { version = "0.45", default-features = false }
+
+[dev-dependencies]
+# Für die Tests der Symbol-Umwandlung auch unter Linux
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico"] }
+resvg = { version = "0.45", default-features = false }

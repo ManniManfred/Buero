@@ -65,6 +65,15 @@ pub struct Client {
 
 type Resp = ureq::http::Response<ureq::Body>;
 
+/// Eigenes Logo eines Servers
+pub struct Logo {
+    pub bytes: Vec<u8>,
+    /// Dateiendung nach Bildformat (`png`, `svg`, `jpg`, `gif`, `webp`)
+    pub ext: &'static str,
+    /// Stand (ändert sich mit jedem neuen Logo)
+    pub version: i64,
+}
+
 impl Client {
     pub fn new(base: &str, token: Option<String>) -> Self {
         let builder = ureq::Agent::config_builder();
@@ -137,9 +146,9 @@ impl Client {
         Ok(self.token.is_some() && s.auth_required && s.authenticated)
     }
 
-    /// Eigenes Logo des Servers (Einstellungen → Erscheinungsbild) samt
-    /// Dateiendung; `None`, wenn keins eingestellt ist
-    pub fn branding_logo(&self) -> ApiResult<Option<(Vec<u8>, &'static str)>> {
+    /// Eigenes Logo des Servers (Einstellungen → Erscheinungsbild); `None`,
+    /// wenn keins eingestellt ist
+    pub fn branding_logo(&self) -> ApiResult<Option<Logo>> {
         let b: shared::Branding = self.get("/api/public/branding")?;
         let Some(v) = b.logo else { return Ok(None) };
         let mut r = Self::check(self.agent.get(&self.url(&format!("/api/public/branding/logo?v={v}"))).call())?;
@@ -156,7 +165,7 @@ impl Client {
             .limit(4 * 1024 * 1024)
             .read_to_vec()
             .map_err(|e| ApiError { status: None, message: format!("Ungültige Antwort: {e}") })?;
-        Ok(Some((bytes, ext)))
+        Ok(Some(Logo { bytes, ext, version: v }))
     }
 
     pub fn collections(&self) -> ApiResult<Vec<Collection>> {

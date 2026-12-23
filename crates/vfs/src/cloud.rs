@@ -149,44 +149,182 @@ pub fn unregister(profile: u32, collection: Option<i64>) -> Result<(), String> {
     Ok(())
 }
 
+/// Name der Datei, aus der Explorer das Symbol eines Ordners liest
+const DESKTOP_INI: &str = "desktop.ini";
+/// Kennzeichen der eigenen `desktop.ini` (nur die wird wieder entfernt)
+const ICON_PREFIX: &str = "ordnersymbol-";
+
+/// Ordnersymbol des Sync-Ordners: das eigene Logo des Servers, als `.ico` im
+/// Zwischenspeicher. Der Dateiname enthält den Stand des Logos, damit
+/// Explorer ein neues nicht aus seinem Symbol-Zwischenspeicher übergeht.
+/// `None`: kein eigenes Logo (bzw. nicht zu laden), dann das Büro-Symbol.
+pub fn folder_icon(client: &Client, cache: &Path) -> Option<PathBuf> {
+    let old = |keep: Option<&Path>| {
+        for e in fs::read_dir(cache).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with(ICON_PREFIX) && n.ends_with(".ico") && Some(e.path().as_path()) != keep {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    };
+    let logo = match client.branding_logo() {
+        Ok(Some(l)) => l,
+        Ok(None) => {
+            old(None);
+            return None;
+        }
+        Err(e) => {
+            log::warn!("Logo für das Ordnersymbol: {}", e.message);
+            return None;
+        }
+    };
+    let path = cache.join(format!("{ICON_PREFIX}{}.ico", logo.version));
+    if !path.exists() {
+        let ico = match crate::icon::to_ico(&logo.bytes, logo.ext) {
+            Ok(i) => i,
+            Err(e) => {
+                log::warn!("Logo als Ordnersymbol: {e}");
+                return None;
+            }
+        };
+        if let Err(e) = fs::create_dir_all(cache).and_then(|_| fs::write(&path, ico)) {
+            log::warn!("Ordnersymbol speichern: {e}");
+            return None;
+        }
+    }
+    old(Some(&path));
+    Some(path)
+}
+
+/// Symbol-Angabe für die Anmeldung bzw. `desktop.ini` (Datei und Index)
+fn icon_resource(icon: Option<&Path>) -> String {
+    match icon {
+        Some(p) => format!("{},0", p.display()),
+        None => std::env::current_exe()
+            .map(|p| format!("{},0", p.display()))
+            .unwrap_or_else(|_| "%SystemRoot%\\system32\\imageres.dll,-1043".into()),
+    }
+}
+
+fn attributes(path: &Path) -> Option<u32> {
+    use windows::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
+    let a = unsafe { GetFileAttributesW(&windows::core::HSTRING::from(path)) };
+    (a != INVALID_FILE_ATTRIBUTES).then_some(a)
+}
+
+fn set_attributes(path: &Path, attrs: u32) -> std::io::Result<()> {
+    use windows::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_FLAGS_AND_ATTRIBUTES};
+    unsafe { SetFileAttributesW(&windows::core::HSTRING::from(path), FILE_FLAGS_AND_ATTRIBUTES(attrs)) }.map_err(win)
+}
+
+/// Symbol auch in der Ordneransicht (nicht nur links in der Navigation): eine
+/// versteckte `desktop.ini` im Sync-Ordner, der dafür schreibgeschützt markiert
+/// wird (so verlangt es Explorer). Sie wird nie hochgeladen ([`is_temp`]).
+/// Ohne eigenes Logo wird eine früher angelegte wieder entfernt.
+fn update_desktop_ini(root: &Path, icon: Option<&Path>) {
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM,
+    };
+    let ini = root.join(DESKTOP_INI);
+    let current = fs::read(&ini).ok();
+    let ours = current.as_deref().is_some_and(|b| {
+        let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        String::from_utf16_lossy(&units).contains(ICON_PREFIX)
+    });
+    let wanted = icon.map(|p| {
+        // UTF-16 mit BOM: Pfade mit Umlauten (z. B. im Benutzernamen)
+        let text = format!("[.ShellClassInfo]\r\nIconResource={}\r\n", icon_resource(Some(p)));
+        let mut b = vec![0xFF, 0xFE];
+        b.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        b
+    });
+    let res = match &wanted {
+        Some(b) if current.as_ref() == Some(b) => return,
+        // Eine fremde desktop.ini (selbst angelegt) bleibt
+        Some(_) if current.is_some() && !ours => return,
+        Some(b) => (|| {
+            // Versteckte Systemdateien lassen sich nicht überschreiben
+            if current.is_some() {
+                set_attributes(&ini, FILE_ATTRIBUTE_NORMAL.0)?;
+            }
+            fs::write(&ini, b)?;
+            set_attributes(&ini, (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM).0)?;
+            let dir = attributes(root).unwrap_or(0);
+            set_attributes(root, dir | FILE_ATTRIBUTE_READONLY.0)
+        })(),
+        None if ours => (|| {
+            set_attributes(&ini, FILE_ATTRIBUTE_NORMAL.0)?;
+            fs::remove_file(&ini)?;
+            let dir = attributes(root).unwrap_or(0);
+            set_attributes(root, dir & !FILE_ATTRIBUTE_READONLY.0)
+        })(),
+        None => return,
+    };
+    if let Err(e) = res {
+        log::warn!("Ordnersymbol in {}: {e}", ini.display());
+    }
+    // Explorer soll das Symbol gleich neu lesen
+    use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_UPDATEDIR, SHCNF_PATHW};
+    let wide = windows::core::HSTRING::from(root);
+    unsafe { SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, Some(wide.as_ptr().cast()), None) };
+}
+
 /// Ordner bei Windows anmelden. `true`: neu angemeldet (Index verwerfen).
-fn register(root: &Path, server: &str, profile: u32, collection: Option<i64>, display: &str) -> Result<bool, String> {
+fn register(
+    root: &Path,
+    server: &str,
+    profile: u32,
+    collection: Option<i64>,
+    display: &str,
+    icon: Option<&Path>,
+) -> Result<bool, String> {
     let id = sync_root_id(profile, collection)?;
     let blob = match collection {
         Some(c) => format!("{server}#{c}"),
         None => server.to_string(),
     };
+    let icon = icon_resource(icon);
+    let info_for = || {
+        SyncRootInfo::default()
+            .with_display_name(display)
+            .with_hydration_type(HydrationType::Full)
+            .with_hydration_policy(HydrationPolicy::AutoDehydrationAllowed)
+            .with_allow_pinning(true)
+            .with_population_type(PopulationType::AlwaysFull)
+            .with_icon(&icon)
+            .with_version(env!("CARGO_PKG_VERSION"))
+            .with_blob(blob.as_bytes())
+            .with_path(root)
+            .map_err(text)
+    };
     if id.is_registered().unwrap_or(false) {
         let info = id.info().map_err(text)?;
         let same_path = canonical(&info.path()).ok().as_deref() == Some(root);
         if same_path && info.blob() == blob.as_bytes() {
+            if info.icon() != std::ffi::OsStr::new(&icon) {
+                // Nur das Symbol ist neu: erneutes Anmelden ändert die
+                // bestehende Anmeldung, Platzhalter und Index bleiben
+                if let Err(e) = info_for().and_then(|i| id.register(i).map_err(text)) {
+                    log::warn!("Symbol des Sync-Ordners ändern: {e}");
+                }
+            }
             return Ok(false);
         }
         // Anderer Ordner oder anderer Server: alte Anmeldung lösen (nur online
         // vorhandene Platzhalter verschwinden, geladene Dateien bleiben)
         id.unregister().map_err(|e| format!("Bisherigen Sync-Ordner lösen: {e}"))?;
     }
-    if fs::read_dir(root).map(|mut d| d.next().is_some()).unwrap_or(false) {
+    // Die eigene desktop.ini (Ordnersymbol) zählt nicht
+    let not_empty = fs::read_dir(root)
+        .map(|d| d.flatten().any(|e| !e.file_name().eq_ignore_ascii_case(DESKTOP_INI)))
+        .unwrap_or(false);
+    if not_empty {
         return Err(format!(
             "Der Ordner „{}“ ist nicht leer. Bitte einen neuen oder leeren Ordner wählen.",
             root.display()
         ));
     }
-    let icon = std::env::current_exe()
-        .map(|p| format!("{},0", p.display()))
-        .unwrap_or_else(|_| "%SystemRoot%\\system32\\imageres.dll,-1043".into());
-    let info = SyncRootInfo::default()
-        .with_display_name(display)
-        .with_hydration_type(HydrationType::Full)
-        .with_hydration_policy(HydrationPolicy::AutoDehydrationAllowed)
-        .with_allow_pinning(true)
-        .with_population_type(PopulationType::AlwaysFull)
-        .with_icon(icon)
-        .with_version(env!("CARGO_PKG_VERSION"))
-        .with_blob(blob.as_bytes())
-        .with_path(root)
-        .map_err(text)?;
-    id.register(info).map_err(|e| format!("Sync-Ordner bei Windows anmelden: {e}"))?;
+    id.register(info_for()?).map_err(|e| format!("Sync-Ordner bei Windows anmelden: {e}"))?;
     Ok(true)
 }
 
@@ -220,6 +358,7 @@ impl Drop for Mount {
 /// Sync-Ordner verbinden. `collection`: zugeordnete Sammlung (`None`: alle
 /// Sammlungen samt Eingang), `name`: ihr Name für den Explorer. `server`: Adresse
 /// für die Anmeldung bei Windows; eine andere als bisher heißt anderer Server.
+#[allow(clippy::too_many_arguments)]
 pub fn mount(
     client: Client,
     server: &str,
@@ -228,6 +367,7 @@ pub fn mount(
     cache: &Path,
     collection: Option<(i64, String)>,
     log: SharedLog,
+    icon: Option<&Path>,
 ) -> Result<Mount, String> {
     check_available()?;
     fs::create_dir_all(root).map_err(|e| format!("Ordner „{}“ anlegen: {e}", root.display()))?;
@@ -239,7 +379,8 @@ pub fn mount(
         display.push_str(part);
     }
     let coll = collection.as_ref().map(|(c, _)| *c);
-    let fresh = register(&root, server, profile.id, coll, &display)?;
+    let fresh = register(&root, server, profile.id, coll, &display, icon)?;
+    update_desktop_ini(&root, icon);
     let docs = cache.join("docs");
     let uploads = cache.join("upload");
     for d in [&docs, &uploads] {

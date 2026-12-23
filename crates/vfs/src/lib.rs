@@ -21,6 +21,8 @@ pub mod sync;
 
 #[cfg(windows)]
 mod cloud;
+#[cfg(any(windows, test))]
+mod icon;
 #[cfg(windows)]
 mod list;
 #[cfg(target_os = "linux")]
@@ -278,7 +280,8 @@ pub fn mount(o: Options) -> Result<Drive, String> {
             });
             let name = o.collection.as_ref().map(|(_, n)| n.clone()).unwrap_or_else(|| "Alle Sammlungen".into());
             let log = activity::ActivityLog::new(log_name(&o.profile, &name), Some(log_file(&o.cache_dir)));
-            let mount = cloud::mount(client, o.profile.origin.as_deref().unwrap_or(&o.server), &o.profile, &o.mount_point, &cache, o.collection, log.clone())?;
+            let icon = cloud::folder_icon(&client, &cache);
+            let mount = cloud::mount(client, o.profile.origin.as_deref().unwrap_or(&o.server), &o.profile, &o.mount_point, &cache, o.collection, log.clone(), icon.as_deref())?;
             return Ok(Drive {
                 mode: o.mode,
                 collection: coll,
@@ -330,7 +333,7 @@ fn folder_icon(client: &client::Client, cache: &Path) -> Option<Vec<u8>> {
             }
         }
     };
-    let (bytes, ext) = match client.branding_logo() {
+    let client::Logo { bytes, ext, .. } = match client.branding_logo() {
         Ok(Some(l)) => l,
         Ok(None) => {
             old(None);
