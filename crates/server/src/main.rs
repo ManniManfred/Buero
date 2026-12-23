@@ -13,6 +13,7 @@ mod email;
 mod error;
 mod extract;
 mod mail;
+mod musescore;
 mod preview;
 mod search;
 mod security;

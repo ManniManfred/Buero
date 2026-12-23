@@ -7,6 +7,7 @@
 //! * Bilder: OCR mit `tesseract`
 //! * Office (docx, pptx, odt, odp): XML aus dem ZIP-Container
 //! * Tabellen (xlsx, xls, ods): `calamine`
+//! * MuseScore (mscz, mscx): Titel, Texte und Liedtext, siehe [`crate::musescore`]
 //! * Text, Markdown, HTML, CSV, …: direkt
 
 use std::io::Read;
@@ -71,6 +72,17 @@ pub async fn extract(path: &Path, ext: &str, opts: &ExtractOptions) -> Result<Ex
                 spreadsheet(&p)
             })
             .await??
+        }
+        "mscz" => blocking_zip(path, musescore_zip).await?,
+        "mscx" => {
+            let p = path.to_path_buf();
+            let text = tokio::task::spawn_blocking(move || {
+                let mut xml = String::new();
+                std::fs::File::open(&p)?.take(ZIP_MAX_ENTRY).read_to_string(&mut xml)?;
+                crate::musescore::text(&xml)
+            })
+            .await??;
+            Extracted { text, page_count: None }
         }
         "html" | "htm" => Extracted { text: strip_html(&read_text(path).await?), page_count: None },
         "rtf" => Extracted { text: strip_rtf(&read_text(path).await?), page_count: None },
@@ -253,7 +265,7 @@ where
     let p = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
         let file = std::io::BufReader::new(std::fs::File::open(&p)?);
-        let mut z = zip::ZipArchive::new(file).context("Ungültige Office-Datei")?;
+        let mut z = zip::ZipArchive::new(file).context("Ungültige Datei (kein lesbares ZIP-Archiv)")?;
         check_zip(&mut z)?;
         Ok(Extracted { text: f(&mut z)?, page_count: None })
     })
@@ -314,6 +326,29 @@ fn zip_xml(z: &mut Zip, exact: &[&str], prefix: &str) -> Result<String> {
         }
     }
     Ok(text)
+}
+
+/// Partitur aus einem MuseScore-Archiv. Neben ihr können dort die
+/// Einzelstimmen liegen (`Excerpts/…`), die nur Teile davon wiederholen.
+fn musescore_zip(z: &mut Zip) -> Result<String> {
+    let mut read = |name: &str| -> Result<String> {
+        let mut xml = String::new();
+        z.by_name(name)?.take(ZIP_MAX_ENTRY).read_to_string(&mut xml)?;
+        Ok(xml)
+    };
+    let listed = read("META-INF/container.xml").ok().and_then(|c| crate::musescore::score_path(&c));
+    if let Some(xml) = listed.and_then(|p| read(&p).ok()) {
+        return crate::musescore::text(&xml);
+    }
+    let name = z
+        .file_names()
+        .filter(|n| n.to_ascii_lowercase().ends_with(".mscx"))
+        .min_by_key(|n| n.matches('/').count())
+        .map(str::to_string)
+        .context("Im MuseScore-Archiv fehlt die Partitur")?;
+    let mut xml = String::new();
+    z.by_name(&name)?.take(ZIP_MAX_ENTRY).read_to_string(&mut xml)?;
+    crate::musescore::text(&xml)
 }
 
 fn xml_text(xml: &str, out: &mut String) {
@@ -574,6 +609,42 @@ mod tests {
         assert!(t.contains("Hallo"));
         assert!(t.contains("Welt ä"));
         assert!(!t.contains("Arial"));
+    }
+
+    #[tokio::test]
+    async fn musescore() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("buero-mscz-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let opts = ExtractOptions { ocr: false, ocr_lang: String::new(), tmp_dir: dir.clone(), ocr_max_pages: 1 };
+        let score = |t: &str| {
+            format!("<museScore><Score><Staff id=\"1\"><VBox><Text><text>{t}</text></Text></VBox></Staff></Score></museScore>")
+        };
+        let container = r#"<container><rootfiles><rootfile full-path="Lied.mscx"/></rootfiles></container>"#;
+        for with_container in [true, false] {
+            let path = dir.join("lied");
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            let mut add = |name: &str, data: &str| {
+                z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(data.as_bytes()).unwrap();
+            };
+            add("Excerpts/1/1.mscx", &score("Einzelstimme"));
+            add("Lied.mscx", &score("Fuchs tot"));
+            if with_container {
+                add("META-INF/container.xml", container);
+            }
+            z.finish().unwrap();
+            assert_eq!(extract(&path, "mscz", &opts).await.unwrap().text, "Fuchs tot");
+        }
+        let plain = dir.join("plain");
+        std::fs::write(&plain, score("Hase tot")).unwrap();
+        assert_eq!(extract(&plain, "mscx", &opts).await.unwrap().text, "Hase tot");
+        assert!(extract(&plain, "mscz", &opts).await.is_err());
+        // Echte Dateien von Hand prüfen: BUERO_TEST_MSCZ=/pfad/zur/datei.mscz
+        if let Ok(p) = std::env::var("BUERO_TEST_MSCZ") {
+            println!("{}", extract(Path::new(&p), "mscz", &opts).await.unwrap().text);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

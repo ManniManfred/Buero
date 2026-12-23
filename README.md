@@ -59,6 +59,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
     (Tesseract, Deutsch + Englisch)
   - Word (`.docx`), PowerPoint (`.pptx`), OpenDocument (`.odt`, `.odp`)
   - Excel / Tabellen (`.xlsx`, `.xls`, `.ods`)
+  - MuseScore (`.mscz`, `.mscx`): Titel, Komponist und weitere Angaben, Texte in
+    den Noten, Instrumente und Liedtext (Silben zu Wörtern zusammengesetzt)
   - Markdown, Text, CSV, HTML, RTF, JSON, …
 - **Suche** (Tantivy, typischerweise wenige Millisekunden):
   - Suche während der Eingabe (letztes Wort als Wortanfang)
