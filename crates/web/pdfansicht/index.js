@@ -519,6 +519,8 @@ class PdfView {
 			this.zoom = 1
 			this.track.classList.remove('pv-anim')
 			this.track.style.transform = 'translateX(0px)'
+			// sonst gleitet die alte Seite beim Umordnen sichtbar ein zweites Mal hinaus
+			for (const p of this.pages.values()) p.el.classList.remove('pv-anim')
 			rememberPage(this.key, i)
 			if (this.overview) this.markOverview()
 			this.layout(true)
