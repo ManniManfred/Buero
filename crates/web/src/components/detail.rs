@@ -234,6 +234,34 @@ fn DetailBody(
         }
     };
 
+    // Vollbild: eigene Ansicht, wo es eine gibt (Diashow, Noten, PDF), sonst die Vorschau
+    let full = RwSignal::new(false);
+    let frame = NodeRef::<leptos::html::Div>::new();
+    let is_media = crate::components::diashow::is_media(&kind);
+    let is_score = crate::components::notenleser::is_score(&s.original_filename);
+    let has_preview = previewable || is_pdf || matches!(kind.as_str(), "email" | "audio" | "markdown");
+    let show_full = move |_| {
+        if tab.get_untracked() != "text" {
+            if is_media {
+                c.diashow_play.set(false);
+                c.diashow.set(Some(id));
+                return;
+            }
+            if is_score {
+                c.noten.set(Some(id));
+                return;
+            }
+            if frame.get_untracked().is_some_and(|el| crate::js::pdf_full(&el)) {
+                return;
+            }
+            // Ohne Vorschau: der erkannte Text
+            if !has_preview && !(office_preview && c.features.get_untracked().office) {
+                tab.set("text");
+            }
+        }
+        full.set(true);
+    };
+
     let open_url = file_url.clone();
     let open_doc = s.clone();
     let ext =shared::extension_of(&s.original_filename).to_ascii_lowercase();
@@ -371,8 +399,13 @@ fn DetailBody(
             <button class:active=move || tab.get() == "text" on:click=move |_| tab.set("text")>
                 {format!("Text ({} Zeichen)", d.content_length)}
             </button>
+            <button class="tab-full" title="Dokument im Vollbild zeigen" on:click=show_full>
+                <Icon name="fullscreen" class="sm" />"Vollbild"
+            </button>
         </div>
-        <div class="preview-wrap">{preview}</div>
+        <crate::components::vollbild::PreviewFrame title=s.title.clone() class="preview-wrap" full=full node_ref=frame>
+            {preview}
+        </crate::components::vollbild::PreviewFrame>
 
         <div class="fields">
             <label>"Dokumentdatum"

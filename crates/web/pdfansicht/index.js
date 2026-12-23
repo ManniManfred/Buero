@@ -159,6 +159,8 @@ class PdfView {
 		this.listen(this.bar, 'pointerdown', () => this.showControls(true))
 		this.listen(this.top, 'pointerdown', () => this.showControls(true))
 		this.listen(window, 'keydown', (e) => this.full && this.key_(e), { capture: true })
+		// Vollbild-Knopf außerhalb der Ansicht (js.rs, pdf_full)
+		this.listen(root, 'pv-vollbild', () => this.setFull(true))
 		this.listen(document, 'fullscreenchange', () => this.fullscreenChanged())
 		this.listen(document, 'webkitfullscreenchange', () => this.fullscreenChanged())
 		this.resizer = new ResizeObserver(() => this.resized())

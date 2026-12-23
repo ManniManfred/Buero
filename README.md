@@ -265,6 +265,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Aufziehen mit zwei Fingern, Doppeltippen oder Strg+Mausrad vergrößert,
   Drehen, Seitenübersicht mit Vorschaubildern, Sprung zu einer Seitenzahl; die
   zuletzt gelesene Seite merkt sich der Browser je Dokument.
+- **Vollbild** für jedes Dokument (Knopf über der Vorschau): PDFs in der
+  PDF-Ansicht, Bilder und Videos in der Diashow, MuseScore-Dateien in der
+  Noten-Ansicht, alles Übrige als Vorschau; ohne Vorschau der erkannte Text.
 - **Diashow** für Bilder und Videos (Knopf „Diashow“ über der Liste, in der
   Detailansicht und auf Freigabeseiten): alle Bilder und Videos der angezeigten
   Liste (Sammlung, Suche, Filter, Sortierung) im Vollbild. Wischen, Tippen an den

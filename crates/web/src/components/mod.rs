@@ -31,3 +31,4 @@ pub mod toolbar;
 pub mod tupfer;
 pub mod update;
 pub mod upload;
+pub mod vollbild;

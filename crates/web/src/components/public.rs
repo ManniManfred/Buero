@@ -489,7 +489,17 @@ fn ShareView(
                             download_url=file_url(d.id, "file", "download=1") class="public-preview pdf" />
                     }.into_any()
                 } else {
-                    view! { <iframe class="public-preview" src=url></iframe> }.into_any()
+                    let full = RwSignal::new(false);
+                    view! {
+                        <div class="public-full">
+                            <button title="Dokument im Vollbild zeigen" on:click=move |_| full.set(true)>
+                                <Icon name="fullscreen" />"Vollbild"
+                            </button>
+                        </div>
+                        <crate::components::vollbild::PreviewFrame title=d.title.clone() class="public-frame" full=full>
+                            <iframe class="public-preview" src=url></iframe>
+                        </crate::components::vollbild::PreviewFrame>
+                    }.into_any()
                 })
             })}
 

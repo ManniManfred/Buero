@@ -197,6 +197,67 @@ export function pdf_close(id) {
   }
 }
 
+// Vollbild der PDF-Ansicht innerhalb von el einschalten; false, wenn dort (noch) keine ist
+export function pdf_full(el) {
+  const root = el.querySelector(".pv-root");
+  if (!root) return false;
+  root.dispatchEvent(new Event("pv-vollbild"));
+  return true;
+}
+
+// Vorschaurahmen im Vollbild (components/vollbild.rs). Die Ebene selbst macht die Klasse
+// „full“; dazu kommt das Vollbild des Browsers, wo es geht. onExit: von außen beendet (Esc).
+let frameOff = null;
+
+export function frame_full(el, onExit) {
+  frame_unfull();
+  const current = () => document.fullscreenElement || document.webkitFullscreenElement;
+  const leave = () => {
+    if (current() !== el) return;
+    try {
+      const p = (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+      if (p && p.catch) p.catch(() => {});
+    } catch (e) {}
+  };
+  let active = true;
+  let was = false;
+  const change = () => {
+    const on = current() === el;
+    if (was && !on) { frame_unfull(); onExit(); }
+    was = on;
+  };
+  const key = (e) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    frame_unfull();
+    onExit();
+  };
+  document.addEventListener("fullscreenchange", change);
+  document.addEventListener("webkitfullscreenchange", change);
+  window.addEventListener("keydown", key, true);
+  frameOff = () => {
+    active = false;
+    document.removeEventListener("fullscreenchange", change);
+    document.removeEventListener("webkitfullscreenchange", change);
+    window.removeEventListener("keydown", key, true);
+    leave();
+  };
+  const req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!req) return;
+  try {
+    const p = req.call(el, { navigationUI: "hide" });
+    // Schon wieder beendet, bevor der Browser umgeschaltet hat
+    if (p && p.then) p.then(() => { if (!active) leave(); }, () => {});
+  } catch (e) {}
+}
+
+export function frame_unfull() {
+  const off = frameOff;
+  frameOff = null;
+  if (off) off();
+}
+
 // Diashow (crates/web/diashow/): wird erst beim ersten Öffnen geladen. Nur eine zugleich.
 // itemsJson: [{id, title, kind, url, thumb}]; onChange(id) bei jedem Wechsel.
 let diashowView = null;
@@ -272,6 +333,9 @@ extern "C" {
         on_error: &js_sys::Function,
     ) -> u32;
     pub fn pdf_close(id: u32);
+    pub fn pdf_full(el: &web_sys::Element) -> bool;
+    pub fn frame_full(el: &web_sys::Element, on_exit: &js_sys::Function);
+    pub fn frame_unfull();
     pub fn diashow_open(
         root: &web_sys::Element,
         items_json: &str,
