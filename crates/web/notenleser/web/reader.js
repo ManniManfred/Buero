@@ -1,4 +1,4 @@
-import { MUSIC_FONT, MuseScoreDocument } from '../core/museScoreDocument.js'
+import { MUSIC_FONT, MuseScoreDocument, TEXT_FONT_FAMILY, TEXT_FONT_FILES } from '../core/museScoreDocument.js'
 import { ScoreNavigator } from '../core/navigator.js'
 import { scoreParts } from '../core/performance.js'
 import { AudioPlayer } from './audioPlayer.js'
@@ -1500,11 +1500,17 @@ function createCanvas(width, height) {
 
 let fontPromise = null
 
-/** Loads the Leland music font once; engraving measures and draws with it. */
+/**
+ * Loads the Leland music font once, and MuseScore's text font Edwin from the same folder (texts take as much
+ * room as in MuseScore); engraving measures and draws with them. Without Edwin a similar font is used.
+ */
 function loadMusicFont(url) {
 	if (!fontPromise) {
 		const face = new FontFace(MUSIC_FONT, `url(${url})`)
-		fontPromise = face.load().then(loaded => { document.fonts.add(loaded) }).catch(() => {
+		const texts = TEXT_FONT_FILES.map(([file, style, weight]) =>
+			new FontFace(TEXT_FONT_FAMILY, `url(${new URL(file, url).href})`, { style, weight }).load()
+				.then(loaded => { document.fonts.add(loaded) }).catch(() => {}))
+		fontPromise = Promise.all([face.load().then(loaded => { document.fonts.add(loaded) }), ...texts]).catch(() => {
 			fontPromise = null
 			throw new Error('Notenschrift konnte nicht geladen werden')
 		})

@@ -201,10 +201,18 @@ class Reader {
 		if (bottom >= 0) score.marginBottomMm = bottom * inch
 		const spatium = floatValue(child(style, 'spatium'), floatValue(child(style, 'Spatium'), -1))
 		if (spatium > 0.3) score.spatiumMm = spatium
-		for (const name of ['staffDistance', 'akkoladeDistance', 'minSystemDistance', 'maxSystemDistance']) {
+		for (const name of ['staffDistance', 'akkoladeDistance', 'minSystemDistance', 'maxSystemDistance', 'systemFrameDistance',
+			'frameSystemDistance', 'paddingToNotationAbove', 'paddingToNotationBelow', 'measureSpacing', 'spacingDensity',
+			'minNoteDistance', 'noteBarDistance', 'barNoteDistance', 'minMeasureWidth', 'lastSystemFillLimit', 'titleFontSize',
+			'subTitleFontSize', 'composerFontSize', 'lyricistFontSize', 'lyricsOddFontSize', 'lyricsMinDistance',
+			'lyricsDashMinLength', 'lyricsDashMaxLength', 'lyricsDashPad', 'spreadSystem', 'spreadSquareBracket', 'spreadCurlyBracket',
+			'minSystemSpread', 'maxSystemSpread', 'minStaffSpread', 'maxStaffSpread', 'maxAkkoladeDistance', 'maxPageFillSpread',
+			'staffUpperBorder', 'staffLowerBorder']) {
 			const value = floatValue(child(style, name), -1)
 			if (value >= 0) score[name] = value
 		}
+		if (child(style, 'showHeader') && intValue(child(style, 'showHeader'), 1) === 0) score.showPageNumbers = false
+		if (child(style, 'enableVerticalSpread')) score.enableVerticalSpread = intValue(child(style, 'enableVerticalSpread'), 0) !== 0
 		if (child(style, 'concertPitch')) this.concertPitch = intValue(child(style, 'concertPitch'), 0) !== 0
 		const pageLayout = child(style, 'page-layout')
 		if (pageLayout) {
@@ -229,14 +237,19 @@ class Reader {
 		for (const element of children(staffElement)) {
 			const tag = element.tagName
 			if (tag === 'VBox' || tag === 'TBox') {
-				if (staffIndex === 0 && measureIndex === 0) Object.assign(this.score, readTitleFrame(element, this.score))
+				if (staffIndex === 0 && measureIndex === 0) {
+					const titleFrame = readTitleFrame(element, this.score.titleFrame)
+					titleFrame.isTitle = true
+					this.score.titleFrame = titleFrame
+					for (const key of ['title', 'subtitle', 'composer', 'lyricist']) this.score[key] = titleFrame[key]
+				}
 				else if (measureIndex > 0) {
 					const previous = this.score.measures[measureIndex - 1]
 					applyLayoutBreaks(element, previous)
 					// A frame between measures (e.g. the title of the next piece) always ends the system.
 					previous.lineBreak = true
 					if (staffIndex === 0) {
-						const texts = readTitleFrame(element, frame || { title: '', subtitle: '', composer: '', lyricist: '' })
+						const texts = readTitleFrame(element, frame)
 						if ((texts.title + texts.subtitle + texts.composer + texts.lyricist).trim() !== '') frame = texts
 					}
 				}
@@ -697,24 +710,72 @@ function applyLayoutBreaks(element, measure) {
 		if (type === 'section') {
 			measure.sectionBreak = true
 			measure.startWithMeasureOne = intValue(child(layoutBreak, 'startWithMeasureOne'), 1) !== 0
+			measure.indentNext = intValue(child(layoutBreak, 'firstSystemIndentation'), 1) !== 0
+			measure.longNamesNext = intValue(child(layoutBreak, 'startWithLongNames'), 1) !== 0
 		}
 	}
 }
 
-/** Title, subtitle, composer and lyricist of a frame (VBox), starting from the given values. */
-function readTitleFrame(frame, values) {
-	const result = { title: values.title, subtitle: values.subtitle, composer: values.composer, lyricist: values.lyricist }
+/**
+ * Title, subtitle, composer and lyricist of a frame (VBox), added to an earlier frame (null = none).
+ * lines holds the lines of each text with their font size in points (0 = size of the text style); the box values
+ * (height, gaps, paddings in staff spaces) are null where the file uses the defaults of the style.
+ */
+function readTitleFrame(frame, previous) {
+	const optional = name => child(frame, name) ? floatValue(child(frame, name), 0) : null
+	const result = previous || newFrame()
+	const height = optional('height')
+	if (height !== null) result.height = Math.max(result.height || 0, height)
+	if (child(frame, 'boxAutoSize')) result.autoSize = intValue(child(frame, 'boxAutoSize'), 1) !== 0
+	for (const [key, name] of [['topGap', 'topGap'], ['bottomGap', 'bottomGap'], ['paddingAbove', 'paddingToNotationAbove'],
+		['paddingBelow', 'paddingToNotationBelow']]) {
+		const value = optional(name)
+		if (value !== null) result[key] = value
+	}
 	for (const textElement of children(frame, 'Text')) {
 		const style = text(textElement, 'style').toLowerCase()
 		const textChild = child(textElement, 'text')
 		const value = textChild ? richText(textChild) : textContent(textElement).trim()
 		if (!value) continue
-		if (style === 'title') result.title = value
-		else if (style === 'subtitle') result.subtitle = value
-		else if (style === 'composer') result.composer = value
-		else if (style === 'lyricist' || style === 'poet') result.lyricist = value
+		const key = style === 'title' ? 'title' : style === 'subtitle' ? 'subtitle' : style === 'composer' ? 'composer'
+			: style === 'lyricist' || style === 'poet' ? 'lyricist' : null
+		if (key === null) continue
+		result[key] = value
+		result.bottom[key] = text(textElement, 'align').includes('bottom')
+		result.lines[key] = textChild ? richTextLines(textChild) : value.split('\n').map(line => ({ text: line.trim(), size: 0 }))
 	}
 	return result
+}
+
+function newFrame() {
+	return { title: '', subtitle: '', composer: '', lyricist: '', lines: { title: [], subtitle: [], composer: [], lyricist: [] },
+		bottom: {}, // texts aligned to the bottom of the frame
+		isTitle: false, height: null, autoSize: true, topGap: null, bottomGap: null, paddingAbove: null, paddingBelow: null }
+}
+
+/** Lines of a MuseScore text with the largest font size set inside each line (points, 0 = style size). */
+function richTextLines(element) {
+	const lines = [{ text: '', size: 0 }]
+	let size = 0
+	const append = node => {
+		for (let c = node.firstChild; c; c = c.nextSibling) {
+			if (c.nodeType === TEXT_NODE || c.nodeType === CDATA_SECTION_NODE) {
+				const parts = c.nodeValue.split('\n')
+				parts.forEach((part, i) => {
+					if (i > 0) lines.push({ text: '', size: 0 })
+					const line = lines[lines.length - 1]
+					line.text += part
+					if (part.trim() !== '') line.size = Math.max(line.size, size)
+				})
+			} else if (c.nodeType === ELEMENT_NODE) {
+				if (c.tagName === 'font' && c.getAttribute('size')) size = parseFloat(c.getAttribute('size')) || size
+				else if (c.tagName === 'sym') lines[lines.length - 1].text += symbolForName(textContent(c).trim())
+				else append(c)
+			}
+		}
+	}
+	append(element)
+	return lines.map(line => ({ text: line.text.replaceAll('\u00a0', ' ').trim(), size: line.size })).filter(line => line.text !== '')
 }
 
 function readVoltaDetails(volta, spanner) {

@@ -3,12 +3,24 @@
 export function newScore() {
 	return {
 		title: '', subtitle: '', composer: '', lyricist: '',
+		titleFrame: null, // the first frame (VBox) with its texts and box values, see measure.frame
 		division: 480,
 		// Page geometry in millimetres; the staff space ("spatium") defines all music sizes.
 		spatiumMm: 1.75, pageWidthMm: 210, pageHeightMm: 297,
 		marginLeftMm: 15, marginRightMm: 15, marginTopMm: 15, marginBottomMm: 15,
 		// Vertical distances in staff spaces (MuseScore style: staffDistance, akkoladeDistance, min/maxSystemDistance).
 		staffDistance: 6.5, akkoladeDistance: 6.5, minSystemDistance: 8.5, maxSystemDistance: 15,
+		systemFrameDistance: 7, frameSystemDistance: 7, paddingToNotationAbove: 2, paddingToNotationBelow: 2,
+		// Horizontal spacing (MuseScore style): measureSpacing, spacingDensity, minMeasureWidth, lastSystemFillLimit.
+		measureSpacing: 1.5, spacingDensity: 1, minMeasureWidth: 8, lastSystemFillLimit: 0.3, minNoteDistance: 0.35, noteBarDistance: 1.5, barNoteDistance: 1.25,
+		showPageNumbers: true,
+		// Vertical spread (MuseScore 4): staves and systems spread over the page, distances in staff spaces.
+		enableVerticalSpread: false, spreadSystem: 2.5, spreadSquareBracket: 1.2, spreadCurlyBracket: 1.1,
+		minSystemSpread: 8.5, maxSystemSpread: 32, minStaffSpread: 3.5, maxStaffSpread: 20, maxAkkoladeDistance: 6.5,
+		maxPageFillSpread: 6, staffUpperBorder: 7, staffLowerBorder: 7,
+		// Text sizes in points and lyrics distances in staff spaces (MuseScore style).
+		titleFontSize: 22, subTitleFontSize: 14, composerFontSize: 10, lyricistFontSize: 10, lyricsOddFontSize: 10,
+		lyricsMinDistance: 0.25, lyricsDashMinLength: 0.4, lyricsDashMaxLength: 0.8, lyricsDashPad: 0.05,
 		staves: [], measures: [], spanners: [],
 		/** Tempo changes as tick -> quarter notes per minute, including hidden tempo markings. */
 		tempos: new Map(),
@@ -27,8 +39,8 @@ export function newMeasure() {
 		startRepeat: false, irregular: false, endRepeat: 0,
 		endBarline: null, // null or "double", "end", "dashed", "dotted", "heavy", "reverse-end", "end-repeat"
 		lineBreak: false, pageBreak: false, number: 0,
-		sectionBreak: false, startWithMeasureOne: true, numberOffset: 0, counted: true,
-		frame: null, // title frame (VBox) above the measure: {title, subtitle, composer, lyricist}
+		sectionBreak: false, startWithMeasureOne: true, indentNext: true, longNamesNext: true, numberOffset: 0, counted: true,
+		frame: null, // frame (VBox) above the measure: {title, subtitle, composer, lyricist, lines, height, …}
 		staves: [],
 	}
 }

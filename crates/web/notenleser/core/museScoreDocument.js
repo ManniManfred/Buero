@@ -5,7 +5,12 @@ import { rezip } from './zip.js'
 import { BOLD, CENTER, ITALIC, RIGHT, ScoreEngraver } from './scoreEngraver.js'
 
 export const MUSIC_FONT = 'NotenLeserLeland'
-const TEXT_FONT = 'Georgia, "Times New Roman", serif'
+export const TEXT_FONT_FAMILY = 'NotenLeserEdwin'
+const TEXT_FONT = `${TEXT_FONT_FAMILY}, Georgia, "Times New Roman", serif`
+
+/** Edwin, MuseScore's text font, in its four styles (files next to Leland.otf): [file, style, weight]. */
+export const TEXT_FONT_FILES = [['Edwin-Roman.otf', 'normal', 'normal'], ['Edwin-Italic.otf', 'italic', 'normal'],
+	['Edwin-Bold.otf', 'normal', 'bold'], ['Edwin-BdIta.otf', 'italic', 'bold']]
 
 /**
  * MuseScore scores (.mscz/.mscx) engraved with the Leland music font onto canvases.

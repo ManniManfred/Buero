@@ -15,9 +15,15 @@ export const LEFT = 0, CENTER = 1, RIGHT = 2
 const PT = 0.3528 / 1.75
 const STAFF_LINE = 0.11, STEM = 0.12, LEDGER = 0.16, BEAM = 0.5, BEAM_DISTANCE = 0.75
 const THIN = 0.18, THICK = 0.55, BAR_GAP = 0.37
-const TEXT = 10 * PT, TEMPO = 12 * PT, LYRICS = 10 * PT, TITLE = 22 * PT, SUBTITLE = 16 * PT,
-	COMPOSER = 12 * PT, NUMBER = 8 * PT, TUPLET = 10 * PT, REHEARSAL = 14 * PT, NAME = 10 * PT, CHORD_SYMBOL = 12 * PT
-const MIN_VERTICAL_DISTANCE = 0.5, MIN_STRETCH = 0.6, GRACE = 0.6
+const TEXT = 10 * PT, TEMPO = 12 * PT, NUMBER = 8 * PT, TUPLET = 10 * PT, REHEARSAL = 14 * PT, NAME = 10 * PT, CHORD_SYMBOL = 12 * PT
+// Measures in a system may exceed the width by this much (MuseScore spaces a little tighter in context than
+// the single measures it is measured against here).
+const BREAK_TOLERANCE = 0.8
+// Room a normal barline takes between two measures (measured against MuseScore 4).
+const BARLINE_WIDTH = 0.35
+// Room after the last syllable of a measure when a hyphen leads into the next measure (measured against MuseScore).
+const LYRIC_DASH_TO_BARLINE = 1.6
+const FRAME_LINE = 1.5, MIN_VERTICAL_DISTANCE = 0.5, MIN_STRETCH = 0.6, GRACE = 0.6
 const SHARP_POSITIONS = [0, 3, -1, 2, 5, 1, 4], FLAT_POSITIONS = [4, 1, 5, 2, 6, 3, 7]
 const SHARP_STEPS = [3, 0, 4, 1, 5, 2, 6], FLAT_STEPS = [6, 2, 5, 1, 4, 0, 3]
 const TPC_STEPS = [3, 0, 4, 1, 5, 2, 6]
@@ -106,7 +112,6 @@ export class ScoreEngraver {
 		this.keyChanged = grid(false); this.clefChanged = grid(false)
 		this.systems = []; this.pages = []
 		this.chordLayouts = new Map(); this.noteOwners = new Map(); this.tieSources = new Map()
-		this.tupletIds = new Map()
 		if (measures === 0 || this.staffCount === 0) { this.pages.push(newPage()); return }
 		this.prepareStates()
 		this.prepareNotes()
@@ -197,9 +202,57 @@ export class ScoreEngraver {
 
 	// ---- horizontal spacing -------------------------------------------------------------------------------
 
+	/**
+	 * Width of a chord or rest to the right of its position, as MuseScore keeps it apart from the next one:
+	 * notehead, flag of an unbeamed note with the stem up, rest symbol.
+	 */
+	rightExtent(cr, unbeamed, staffMeasure) {
+		if (cr.rest) {
+			const widths = { 0: 0.5, 1: 1.3, 2: 1.3, 4: 0.94, 8: 1.1, 16: 1.38, 32: 1.56, 64: 1.69 }
+			return widths[cr.value] ?? 1.3
+		}
+		if (!unbeamed || cr.value < 8 || cr.notes.length === 0) return 1.3
+		let up
+		if (cr.stemDirection !== 0) up = cr.stemDirection > 0
+		else if (staffMeasure.chordRests.some(other => other.voice !== cr.voice)) up = cr.voice % 2 === 0
+		else {
+			let low = -Infinity, high = Infinity
+			for (const note of cr.notes) { low = Math.max(low, note.position); high = Math.min(high, note.position) }
+			up = low - 4 > 4 - high
+		}
+		return up ? 1.18 + 1.16 : 1.3
+	}
+
+	/** Chords of a staff in a measure that are not beamed (same grouping as buildBeams). */
+	unbeamedChords(measure, staffMeasure) {
+		const result = new Set()
+		for (let voice = 0; voice < 4; voice++) {
+			const list = staffMeasure.chordRests.filter(cr => cr.voice === voice).sort((a, b) => a.tick - b.tick)
+			let current = null
+			const close = () => { if (current !== null && current.length === 1) result.add(current[0]); current = null }
+			for (const cr of list) {
+				const beamable = !cr.rest && cr.value >= 8 && cr.beamMode !== 'no'
+				if (!beamable) {
+					if (cr.rest && current !== null && cr.beamMode === 'mid') continue
+					close()
+					if (!cr.rest) result.add(cr)
+					continue
+				}
+				const join = current !== null && (cr.beamMode === 'mid'
+					|| (cr.beamMode !== 'begin' && this.beamContinues(measure, current[current.length - 1], cr)))
+				if (!join) { close(); current = [] }
+				current.push(cr)
+			}
+			close()
+		}
+		return result
+	}
+
 	durationSpace(ticks) {
-		const quarters = Math.max(0.0625, ticks / this.score.division)
-		return Math.min(9, Math.max(1.9, 3.3 * Math.sqrt(quarters)))
+		// MuseScore: 3.5 staff spaces per quarter, times measureSpacing for each doubling of the duration.
+		const quarters = Math.max(1 / 64, ticks / this.score.division)
+		const space = 3.5 * Math.pow(this.score.measureSpacing, Math.log2(quarters)) / Math.max(0.1, this.score.spacingDensity)
+		return space
 	}
 
 	computeSpacing() {
@@ -216,16 +269,21 @@ export class ScoreEngraver {
 			const ticks = [...tickSet].sort((a, b) => a - b)
 			const n = ticks.length
 			const ms = { ticks, base: new Array(n).fill(0), extra: new Array(n).fill(0), lead: 0, changes: 0, trail: 0 }
-			const lyricWidth = new Array(n).fill(0)
+			const rights = new Array(n).fill(1.3)
+			// Room of the syllables left and right of the note centre (punctuation hangs out, see lyricExtent).
+			const lyricLeft = new Array(n).fill(0), lyricRight = new Array(n).fill(0), lyricDash = new Array(n).fill(false)
+			const unbeamed = []
 			for (let i = 0; i < n; i++) {
 				const tick = ticks[i]
 				const next = i + 1 < n ? ticks[i + 1] : measure.tick + measure.ticks
-				let onlyMeasureRests = true, any = false, extra = 0, dots = 0
+				let onlyMeasureRests = true, any = false, extra = 0, dots = 0, right = 1.3
 				for (let s = 0; s < this.staffCount; s++) {
 					const staffMeasure = measure.staves[s]
+					const flagged = unbeamed[s] || (unbeamed[s] = this.unbeamedChords(measure, staffMeasure))
 					for (const chordRest of staffMeasure.chordRests) {
 						if (chordRest.tick !== tick) continue
 						any = true
+						right = Math.max(right, this.rightExtent(chordRest, flagged.has(chordRest), staffMeasure))
 						if (!chordRest.measureRest) onlyMeasureRests = false
 						let accidentals = 0, seconds = false
 						chordRest.notes.forEach((note, k) => {
@@ -237,20 +295,43 @@ export class ScoreEngraver {
 						e += chordRest.graces.length * 1.25 + (chordRest.graces.length === 0 ? 0 : 0.3)
 						extra = Math.max(extra, e)
 						dots = Math.max(dots, chordRest.dots * 0.55)
-						for (const lyric of chordRest.lyrics) lyricWidth[i] = Math.max(lyricWidth[i], this.measurer.textWidth(lyric.text, LYRICS, 0))
+						for (const lyric of chordRest.lyrics) {
+							const [left, right] = lyricExtent(this.measurer, lyric.text, this.lyricsSize())
+							lyricLeft[i] = Math.max(lyricLeft[i], left); lyricRight[i] = Math.max(lyricRight[i], right)
+							if (lyric.syllabic === 'begin' || lyric.syllabic === 'middle') lyricDash[i] = true
+						}
 					}
 					for (const change of staffMeasure.clefs) if (change.tick === tick && this.showsClefChange(m, s, change)) extra = Math.max(extra, 2.6)
 				}
-				ms.base[i] = onlyMeasureRests && any ? 5.5 : this.durationSpace(next - tick) + dots
+				// Like MuseScore, dots only take extra room where the duration space would be too small for them.
+				ms.base[i] = Math.max(this.durationSpace(next - tick), right + dots + this.score.minNoteDistance)
+				rights[i] = right + dots
 				ms.extra[i] = extra
 			}
-			for (let i = 0; i + 1 < n; i++) {
-				if (lyricWidth[i] === 0 && lyricWidth[i + 1] === 0) continue
-				const need = (lyricWidth[i] + lyricWidth[i + 1]) / 2 + 0.9 - ms.extra[i + 1]
-				ms.base[i] = Math.max(ms.base[i], need)
+			// Like MuseScore, a syllable keeps the minimum distance from the next syllable (with room for the hyphen
+			// between parts of a word), not from notes or rests without lyrics; missing room is spread over the
+			// note positions in between. At the end of the measure it keeps clear of the barline, a hyphen into the
+			// next measure takes extra room.
+			const widen = (from, to, need) => {
+				let have = 0
+				for (let k = from; k < to; k++) have += ms.base[k] + (k > from ? ms.extra[k] : 0)
+				if (have < need) for (let k = from; k < to; k++) ms.base[k] += (need - have) / (to - from)
 			}
-			if (n > 0 && lyricWidth[n - 1] > 0) ms.base[n - 1] = Math.max(ms.base[n - 1], lyricWidth[n - 1] / 2 + 0.8)
-			ms.lead = 1.2 + (measure.startRepeat ? 1.7 : 0)
+			let lastLyric = -1
+			for (let i = 0; i < n; i++) {
+				if (lyricLeft[i] + lyricRight[i] === 0) continue
+				if (lastLyric >= 0) {
+					const gap = lyricDash[lastLyric] ? score.lyricsDashMinLength + 2 * score.lyricsDashPad : score.lyricsMinDistance
+					widen(lastLyric, i, lyricRight[lastLyric] + lyricLeft[i] + gap - ms.extra[i])
+				}
+				lastLyric = i
+			}
+			// The last note keeps noteBarDistance from the barline (notehead about 1.3 staff spaces wide; a flag
+			// may come a little closer, measured against MuseScore 4).
+			if (n > 0) ms.base[n - 1] = Math.max(ms.base[n - 1], 1.3 + score.noteBarDistance, rights[n - 1] + score.noteBarDistance - 0.7)
+			if (lastLyric >= 0) widen(lastLyric, n, lyricRight[lastLyric] + (lyricDash[lastLyric] ? LYRIC_DASH_TO_BARLINE : 0.8))
+			// MuseScore: the barline and barNoteDistance up to the first note (after the clef see headerWidth).
+			ms.lead = BARLINE_WIDTH + score.barNoteDistance + (measure.startRepeat ? 1.7 : 0)
 			let changes = 0, clefChange = false, keyWidthMax = 0
 			for (let s = 0; s < this.staffCount; s++) {
 				if (this.clefChanged[m][s]) clefChange = true
@@ -261,6 +342,14 @@ export class ScoreEngraver {
 			if (measure.timeChange && m > 0) changes += timeWidth(measure) + 0.9
 			ms.changes = changes
 			ms.trail = measure.endRepeat > 0 ? 1.5 : measure.endBarline === 'end' ? 0.4 : 0
+			// MuseScore's minimum measure width, shorter for incomplete measures (pickups).
+			const full = this.score.division * 4 * measure.timeN / measure.timeD
+			const minimum = this.score.minMeasureWidth * Math.min(1, full > 0 ? measure.ticks / full : 1)
+			const missing = minimum - (fixedWidth(ms, true) + stretchWidth(ms))
+			if (missing > 0 && n > 0) {
+				const total = stretchWidth(ms)
+				for (let i = 0; i < n; i++) ms.base[i] += total > 0 ? missing * ms.base[i] / total : missing / n
+			}
 			this.spacing.push(ms)
 		}
 	}
@@ -268,12 +357,13 @@ export class ScoreEngraver {
 	// ---- systems ------------------------------------------------------------------------------------------
 
 	headerWidth(measureIndex) {
-		let width = 0.75 + 2.6 + 0.8
+		// Distances measured against MuseScore 4: clef to first note a little more, time signature a little less.
+		let width = 0.75 + 2.6 + 1.1
 		let maxKey = 0
 		for (let s = 0; s < this.staffCount; s++) maxKey = Math.max(maxKey, Math.ceil(keyWidth(this.keyAtStart[measureIndex][s]) * 100))
 		if (maxKey > 0) width += maxKey / 100 + 0.7
 		const measure = this.score.measures[measureIndex]
-		if (measure.timeChange || measureIndex === 0) width += timeWidth(measure) + 0.8
+		if (measure.timeChange || measureIndex === 0) width += timeWidth(measure) + 0.4
 		return width
 	}
 
@@ -281,7 +371,8 @@ export class ScoreEngraver {
 		if (!this.showNames) return 0
 		let width = 0
 		for (const staff of this.score.staves) width = Math.max(width, this.measurer.textWidth(first ? staff.name : staff.shortName, NAME, 0))
-		return width === 0 ? 0 : width + 1.2
+		// Measured against MuseScore 4: names end about half a staff space before the bracket.
+		return width === 0 ? 0 : width + 0.5
 	}
 
 	bracketWidth() {
@@ -296,7 +387,12 @@ export class ScoreEngraver {
 		while (m < score.measures.length) {
 			const system = new SystemLayout()
 			system.firstSystem = this.systems.length === 0
-			const indent = system.firstSystem ? Math.max(5, this.nameWidth(true)) : this.nameWidth(false)
+			// Like MuseScore, every section starts indented and with the long instrument names (section break options).
+			const previous = m > 0 ? score.measures[m - 1] : null
+			system.indented = previous === null || (previous.sectionBreak && previous.indentNext)
+			system.longNames = previous === null || (previous.sectionBreak && previous.longNamesNext)
+			// The indent is 5 staff spaces unless instrument names take that room.
+			const indent = system.indented && !this.showNames ? 5 : this.nameWidth(system.longNames)
 			system.x0 = this.marginLeft + indent + this.bracketWidth()
 			system.x1 = contentRight
 			system.headerEnd = system.x0 + this.headerWidth(m)
@@ -305,12 +401,7 @@ export class ScoreEngraver {
 			let used = 0, last = m
 			for (let j = m; j < score.measures.length; j++) {
 				const width = fixedWidth(this.spacing[j], j === m) + stretchWidth(this.spacing[j])
-				if (j > m && used + width > available) {
-					// Like MuseScore, squeeze the measures up to a line break into one system if they fit.
-					const end = this.breakAfter(j)
-					if (end >= 0 && this.squeezedWidth(m, end) <= available) last = end
-					break
-				}
+				if (j > m && used + width > available + BREAK_TOLERANCE) break
 				used += width; last = j
 				const measure = score.measures[j]
 				if (measure.lineBreak || measure.pageBreak) break
@@ -321,20 +412,6 @@ export class ScoreEngraver {
 		}
 	}
 
-	/** Index of the next measure from m on that ends with a line or page break, or -1. */
-	breakAfter(m) {
-		const measures = this.score.measures
-		for (let j = m; j < measures.length; j++) if (measures[j].lineBreak || measures[j].pageBreak) return j
-		return -1
-	}
-
-	/** Width of the measures first..last in one system, squeezed as far as placeMeasures allows. */
-	squeezedWidth(first, last) {
-		let width = 0
-		for (let m = first; m <= last; m++) width += fixedWidth(this.spacing[m], m === first) + stretchWidth(this.spacing[m]) * MIN_STRETCH
-		return width
-	}
-
 	placeMeasures(system) {
 		let fixed = 0, stretch = 0
 		for (let m = system.first; m <= system.last; m++) {
@@ -342,8 +419,10 @@ export class ScoreEngraver {
 		}
 		const available = system.x1 - system.headerEnd
 		let factor = stretch <= 0 ? 1 : (available - fixed) / stretch
-		const lastSystem = system.last === this.score.measures.length - 1
-		if (lastSystem && (fixed + stretch) < available * 0.3) factor = Math.min(factor, 1)
+		// The last system of the score or of a section stays at its natural width if it is short.
+		const lastMeasure = this.score.measures[system.last]
+		const lastSystem = system.last === this.score.measures.length - 1 || lastMeasure.sectionBreak
+		if (lastSystem && (fixed + stretch) < available * this.score.lastSystemFillLimit) factor = Math.min(factor, 1)
 		factor = Math.max(MIN_STRETCH, factor)
 		let x = system.headerEnd
 		for (let m = system.first; m <= system.last; m++) {
@@ -399,12 +478,15 @@ export class ScoreEngraver {
 		}
 		const staves = this.score.staves
 		for (let s = 1; s < staffCount; s++) {
-			const minimum = staves[s].part === staves[s - 1].part ? this.score.akkoladeDistance : this.score.staffDistance
+			// With vertical spread MuseScore starts from the smallest distance and spreads the staves later.
+			const minimum = this.score.enableVerticalSpread ? this.score.minStaffSpread
+				: staves[s].part === staves[s - 1].part ? this.score.akkoladeDistance : this.score.staffDistance
 			const needed = skylines[s - 1].distanceTo(skylines[s]) + MIN_VERTICAL_DISTANCE
 			system.staffY[s] = system.staffY[s - 1] + 4 + Math.max(minimum, needed)
 		}
 		const bounds = new BoundsPainter(this.measurer)
 		this.drawSystem(bounds, system)
+		system.skylineTop = skylines[0]; system.skylineBottom = skylines[staffCount - 1]
 		system.top = Math.min(-above[0], bounds.minY)
 		system.bottom = Math.max(system.staffY[staffCount - 1] + 4 + below[staffCount - 1], bounds.maxY)
 	}
@@ -485,21 +567,19 @@ export class ScoreEngraver {
 
 	buildBeams(measure, chords, voice, beams) {
 		const list = chords.filter(chord => chord.cr.voice === voice).sort((a, b) => a.cr.tick - b.cr.tick)
-		let current = null, currentGroup = null
+		let current = null
 		for (const chord of list) {
 			const cr = chord.cr
 			const beamable = !cr.rest && cr.value >= 8 && cr.beamMode !== 'no'
 			if (!beamable) {
 				if (cr.rest && current !== null && cr.beamMode === 'mid') continue
-				current = this.closeBeam(current, beams); currentGroup = null
+				current = this.closeBeam(current, beams)
 				continue
 			}
-			// MuseScore 2 stores explicit beams with an id; everything else is beamed automatically.
-			const group = cr.beamId >= 0 ? 2000000 + cr.beamId : this.beamGroup(measure, cr)
-			const join = current !== null && (cr.beamMode === 'mid' || (cr.beamMode !== 'begin' && group === currentGroup))
+			const join = current !== null && (cr.beamMode === 'mid'
+				|| (cr.beamMode !== 'begin' && this.beamContinues(measure, current.chords[current.chords.length - 1].cr, cr)))
 			if (!join) { current = this.closeBeam(current, beams); current = new Beam() }
 			current.chords.push(chord)
-			currentGroup = group
 		}
 		this.closeBeam(current, beams)
 	}
@@ -521,12 +601,15 @@ export class ScoreEngraver {
 		return null
 	}
 
-	/** Beat group for automatic beaming, following MuseScore's default beam groups. */
-	beamGroup(measure, cr) {
-		if (cr.tuplet) {
-			if (!this.tupletIds.has(cr.tuplet)) this.tupletIds.set(cr.tuplet, this.tupletIds.size)
-			return 1000000 + this.tupletIds.get(cr.tuplet)
-		}
+	/**
+	 * Whether automatic beaming continues from previous to cr, following MuseScore's default beam groups: a beam
+	 * breaks where a note starts a new group for its own duration (eighths in 4/4 every half measure, sixteenths
+	 * every beat), so a sixteenth after a dotted eighth stays on the beam. MuseScore 2 stores explicit beams with
+	 * an id, tuplets are beamed on their own.
+	 */
+	beamContinues(measure, previous, cr) {
+		if (cr.beamId >= 0 || previous.beamId >= 0) return cr.beamId === previous.beamId
+		if (cr.tuplet || previous.tuplet) return cr.tuplet === previous.tuplet
 		const offset = cr.tick - measure.tick
 		const quarter = this.score.division
 		let group
@@ -536,7 +619,9 @@ export class ScoreEngraver {
 		else if (measure.timeD === 4 && (measure.timeN === 4 || measure.timeN === 2) && cr.value <= 8) group = quarter * 2
 		else group = Math.trunc(quarter * 4 / Math.max(1, measure.timeD))
 		if (cr.value > 8) group = Math.min(group, measure.timeD === 8 && measure.timeN % 3 === 0 ? Math.trunc(quarter * 3 / 2) : quarter)
-		return Math.trunc(offset / Math.max(1, group))
+		group = Math.max(1, group)
+		// The previous note must lie in the same group.
+		return offset % group !== 0 && Math.trunc((previous.tick - measure.tick) / group) === Math.trunc(offset / group)
 	}
 
 	placeNotes(chord) {
@@ -705,57 +790,68 @@ export class ScoreEngraver {
 	paginate() {
 		const score = this.score, staffCount = this.staffCount
 		const usableBottom = this.pageHeight - this.marginBottom
+		const titleFrame = this.titleFrame()
 		let page = newPage()
-		let y = this.marginTop
-		const hasTitle = (score.title + score.subtitle + score.composer + score.lyricist).trim() !== ''
-		if (hasTitle) {
-			page.title = true
-			const cursor = this.marginTop + frameHeight(score)
-			page.titleBottom = cursor
-			y = cursor + 2
-		}
 		this.pages.push(page)
 		let previous = null
+		// Like MuseScore (SystemLayout::minDistance): a frame keeps its gaps or the padding to the notation.
+		const belowFrame = (frame, system) => {
+			const u = this.frameUnit(frame)
+			return Math.max((frame.bottomGap ?? score.frameSystemDistance) * u, -system.top + (frame.paddingBelow ?? score.paddingToNotationBelow) * u)
+		}
+		const aboveFrame = (frame, system) => {
+			const u = this.frameUnit(frame)
+			const below = system.bottom - (system.staffY[staffCount - 1] + 4)
+			return Math.max((frame.topGap ?? score.systemFrameDistance) * u, below + (frame.paddingAbove ?? score.paddingToNotationAbove) * u)
+		}
 		for (const system of this.systems) {
-			// Title frame of a later piece above the system (the first one is the page title above).
-			const frame = system.first > 0 ? this.score.measures[system.first].frame : null
-			const frameSpace = frame ? frameHeight(frame) + 2 : 0
-			let staffTop, frameTop = 0
-			if (previous === null || page.systems.length === 0) {
-				frameTop = y
-				staffTop = y + frameSpace - system.top
+			// The frame above the system: the title frame above the first one, a later piece's title above others.
+			const frame = system.first === 0 ? titleFrame : this.score.measures[system.first].frame
+			const frameSpace = frame ? this.frameHeight(frame) : 0
+			let staffTop, frameTop = this.marginTop
+			if (page.systems.length === 0) {
+				staffTop = frame ? this.marginTop + frameSpace + belowFrame(frame, system) : this.marginTop + Math.max(score.staffUpperBorder, -system.top)
 			} else {
 				const previousStaffTop = page.y[page.y.length - 1]
 				const previousBottomLine = previousStaffTop + previous.staffY[staffCount - 1] + 4
 				if (frame) {
-					frameTop = previousStaffTop + Math.max(previous.bottom, previous.staffY[staffCount - 1] + 4) + 3
-					staffTop = Math.max(previousBottomLine + score.minSystemDistance, frameTop + frameSpace - system.top)
+					frameTop = previousBottomLine + aboveFrame(frame, previous)
+					staffTop = frameTop + frameSpace + belowFrame(frame, system)
 				} else {
-					const distance = Math.max(score.minSystemDistance, (previousStaffTop + previous.bottom) - previousBottomLine + (-system.top) + 1.5)
-					staffTop = previousBottomLine + distance
+					// Like MuseScore: at least the minimum system distance, the contents (skylines) kept apart.
+					const minimum = score.enableVerticalSpread ? score.minSystemSpread : score.minSystemDistance
+					const needed = previous.skylineBottom.distanceTo(system.skylineTop) + MIN_VERTICAL_DISTANCE
+					staffTop = previousBottomLine + Math.max(minimum, needed)
 				}
 			}
 			const pageBreak = previous !== null && score.measures[previous.last].pageBreak
-			if (page.systems.length > 0 && (pageBreak || staffTop + system.bottom > usableBottom)) {
+			const lastLine = system.staffY[staffCount - 1] + 4
+			if (page.systems.length > 0 && (pageBreak || staffTop + Math.max(system.bottom, lastLine + score.staffLowerBorder) > usableBottom)) {
 				page = newPage()
 				this.pages.push(page)
 				frameTop = this.marginTop
-				staffTop = this.marginTop + frameSpace - system.top
+				staffTop = frame ? this.marginTop + frameSpace + belowFrame(frame, system) : this.marginTop + Math.max(score.staffUpperBorder, -system.top)
 			}
 			if (frame) page.frames.push({ frame, top: frameTop, system: page.systems.length })
 			page.systems.push(system); page.y.push(staffTop)
 			previous = system
 		}
-		// Spread the systems of full pages over the page height like MuseScore does.
+		if (score.enableVerticalSpread) {
+			for (const layout of this.pages) this.spreadPage(layout)
+			return
+		}
+		// Spread the systems of full pages over the page height like MuseScore does (not next to frames).
 		for (let p = 0; p + 1 < this.pages.length; p++) {
 			const layout = this.pages[p]
 			const n = layout.systems.length
-			if (n < 2) continue
+			const gaps = []
+			for (let i = 1; i < n; i++) if (!layout.frames.some(frame => frame.system === i)) gaps.push(i)
+			if (gaps.length === 0) continue
 			const lastSystem = layout.systems[n - 1]
 			const free = usableBottom - (layout.y[n - 1] + lastSystem.bottom)
 			if (free <= 0) continue
-			const add = free / (n - 1)
-			for (let i = 1; i < n; i++) {
+			const add = free / gaps.length
+			for (const i of gaps) {
 				const above = layout.systems[i - 1]
 				const gap = layout.y[i] - (layout.y[i - 1] + above.staffY[staffCount - 1] + 4)
 				const extra = Math.max(0, Math.min(add, this.score.maxSystemDistance - gap))
@@ -763,6 +859,130 @@ export class ScoreEngraver {
 				for (const frame of layout.frames) if (frame.system >= i) frame.top += extra
 			}
 		}
+	}
+
+	/**
+	 * Vertical spread like MuseScore's PageLayout::distributeStaves: first the smallest gaps between staves and
+	 * systems grow until they are equal (weighted, systems more than staves), then the rest of the page is
+	 * filled evenly, each gap up to its maximum.
+	 */
+	spreadPage(page) {
+		const score = this.score, staffCount = this.staffCount, staves = score.staves
+		if (page.systems.length === 0) return
+		const gaps = []
+		const newGap = (fixed, spacing, entry) => ({ fixed, factor: 1, spacing, max: score.maxStaffSpread, added: 0, lastStep: 0, fill: 0, ...entry })
+		const updateFactor = (gap, factor) => {
+			if (gap.fixed) return
+			const f = Math.max(factor, gap.factor)
+			gap.spacing *= gap.factor / f; gap.factor = f
+		}
+		let previousBottom = null
+		page.systems.forEach((system, i) => {
+			const frame = page.frames.find(item => item.system === i)
+			if (frame) gaps.push(newGap(true, 0, { frame }))
+			let braceEnd = -1, bracketEnd = -1
+			for (let s = 0; s < staffCount; s++) {
+				const first = gaps.length === 0 || (s === 0 && frame !== undefined)
+				const spacing = s === 0 ? (previousBottom === null ? 0 : page.y[i] - previousBottom) : system.staffY[s] - system.staffY[s - 1] - 4
+				const gap = newGap(first, spacing, { system, index: i, staff: s })
+				if (s === 0) {
+					updateFactor(gap, score.spreadSystem)
+					if (!gap.fixed) gap.max = score.maxSystemSpread / gap.factor
+				}
+				const staff = staves[s]
+				if (staff.bracket === 1 && s >= bracketEnd) { updateFactor(gap, score.spreadSquareBracket); bracketEnd = s + staff.bracketSpan }
+				else if (s === bracketEnd) updateFactor(gap, score.spreadSquareBracket)
+				if (staff.bracket === 2 && s >= braceEnd) { updateFactor(gap, score.spreadCurlyBracket); braceEnd = s + staff.bracketSpan }
+				else if (s < braceEnd) gap.max = score.maxAkkoladeDistance / gap.factor
+				gaps.push(gap)
+			}
+			previousBottom = page.y[i] + system.staffY[staffCount - 1] + 4
+		})
+		const last = page.systems[page.systems.length - 1], lastY = page.y[page.y.length - 1]
+		const lastLine = lastY + last.staffY[staffCount - 1] + 4
+		let remaining = Math.min(this.pageHeight - this.marginBottom - (lastY + last.bottom),
+			this.pageHeight - this.marginBottom - score.staffLowerBorder - lastLine)
+		if (remaining <= 0) return
+
+		const value = gap => gap.spacing + gap.added
+		const isFixed = gap => gap.fixed || Math.abs(gap.spacing - gap.max) < 1e-9
+		const sumFactor = () => gaps.reduce((sum, gap) => sum + (isFixed(gap) ? 0 : gap.factor), 0)
+		const same = (a, b) => Math.ceil(a * 100) === Math.ceil(b * 100)
+		const smallest = limit => {
+			let result = null
+			for (const gap of gaps) {
+				if (isFixed(gap) || (limit !== undefined && same(limit, value(gap)))) continue
+				if (result === null || value(gap) < result) result = value(gap)
+			}
+			return result === null ? 0 : result
+		}
+		const addSpacing = (gap, step) => {
+			if (gap.fixed) return 0
+			if (gap.spacing >= gap.max) { gap.spacing = gap.max; step = 0 }
+			else if (gap.spacing + gap.added + step >= gap.max) step = gap.max - gap.spacing - gap.added
+			gap.added += step; gap.lastStep = step
+			return step
+		}
+		let count = 1
+		for (let pass = 1; Math.abs(remaining) > 1e-9 && count > 0 && pass < 20; pass++) {
+			count = 0
+			const low = smallest()
+			let next = smallest(low)
+			if (low === 0 || next === 0) break
+			if ((next - low) * sumFactor() > remaining) next = low + remaining / sumFactor()
+			let added = 0
+			const modified = []
+			for (const gap of gaps) {
+				if (isFixed(gap) || Math.abs(value(gap) - low) > 1e-9) continue
+				let step = next - value(gap)
+				if (step < 0) continue
+				step = addSpacing(gap, step)
+				if (Math.abs(step) > 1e-9) { added += step * gap.factor; modified.push(gap); count++ }
+				if (remaining - added <= 0) break
+			}
+			if (remaining - added <= 0) {
+				for (const gap of modified) { gap.added -= gap.lastStep; gap.lastStep = 0 }
+				count = 0
+			} else remaining -= added
+		}
+		const maxFill = score.maxPageFillSpread
+		remaining = Math.min(maxFill * gaps.length, remaining)
+		count = 1
+		for (let pass = 1; Math.abs(remaining) > 1e-9 && maxFill > 0 && count > 0 && pass < 20; pass++) {
+			count = 0
+			let added = 0
+			const total = sumFactor()
+			if (total <= 0) break
+			const step = remaining / total
+			for (const gap of gaps) {
+				const actual = step + gap.fill / gap.factor > maxFill ? maxFill - gap.fill / gap.factor : step
+				const result = addSpacing(gap, actual)
+				gap.fill += result * gap.factor
+				if (Math.abs(result) > 1e-9) { added += result * gap.factor; count++ }
+			}
+			remaining -= added
+		}
+		// Move frames, systems and staves by the space added above them.
+		let shift = 0, staffShift = 0
+		for (const gap of gaps) {
+			shift += gap.added * gap.factor
+			if (gap.frame) { gap.frame.top += shift; continue }
+			if (gap.staff === 0) { page.y[gap.index] += shift; staffShift = 0; continue }
+			staffShift += gap.added * gap.factor
+			gap.system.staffY[gap.staff] += staffShift
+			if (gap.staff === staffCount - 1) gap.system.bottom += staffShift
+		}
+	}
+
+	/** The title frame of the score, or one made from the score's title texts (MuseScore 2 meta tags). */
+	titleFrame() {
+		const score = this.score
+		if (score.titleFrame) return score.titleFrame
+		if ((score.title + score.subtitle + score.composer + score.lyricist).trim() === '') return null
+		const lines = value => value ? value.split('\n').map(text => ({ text: text.trim(), size: 0 })) : []
+		return { title: score.title, subtitle: score.subtitle, composer: score.composer, lyricist: score.lyricist, isTitle: true,
+			lines: { title: lines(score.title), subtitle: lines(score.subtitle), composer: lines(score.composer), lyricist: lines(score.lyricist) },
+			bottom: {}, height: null, autoSize: true, topGap: null, bottomGap: null, paddingAbove: null, paddingBelow: null }
 	}
 
 	/** Top and bottom staff line of every staff on a page as ratios of the page height, as [top0, bottom0, ...]. */
@@ -874,22 +1094,88 @@ export class ScoreEngraver {
 	drawPage(painter, pageIndex) {
 		const score = this.score
 		const page = this.pages[pageIndex]
-		if (page.title) this.drawFrame(painter, score, this.marginTop)
+		// Page numbers from the second page on, like MuseScore's default header: even pages left, odd pages right.
+		if (pageIndex > 0 && score.showPageNumbers) {
+			const number = pageIndex + 1, size = 9 * PT * this.frameScale(), y = Math.max(size, this.marginTop * 0.6)
+			if (number % 2 === 0) painter.text(String(number), this.marginLeft, y, size, 0, LEFT)
+			else painter.text(String(number), this.pageWidth - this.marginRight, y, size, 0, RIGHT)
+		}
 		for (const { frame, top } of page.frames) this.drawFrame(painter, frame, top)
 		page.systems.forEach((system, i) => this.drawSystem(new OffsetPainter(painter, 0, page.y[i]), system))
 	}
 
 	// ---- drawing ------------------------------------------------------------------------------------------
 
-	/** Title, subtitle, composer and lyricist of a title frame, starting at y. */
+	/** Factor of text sizes given in points: MuseScore keeps them independent of the staff space. */
+	frameScale() { return 1.75 / Math.max(0.5, this.score.spatiumMm) }
+
+	/** Staff spaces of the score per unit of a frame's values: the title frame does not scale with the staff space. */
+	frameUnit(frame) { return frame.isTitle ? this.frameScale() : 1 }
+
+	/** Size of lyrics in staff spaces (they scale with the staff space). */
+	lyricsSize() { return this.score.lyricsOddFontSize * PT }
+
+	/**
+	 * Rows of a frame's texts from top to bottom: title and subtitle lines centred, then composer (right) and
+	 * lyricist (left) side by side. Each row: {height, size, texts: [[text, size, x, align]]}.
+	 */
+	frameRows(frame) {
+		const score = this.score, k = this.frameScale() * PT, center = this.pageWidth / 2
+		const rows = []
+		const sized = (line, style) => (line.size || style) * k
+		for (const line of frame.lines.title) {
+			const size = sized(line, score.titleFontSize)
+			rows.push({ height: size * FRAME_LINE, size, texts: [[line.text, size, center, CENTER]] })
+		}
+		for (const line of frame.lines.subtitle) {
+			const size = sized(line, score.subTitleFontSize)
+			rows.push({ height: size * FRAME_LINE, size, texts: [[line.text, size, center, CENTER]] })
+		}
+		const composer = frame.lines.composer, lyricist = frame.lines.lyricist
+		for (let i = 0; i < Math.max(composer.length, lyricist.length); i++) {
+			const texts = []
+			let size = 0
+			if (i < composer.length) {
+				const s = sized(composer[i], score.composerFontSize); size = Math.max(size, s)
+				texts.push([composer[i].text, s, this.pageWidth - this.marginRight, RIGHT])
+			}
+			if (i < lyricist.length) {
+				const s = sized(lyricist[i], score.lyricistFontSize); size = Math.max(size, s)
+				texts.push([lyricist[i].text, s, this.marginLeft, LEFT])
+			}
+			rows.push({ height: size * FRAME_LINE, size, texts, bottom: true })
+		}
+		return rows
+	}
+
+	/** Height of a frame: with automatic size (MuseScore's default) its texts, at least 10 staff spaces. */
+	frameHeight(frame) {
+		const u = this.frameUnit(frame)
+		if (!frame.autoSize) return (frame.height ?? 10) * u
+		let content = 0
+		for (const row of this.frameRows(frame)) content += row.height
+		return Math.max(content, 10 * u)
+	}
+
+	/** The texts of a frame whose top is at y: title and subtitle from the top, composer and lyricist at the bottom. */
 	drawFrame(painter, frame, y) {
-		const center = this.pageWidth / 2
-		if (frame.title) { y += TITLE * 1.1; painter.text(frame.title, center, y - TITLE * 0.25, TITLE, 0, CENTER) }
-		if (frame.subtitle) { y += SUBTITLE * 1.4; painter.text(frame.subtitle, center, y - SUBTITLE * 0.3, SUBTITLE, 0, CENTER) }
-		if (frame.composer || frame.lyricist) {
-			y += COMPOSER * 1.8
-			painter.text(frame.composer, this.pageWidth - this.marginRight, y - COMPOSER * 0.3, COMPOSER, 0, RIGHT)
-			painter.text(frame.lyricist, this.marginLeft, y - COMPOSER * 0.3, COMPOSER, 0, LEFT)
+		const rows = this.frameRows(frame)
+		const height = this.frameHeight(frame)
+		const bottom = y + height
+		const lower = rows.filter(row => row.bottom), upper = rows.filter(row => !row.bottom)
+		let lowerHeight = 0
+		for (const row of lower) lowerHeight += row.height
+		// Title and subtitle on top unless the file aligns them to the bottom of the frame.
+		const atBottom = frame.bottom && (frame.bottom.title || frame.bottom.subtitle)
+		let cursor = atBottom ? bottom - lowerHeight - upper.reduce((sum, row) => sum + row.height, 0) : y
+		for (const row of upper) {
+			cursor += row.height
+			for (const [text, size, x, align] of row.texts) painter.text(text, x, cursor - size * 0.3, size, 0, align)
+		}
+		cursor = bottom - lowerHeight
+		for (const row of lower) {
+			cursor += row.height
+			for (const [text, size, x, align] of row.texts) painter.text(text, x, cursor - size * 0.3, size, 0, align)
 		}
 	}
 
@@ -932,7 +1218,7 @@ export class ScoreEngraver {
 		if (this.showNames) {
 			for (let s = 0; s < staffCount; s++) {
 				const staff = staves[s]
-				const name = system.firstSystem ? staff.name : staff.shortName
+				const name = system.longNames ? staff.name : staff.shortName
 				if (!name) continue
 				let end = s
 				while (end + 1 < staffCount && staves[end + 1].part === staff.part) end++
@@ -1062,7 +1348,7 @@ export class ScoreEngraver {
 			if (spanner.kind === SpannerKind.SLUR) this.drawSlur(p, system, spanner)
 			else if (spanner.kind === SpannerKind.VOLTA) { if (s === 0) drawVolta(p, system, spanner) } else this.drawHairpin(p, system, s, spanner)
 		}
-		drawLyrics(p, system, chords)
+		drawLyrics(p, system, chords, this.lyricsSize(), this.score)
 		this.drawAnnotations(p, system, s)
 	}
 
@@ -1195,6 +1481,21 @@ export class ScoreEngraver {
 		drawCurve(p, x1, y1, x2, y2, above, Math.min(bulge, 6), 0.2)
 	}
 
+	/**
+	 * Baseline for a dynamic or hairpin below the staff between x1 and x2: like MuseScore's autoplace just below
+	 * the notes there (0.5 staff spaces apart), at least 2.5 staff spaces below the staff; under lyrics below them.
+	 */
+	belowBaseline(system, s, x1, x2, ascent) {
+		if (system.chords[s].some(chord => chord.cr.lyrics.length > 0)) return system.dynamicBase[s]
+		let bottom = 4
+		for (const chord of system.chords[s]) {
+			if (!chord.cr.visible) continue
+			if (chord.x + chord.noteWidth < x1 - 0.3 || chord.x > x2 + 0.3) continue
+			bottom = Math.max(bottom, chord.bottom)
+		}
+		return Math.max(6.5, bottom + 0.5 + ascent)
+	}
+
 	drawHairpin(p, system, s, hairpin) {
 		const startHere = hairpin.startTick >= system.startTick(), endHere = hairpin.endTick <= system.endTick()
 		let x1 = startHere ? system.xAt(hairpin.startTick, false) : system.headerEnd
@@ -1208,7 +1509,7 @@ export class ScoreEngraver {
 			if (dynamic) x2 = Math.min(x2, noteCenterAt(system, s, hairpin.endTick) - dynamicWidth(p, dynamic.text) / 2 - 0.6)
 		}
 		if (x2 - x1 < 1) return
-		const y = system.dynamicBase[s] - 0.6, open = 0.6
+		const y = this.belowBaseline(system, s, x1, x2, 1.2) - 0.6, open = 0.6
 		const crescendo = hairpin.kind === SpannerKind.CRESCENDO
 		const startOpen = crescendo ? (startHere ? 0 : open * 0.5) : open
 		const endOpen = crescendo ? open : (endHere ? 0 : open * 0.5)
@@ -1223,7 +1524,8 @@ export class ScoreEngraver {
 			const measureEnd = measure.tick + measure.ticks
 			for (const annotation of measure.staves[s].annotations) {
 				if (annotation.kind === Annotation.DYNAMIC) {
-					drawDynamic(p, annotation.text, noteCenterAt(system, s, annotation.tick), system.dynamicBase[s])
+					const center = noteCenterAt(system, s, annotation.tick), width = dynamicWidth(p, annotation.text)
+					drawDynamic(p, annotation.text, center, this.belowBaseline(system, s, center - width / 2, center + width / 2, dynamicAscent(annotation.text)))
 					continue
 				}
 				if (annotation.kind === Annotation.TEXT_BELOW) {
@@ -1247,6 +1549,8 @@ export class ScoreEngraver {
 				const height = glyph ? 3.6 : size * 0.8 + (lines.length - 1) * size * 1.15 + (boxed ? 0.8 : 0)
 				let x
 				if (atEnd) x = placement.end() - width - 0.2
+				// Like MuseScore, a rehearsal mark at the start of a system stands at the start of the staff.
+				else if (annotation.kind === Annotation.REHEARSAL && annotation.tick === measure.tick && placement.systemStart) x = system.x0 + 0.5
 				else if (glyph || annotation.kind === Annotation.REHEARSAL) x = placement.xAt(annotation.tick) - (annotation.tick === measure.tick ? 1.0 : 0)
 				else x = placement.xAt(annotation.tick)
 				x = Math.max(this.marginLeft, Math.min(x, system.x1 - width))
@@ -1269,16 +1573,7 @@ export class ScoreEngraver {
 	}
 }
 
-function newPage() { return { systems: [], y: [], frames: [], title: false, titleBottom: 0 } }
-
-/** Height of the texts of a title frame. */
-function frameHeight(frame) {
-	let height = 0
-	if (frame.title) height += TITLE * 1.1
-	if (frame.subtitle) height += SUBTITLE * 1.4
-	if (frame.composer || frame.lyricist) height += COMPOSER * 1.8
-	return height
-}
+function newPage() { return { systems: [], y: [], frames: [] } }
 
 function fixedWidth(ms, systemStart) {
 	let sum = ms.lead + (systemStart ? 0 : ms.changes) + ms.trail
@@ -1495,22 +1790,36 @@ function drawVolta(p, system, volta) {
 	if (endHere && volta.endHook) p.line(x2, y, x2, y + 2.2, 0.11)
 }
 
-function drawLyrics(p, system, chords) {
+const LYRIC_PUNCTUATION = /^([\p{P}\s]*)(.*?)([\p{P}\s]*)$/u
+
+/**
+ * Extent of a syllable left and right of the note centre: like MuseScore the word is centred without leading
+ * and trailing punctuation, which hangs out ("Flucht," is centred on "Flucht").
+ */
+function lyricExtent(measurer, text, size) {
+	const match = LYRIC_PUNCTUATION.exec(text)
+	if (!match || match[2] === '') { const width = measurer.textWidth(text, size, 0); return [width / 2, width / 2] }
+	const core = measurer.textWidth(match[2], size, 0)
+	return [core / 2 + (match[1] ? measurer.textWidth(match[1], size, 0) : 0), core / 2 + (match[3] ? measurer.textWidth(match[3], size, 0) : 0)]
+}
+
+function drawLyrics(p, system, chords, size, score) {
 	const ordered = [...chords].sort((a, b) => a.cr.tick - b.cr.tick)
 	const pendingHyphen = new Map()
 	for (const chord of ordered) {
 		for (const lyric of chord.cr.lyrics) {
 			const baseline = system.lyricBase[chord.staff] + lyric.verse * 2.5
 			const center = chord.cr.rest ? chord.x + chord.noteWidth / 2 : chord.centerX()
-			const width = p.textWidth(lyric.text, LYRICS, 0)
+			const [left, right] = lyricExtent(p, lyric.text, size)
 			const hyphen = pendingHyphen.get(lyric.verse)
 			pendingHyphen.delete(lyric.verse)
 			if (hyphen !== undefined) {
-				const from = hyphen, to = center - width / 2
-				if (to - from > 0.8) p.line((from + to) / 2 - 0.4, baseline - LYRICS * 0.28, (from + to) / 2 + 0.4, baseline - LYRICS * 0.28, 0.12)
+				const from = hyphen, to = center - left
+				const length = Math.min(score.lyricsDashMaxLength, to - from - 2 * score.lyricsDashPad)
+				if (length >= score.lyricsDashMinLength * 0.5) p.line((from + to - length) / 2, baseline - size * 0.28, (from + to + length) / 2, baseline - size * 0.28, 0.12)
 			}
-			p.text(lyric.text, center, baseline, LYRICS, 0, CENTER)
-			if (lyric.syllabic === 'begin' || lyric.syllabic === 'middle') pendingHyphen.set(lyric.verse, center + width / 2)
+			p.text(lyric.text, center - left, baseline, size, 0, LEFT)
+			if (lyric.syllabic === 'begin' || lyric.syllabic === 'middle') pendingHyphen.set(lyric.verse, center + right)
 		}
 	}
 }
@@ -1529,6 +1838,14 @@ function noteCenterAt(system, s, tick) {
 }
 
 function isDynamicLetters(text) { return text.length > 0 && [...text].every(c => Glyphs.dynamicLetter(c)) }
+
+/** Height of a dynamic above its baseline. */
+function dynamicAscent(text) {
+	if (!isDynamicLetters(text)) return 1.2
+	let ascent = 0
+	for (const c of text) ascent = Math.max(ascent, -Glyphs.box(Glyphs.dynamicLetter(c))[1])
+	return ascent
+}
 
 function dynamicWidth(p, text) {
 	if (!isDynamicLetters(text)) return p.textWidth(text, TEXT, ITALIC)

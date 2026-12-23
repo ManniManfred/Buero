@@ -42,13 +42,35 @@ Bei Fehlerkorrekturen im NotenLeser lassen sich diese Dateien einfach neu kopier
   wie MuseScore (nicht am Abschnittsanfang, nicht über Auftakten) und Schlüsselwechsel nur, wenn sich der
   Schlüssel ändert und nicht am Ende eines Abschnitts.
 
-## Abstände und Zeilen wie MuseScore (nur in Büro)
+## Satz wie MuseScore 4 (nur in Büro)
 
-- `core/museScoreReader.js`, `core/musicModel.js`: liest `staffDistance`, `akkoladeDistance`,
-  `minSystemDistance` und `maxSystemDistance` aus dem Stil.
-- `core/scoreEngraver.js`: Notenzeilen halten nur dort mehr Abstand, wo sich ihre Inhalte wirklich
-  nahekommen (Skyline je Notenlinienabstand). Takte bis zu einem Zeilenumbruch werden in ein System
-  gestaucht, wenn sie dabei hineinpassen, statt einen einzelnen Takt in eine eigene Zeile zu setzen.
+Abgeglichen mit PDFs und Takt-/Notenpositionen (`.mpos`, `.spos`), die MuseScore 4.7 aus denselben Dateien
+erzeugt; die Regeln folgen den MuseScore-Quellen (`horizontalspacing.cpp`, `systemlayout.cpp`,
+`pagelayout.cpp`, `verticalgapdata.cpp`, `boxlayout.cpp`).
+
+- `core/museScoreReader.js`, `core/musicModel.js`: liest die dafür nötigen Stilwerte (Abstände, Verteilung,
+  Schriftgrößen, Liedtext) und die Werte der Rahmen (Höhe, Abstände, automatische Größe, Ausrichtung,
+  Schriftgröße je Zeile).
+- `core/scoreEngraver.js`:
+  - Notenabstand nach MuseScores Formel (3,5 Linienabstände je Viertel, `measureSpacing`, `spacingDensity`),
+    Mindesttaktbreite, Punkte nur wo nötig; Liedtext mit `lyricsMinDistance` und Platz für Bindestriche.
+  - Letzte Zeile eines Stücks oder Abschnitts bleibt unter `lastSystemFillLimit` ungestreckt.
+  - Rahmen (VBox) mit automatischer Höhe (mindestens 10 Linienabstände), Abständen zu den Systemen wie
+    MuseScore; der erste Rahmen unabhängig von der Notengröße; Texte in Punkt, nicht mit der Notengröße.
+  - Notenzeilen und Systeme halten nur dort Abstand, wo sich ihre Inhalte nahekommen (Skyline).
+    Dynamik und Gabeln stehen einzeln knapp unter den Noten an ihrer Stelle.
+  - Vertikale Verteilung (`enableVerticalSpread`, MuseScore 4) wie `PageLayout::distributeStaves`.
+  - Seitenzahlen ab Seite 2, Studierzeichen am Zeilenanfang am Anfang der Notenzeile.
+  - Balken wie MuseScores Standardgruppen: eine Note beginnt eine neue Gruppe nur an einer Grenze für ihren
+    eigenen Notenwert (punktierte Achtel + Sechzehntel bekommen einen Balken).
+  - Mindestabstände: Fähnchen und Pausenzeichen nach rechts, `noteBarDistance` vor dem Taktstrich,
+    `barNoteDistance` nach dem Taktstrich. Liedtext: Satzzeichen am Wortrand hängen aus, Silben mit
+    Bindestrich halten nur Strichlänge plus Ränder Abstand, Silben nur zu Silben.
+  - Jeder Abschnitt beginnt eingerückt mit den langen Instrumentnamen; Namen und Klammer so breit wie in
+    MuseScore. Einige Werte (Taktstrich, Zeilenanfang, Toleranz beim Umbruch) sind an MuseScore-Ausgaben
+    abgemessen und im Code als Konstanten benannt.
+- `fonts/Edwin-*.otf` (MuseScores Textschrift, SIL OFL, siehe `fonts/Edwin-LICENSE.txt`): Liedtext und Titel
+  brauchen damit so viel Platz wie in MuseScore; `web/reader.js` lädt sie zusammen mit Leland.
 
 ## Bearbeiten (nur in Büro)
 
