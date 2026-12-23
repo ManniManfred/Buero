@@ -511,7 +511,8 @@ export class Reader {
 			this.updateWakeLock()
 			this.refreshInfo()
 			this.showBanner(this.files.length > 1 ? `${file.name}\n${this.positionLabel(' / ')}` : file.name)
-			if (start && start.play) await this.autoPlay()
+			if (start && start.edit) this.startEditing()
+			else if (start && start.play) await this.autoPlay()
 		} catch (e) {
 			if (token !== this.openToken) return
 			console.error(e)

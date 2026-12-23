@@ -116,7 +116,7 @@ export function tupfer_ask(frameId) {
 // Noten-Ansicht (crates/web/notenleser/, liegt als eigener Ordner in dist/): wird erst
 // beim ersten Öffnen geladen. Nur eine Ansicht zugleich; notenleser_close baut sie ab.
 // onSave(id, bytes, basis) liefert ein Promise mit {version, url} (siehe notenleser.rs); null = nur lesen.
-// startJson: {parts, quiet, play} für das erste Lied oder ""; linkFor(id, partsJson, quiet) liefert die
+// startJson: {parts, quiet, play, edit} für das erste Lied oder ""; linkFor(id, partsJson, quiet) liefert die
 // Adresse eines Links auf das Lied mit diesen Stimmen (partsJson "null" = alle), null = kein Link.
 let notenleserView = null;
 let notenleserRequest = 0;

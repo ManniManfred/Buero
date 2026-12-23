@@ -101,6 +101,8 @@ pub struct Ctx {
     pub tupfer_doc: RwSignal<Option<i64>>,
     /// MuseScore-Dokument in der Noten-Ansicht (0 = erstes Lied der Sammlung)
     pub noten: RwSignal<Option<i64>>,
+    /// Noten-Ansicht gleich im Bearbeitungsmodus öffnen (gilt für das nächste Öffnen)
+    pub noten_edit: RwSignal<bool>,
     /// Bild bzw. Video in der Diashow (0 = erstes der Liste)
     pub diashow: RwSignal<Option<i64>>,
     /// Diashow gleich abspielen (beim Öffnen per Knopf; nicht Teil der Adresse)
@@ -157,6 +159,7 @@ impl Ctx {
             office_doc: RwSignal::new(None),
             tupfer_doc: RwSignal::new(None),
             noten: RwSignal::new(None),
+            noten_edit: RwSignal::new(false),
             diashow: RwSignal::new(None),
             diashow_play: RwSignal::new(false),
             text_doc: RwSignal::new(None),

@@ -12,7 +12,8 @@
  * onSave(id, bytes: Uint8Array, basis): speichert eine bearbeitete Datei als neue Version (basis: Version, auf
  * der die Bearbeitung beruht, null = trotzdem speichern); liefert ein Promise mit {version, url}. Ohne onSave
  * gibt es keinen Bearbeitungsmodus.
- * start: {parts: ['Tenor', '2'], quiet, play} für das erste Lied, z. B. aus einem Link (siehe Reader).
+ * start: {parts: ['Tenor', '2'], quiet, play, edit} für das erste Lied, z. B. aus einem Link (siehe Reader);
+ * edit öffnet es gleich im Bearbeitungsmodus.
  * linkFor(id, parts, quiet): Adresse eines Links auf das Lied mit diesen Stimmen (parts null = alle); damit
  * bietet der Stimmen-Dialog „Link kopieren“ an.
  * Gibt { destroy(), requestClose() } zurück: destroy baut die Ansicht ab, requestClose schließt sie wie ✕

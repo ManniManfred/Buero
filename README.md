@@ -247,7 +247,7 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Takt und automatischem Weiterblättern, Taktbereiche in Schleife, einzelne
   Stimmen, eigene Stimme farbig hervorheben. Die Ansicht stammt aus dem
   [NotenLeser](https://github.com/ManniManfred/NotenLeser) (`crates/web/notenleser/`).
-  **Bearbeiten** (✎, MuseScore 3/4): Note oder Pause antippen, dann Tonhöhe
+  **Bearbeiten** (in der Detailansicht oder ✎ in den Noten, MuseScore 3/4): Note oder Pause antippen, dann Tonhöhe
   (C–H, ↑/↓ Halbton, Strg+↑/↓ Oktave, enharmonisch verwechseln), Länge (1–7,
   Punktierung; Pausen füllen auf, längere Noten verdrängen die folgenden),
   Akkordtöne, Haltebögen, Pause statt Note, Takte einfügen/löschen und Titel
