@@ -38,7 +38,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
 - **Neue Dokumente** (Knopf „Neu“): leeres Word-Dokument, Excel-Tabelle,
   PowerPoint-Präsentation (16:9), Textdatei oder Markdown-Datei anlegen – in der
   links gewählten Sammlung, sonst im Eingang. Office-Dateien öffnen sich danach
-  in Euro-Office (falls eingerichtet), Text und Markdown im eingebauten Editor.
+  in Euro-Office (falls eingerichtet, sonst in WordCraft, GridCraft bzw.
+  DeckCraft), Text und Markdown im eingebauten Editor.
   Mit Tupfer Designer auch ein neues Tupfer-Projekt (wird beim ersten Speichern
   im Eingang angelegt).
 - **Text- und Markdown-Editor**: Textdateien (`.txt`, `.csv`, `.json`, …) und
@@ -79,8 +80,12 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   gespeicherten Dokumente; die Suche läuft dann über Titel, Dateiname und
   erkannten Text. Mit Verbindung werden neue und geänderte Dokumente beim Start
   nachgeladen; Übersicht, Speicherbedarf und „Alle löschen“ unter
-  Einstellungen → Offline. Abmelden löscht die Offline-Daten. Braucht HTTPS
-  (oder `localhost`); im Desktop-Client gibt es dafür den Sync-Ordner.
+  Einstellungen → Offline. Word-, Excel- und PowerPoint-Dateien lassen sich
+  offline in WordCraft, GridCraft und DeckCraft bearbeiten; Gespeichertes wird
+  hochgeladen, sobald der Server wieder erreichbar ist (siehe
+  [Craft-Editoren](#craft-editoren-wordcraft-gridcraft-deckcraft)). Abmelden
+  löscht die Offline-Daten (auch noch nicht hochgeladene Speicherungen). Braucht
+  HTTPS (oder `localhost`); im Desktop-Client gibt es dafür den Sync-Ordner.
 - **Zurück-Taste und Lesezeichen**: Die Ansicht steht in der Adresse
   (z. B. `#/sammlung/12/dokument/345?q=rechnung`). Die Zurück- und Vor-Taste
   des Browsers (auf dem Handy die Zurück-Geste) wechseln zwischen Sammlungen,
@@ -233,6 +238,11 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
 - **Bearbeiten mit Euro-Office** (OnlyOffice-kompatibel): Word-, Excel- und
   PowerPoint-Dateien sowie OpenDocument direkt im Browser bearbeiten. Beim
   Schließen (oder mit „Speichern“) legt Büro eine neue Version an.
+- **Bearbeiten mit WordCraft, GridCraft und DeckCraft**: Word-, Excel- und
+  PowerPoint-Dateien ohne eigenen Document Server direkt im Browser bearbeiten –
+  ergänzend zu Euro-Office und auch offline. „Speichern“ legt eine neue Version
+  an. Liegen dem Docker-Image bei, neuere Versionen lädt der Server selbst nach
+  (siehe [Craft-Editoren](#craft-editoren-wordcraft-gridcraft-deckcraft)).
 - **Bearbeiten mit dem Tupfer Designer**: tiptoi-Projekte (`.tupfer`) direkt im
   Browser bearbeiten ([Tupfer](https://github.com/ManniManfred/Tupfer), liegt dem
   Docker-Image bei). „Speichern“ im Designer legt eine neue Version an; hat
@@ -257,7 +267,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   **Texte** über und unter den Noten, Studierzeichen, **Tempo** sowie Komponist,
   Textdichter und weitere Angaben. **Dynamik**, Staccato, Tenuto, Akzente und
   Fermaten; Bindebögen (S) und Gabeln (`<` `>`) von der gewählten bis zur
-  danach angetippten Note. Geändert wird die MuseScore-Datei selbst,
+  danach angetippten Note. **Tonart** und **Taktart** ab dem gewählten Takt;
+  bei der Taktart werden die Takte neu aufgeteilt, Noten über einem Taktstrich
+  bekommen Haltebögen. Geändert wird die MuseScore-Datei selbst,
   alles Übrige (Layout, Texte, Einstellungen, Einzelstimmen) bleibt erhalten;
   „Speichern“ bzw. Strg+S legt eine neue Version an (mit neuem Vorschaubild).
   Die Detailansicht und Freigaben einer einzelnen Datei zeigen die Noten außerdem
@@ -393,7 +405,10 @@ Minuten und ca. 2–4 GB RAM).
 | `BUERO_DESKTOP_DIR` | `/app/desktop` (Docker) | Eigene Installationsdateien des Desktop-Clients (statt GitHub), werden unter `/desktop/` angeboten |
 | `BUERO_DESKTOP_REPO` | `ManniManfred/Buero` | GitHub-Repository, dessen Release zur Server-Version die Desktop-Installer liefert; `off` = aus |
 | `BUERO_NOTENLESER_SOUNDS_DIR` | `/app/notenleser-sounds` (Docker) | Klänge für die Wiedergabe in der Noten-Ansicht, werden unter `/notenleser/sounds/` ausgeliefert. Fehlen sie, klingt die Wiedergabe synthetisch |
-| `BUERO_TUPFER_DIR` | `/app/tupfer` (Docker) | Web-Version des Tupfer Designers, wird unter `/tupfer/` ausgeliefert. Fehlt sie, gibt es kein „Bearbeiten“ für `.tupfer` |
+| `BUERO_TUPFER_DIR` | `/app/tupfer` (Docker) | Mitgelieferte Web-Version des Tupfer Designers (mit `VERSION`), wird unter `/tupfer/` ausgeliefert, sofern keine neuere nachgeladen ist |
+| `BUERO_CRAFT_DIR` | `/app/craft` (Docker) | Mitgelieferte Web-Versionen von WordCraft, GridCraft und DeckCraft (`<app>/` mit `VERSION`) |
+| `BUERO_WEBAPP_UPDATES` | `6` | Alle so viele Stunden nach neuen Releases der Editoren (Craft, Tupfer) suchen und sie nachladen; `off` = aus |
+| `BUERO_WEBAPP_PIN` | – | Feste Versionen bzw. abgeschaltete Editoren, z. B. `wordcraft=0.21.0,deckcraft=off` |
 
 ### Sicherheit
 
@@ -516,7 +531,55 @@ docker build --build-arg TUPFER_URL=https://github.com/ManniManfred/Tupfer/relea
 ```
 
 Ohne Docker: die Web-Version (`dotnet publish Tupfer.Designer.Browser`, Ordner
-`wwwroot`) nach `./tupfer` legen oder `BUERO_TUPFER_DIR` setzen.
+`wwwroot`) nach `./tupfer` legen oder `BUERO_TUPFER_DIR` setzen. Neuere Releases
+lädt der Server selbst nach, siehe [Editoren aktuell halten](#editoren-aktuell-halten).
+
+### Craft-Editoren (WordCraft, GridCraft, DeckCraft)
+
+[WordCraft](https://github.com/storytold/wordcraft) (Word: `.docx`, `.doc`,
+`.odt`, `.rtf`), [GridCraft](https://github.com/storytold/gridcraft) (Excel:
+`.xlsx`, `.xlsm`) und [DeckCraft](https://github.com/storytold/deckcraft)
+(PowerPoint: `.pptx`, `.ppt`) laufen als WebAssembly ganz im Browser – ohne
+Document Server. Das Docker-Image bringt ihre Web-Versionen mit
+(`--build-arg CRAFT_APPS=""` lässt sie weg). Im Detailbereich heißt der Knopf
+„Bearbeiten“, ist auch Euro-Office eingerichtet, „WordCraft“ usw. neben dessen
+„Bearbeiten“.
+
+- **Speichern**: „Speichern“ im Editor legt eine neue Version an. Hat inzwischen
+  jemand anderes gespeichert, wird es trotzdem die neueste Version, die andere
+  bleibt unter „Versionen“ erhalten. „Speichern unter“ und Exporte (PDF, …)
+  werden neue Dokumente in denselben Sammlungen (bzw. neue Versionen eines
+  gleichnamigen Dokuments dort).
+- **Offline**: Der Service Worker speichert einen Editor beim ersten Öffnen und
+  lädt ihn für die Dateitypen der offline gespeicherten Dokumente vor. Ohne
+  Verbindung wird „Speichern“ vorgemerkt und beim nächsten Abgleich hochgeladen.
+- **Desktop-Client**: Der Editor läuft über die Vermittlungsseite
+  `/craft-host/` des Servers (die Host-Anbindung der Craft-Apps verlangt
+  denselben Ursprung).
+- **Größe**: Die WordCraft-wasm hat über 100 MB (komprimiert rund 45 MB); das
+  erste Öffnen dauert entsprechend. Danach kommt sie aus dem Browser-Cache.
+- Die Editoren sind noch vor Version 1.0 – bei wichtigen Dateien hilft die
+  Versionsliste, falls etwas nicht stimmt.
+
+### Editoren aktuell halten
+
+Die Craft-Editoren und der Tupfer Designer erscheinen oft neu. Damit nicht
+jedes Mal ein neues Docker-Image nötig ist, sucht der Server alle
+`BUERO_WEBAPP_UPDATES` Stunden (Standard 6, erstmals kurz nach dem Start) nach
+dem neuesten Release auf GitHub (keine Vorabversionen), prüft die
+SHA-256-Prüfsumme der Datei, packt sie nach `<Datenverzeichnis>/webapps/<app>/<version>/`
+aus und schaltet erst dann um. Verwendet wird immer die höchste vorhandene
+Version – aus dem Image oder nachgeladen. Die vorige nachgeladene Version
+bleibt liegen, ältere werden gelöscht.
+
+- Craft-Editoren werden unter `/webapps/<app>/<version>/` ausgeliefert: Nach
+  einem Update laden Browser und Service Worker die neue Version, eine alte im
+  Cache stört nicht.
+- Klappt etwas mit einer neuen Version nicht: `BUERO_WEBAPP_PIN=wordcraft=0.21.0`
+  hält eine Version fest (wird bei Bedarf geladen), `wordcraft=off` schaltet
+  einen Editor ab. `BUERO_WEBAPP_UPDATES=off` schaltet das Nachladen ganz ab.
+- Einstellungen → Wartung zeigt die Versionen; „Jetzt nach neuen Versionen
+  suchen“ prüft sofort.
 
 ### PDF-Ansicht
 
@@ -795,7 +858,8 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `GET/POST` | `/api/tags` · `PATCH/DELETE /api/tags/{id}` | Tags |
 | `GET` | `/api/stats` | Anzahl, Größe, offene Verarbeitung |
 | `GET/POST` | `/api/shares[?document_id=&collection_id=]` · `DELETE /api/shares/{id}` | Freigabelinks |
-| `GET` | `/api/features` · `/api/office/config/{id}` | Aktive Zusatzfunktionen · Euro-Office-Editor-Konfiguration |
+| `GET` | `/api/features` · `/api/office/config/{id}` | Aktive Zusatzfunktionen (mit Versionen der Craft-Editoren) · Euro-Office-Editor-Konfiguration |
+| `GET` · `POST` | `/api/webapps` · `/api/webapps/check` | Stand der Editoren (Craft, Tupfer) · jetzt nach neuen Versionen suchen und nachladen |
 | `POST` | `/api/admin/reindex` · `/api/admin/reprocess-failed` | Wartung |
 | `GET` | `/api/admin/backup` | Backup als tar-Archiv |
 | `POST` | `/api/admin/restore` | Backup einspielen (Archiv als Anfragekörper), danach Neustart |

@@ -5,7 +5,7 @@ import { AudioPlayer } from './audioPlayer.js'
 import { SoundBank } from './soundBank.js'
 import { CameraGestures, drawGestureDebug } from './cameraGestures.js'
 import { button, choiceDialog, el, formDialog, pickDialog, promptDialog, showEditHelp, showPartsDialog, showSettingsDialog } from './ui.js'
-import { ARTICULATIONS, DURATION_NAMES, DYNAMICS, EditError, STEP_NAMES, TEMPO_UNITS, ScoreEditor, noteName } from '../core/scoreEditor.js'
+import { ARTICULATIONS, DURATION_NAMES, DYNAMICS, EditError, KEY_NAMES, STEP_NAMES, TEMPO_UNITS, ScoreEditor, noteName } from '../core/scoreEditor.js'
 import { chordAt, chordBox } from '../core/scoreHits.js'
 
 // Taken from the NotenLeser (https://github.com/ManniManfred/NotenLeser) and reduced to MuseScore files from
@@ -201,7 +201,10 @@ export class Reader {
 					b('− Takt', () => this.deleteMeasure(), 'Gewählten Takt löschen'),
 				]),
 				group([
-					this.lyricsButton,
+					b('Tonart', () => this.editKey(), 'Tonart ab dem gewählten Takt'),
+					b('Taktart', () => this.editTime(), 'Taktart ab dem gewählten Takt'),
+				]),
+				group([
 					this.dynamicButton,
 					this.articulationButton,
 					this.slurButton,
@@ -209,6 +212,7 @@ export class Reader {
 					this.diminuendoButton,
 				]),
 				group([
+					this.lyricsButton,
 					b('Text', () => this.editTexts(), 'Text über oder unter der Note, Studierzeichen'),
 					b('Tempo', () => this.editTempo(), 'Tempo ab der gewählten Note'),
 					b('Titel', () => this.editInfo(), 'Titel, Komponist und andere Angaben ändern'),
@@ -1392,6 +1396,38 @@ export class Reader {
 		const a = this.editor.resolve(pending.from), b = this.editor.resolve(to)
 		if (pending.type === 'Slur' && a === b) return
 		this.edit(() => this.editor.addSpanner(pending.from, to, pending.type, pending.subtype))
+	}
+
+	async editKey() {
+		const chordRest = this.selectedChord()
+		if (!chordRest) { this.toast('Bitte zuerst eine Note im gewünschten Takt antippen'); return }
+		const current = this.editor.keyAt(chordRest.staff, chordRest.measureIndex)
+		const signs = k => (k === 0 ? 'ohne Vorzeichen' : `${Math.abs(k)} ${k > 0 ? '♯' : '♭'}`)
+		const options = []
+		for (let k = -7; k <= 7; k++) options.push([String(k), `${KEY_NAMES[k]} (${signs(k)})`])
+		const several = this.editor.score.staves.some((_, i) => this.editor.transposition(i).fifths !== this.editor.transposition(chordRest.staff).fifths)
+		const values = await formDialog(this.root, `Tonart ab Takt ${this.doc.score.measures[chordRest.measureIndex].number}`, [{
+			name: 'key', label: several ? 'Tonart, wie sie in dieser Notenzeile steht (transponierende Instrumente passend dazu)' : 'Tonart',
+			type: 'select', value: String(current), options, hint: 'Gilt bis zum nächsten Tonartwechsel. Die Noten behalten ihre Tonhöhe.',
+		}])
+		if (values) this.edit(() => this.editor.setKey(this.selection, Number(values.key)))
+	}
+
+	async editTime() {
+		const chordRest = this.selectedChord()
+		if (!chordRest) { this.toast('Bitte zuerst eine Note im gewünschten Takt antippen'); return }
+		const { n, d, symbol } = this.editor.timeAt(chordRest.measureIndex)
+		const current = symbol === 1 && n === 4 && d === 4 ? 'C' : symbol === 2 && n === 2 && d === 2 ? '¢' : `${n}/${d}`
+		const values = await formDialog(this.root, `Taktart ab Takt ${this.doc.score.measures[chordRest.measureIndex].number}`, [{
+			name: 'time', label: 'Taktart, z. B. 3/4, 6/8, C oder ¢', value: current,
+			hint: 'Gilt bis zum nächsten Taktartwechsel. Die Takte werden neu aufgeteilt; Noten über einem Taktstrich bekommen einen Haltebogen.',
+		}])
+		if (!values) return
+		const text = values.time.replace(/\s/g, '')
+		const match = text.match(/^(\d{1,2})\/(\d{1,2})$/)
+		const time = /^c$/i.test(text) ? { n: 4, d: 4, symbol: 1 } : text === '¢' ? { n: 2, d: 2, symbol: 2 } : match ? { n: Number(match[1]), d: Number(match[2]) } : null
+		if (!time) { this.toast('Bitte eine Taktart wie 3/4 eingeben', true); return }
+		this.edit(() => this.editor.setTime(this.selection, time))
 	}
 
 	insertMeasure() {

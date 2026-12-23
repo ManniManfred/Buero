@@ -40,6 +40,13 @@ export const ARTICULATIONS = {
 	fermata: 'Fermate',
 }
 
+/** Major and minor key by number of accidentals (flats negative), German names. */
+export const KEY_NAMES = {
+	'-7': 'Ces-Dur / as-Moll', '-6': 'Ges-Dur / es-Moll', '-5': 'Des-Dur / b-Moll', '-4': 'As-Dur / f-Moll', '-3': 'Es-Dur / c-Moll',
+	'-2': 'B-Dur / g-Moll', '-1': 'F-Dur / d-Moll', 0: 'C-Dur / a-Moll', 1: 'G-Dur / e-Moll', 2: 'D-Dur / h-Moll', 3: 'A-Dur / fis-Moll',
+	4: 'E-Dur / cis-Moll', 5: 'H-Dur / gis-Moll', 6: 'Fis-Dur / dis-Moll', 7: 'Cis-Dur / ais-Moll',
+}
+
 const STEP_PC = [0, 2, 4, 5, 7, 9, 11] // C D E F G A B
 const STEP_TPC = [14, 16, 18, 13, 15, 17, 19]
 const TPC_STEPS = [3, 0, 4, 1, 5, 2, 6] // tpc 13 (F) upwards in fifths
@@ -105,6 +112,27 @@ export function restsFor(start, length) {
 		const d = Frac.duration(chosen, 0)
 		position = position.add(d); left = left.sub(d)
 	}
+	return result
+}
+
+/** Note values for a sounding length that no single note may have, longest first; at most one dot each. */
+export function notesFor(length) {
+	const whole = durationFor(length)
+	if (whole && whole.dots < 2) return [whole]
+	const result = []
+	let left = length
+	while (left.cmp(new Frac(1, 128)) >= 0) {
+		let best = null
+		for (const [, value] of DURATION_TYPES) {
+			for (const dots of [1, 0]) {
+				const d = Frac.duration(value, dots)
+				if (d.cmp(left) <= 0 && d.d <= 128 && (!best || d.cmp(best.length) > 0)) best = { value, dots, length: d }
+			}
+		}
+		result.push({ value: best.value, dots: best.dots })
+		left = left.sub(best.length)
+	}
+	if (!left.isZero()) throw new EditError('Eine Note lässt sich hier nicht passend teilen')
 	return result
 }
 
@@ -241,9 +269,11 @@ export class ScoreEditor {
 			this.fixSpanners([...pairs, ...this.newPairs])
 			this.doc.setScore(readMuseScoreSource(this.doc.source, this.doc.parseXml))
 		} catch (e) {
+			this.lengths = null
 			this.load(before)
 			throw e
 		}
+		this.lengths = null
 		this.undoStack.push(before)
 		if (this.undoStack.length > 200) this.undoStack.shift()
 		this.redoStack = []
@@ -526,7 +556,11 @@ export class ScoreEditor {
 		return items
 	}
 
-	measureLength(measure) { return Frac.ticks(this.score.measures[measure].ticks, this.score.division) }
+	measureLength(measure) {
+		// While a change moves barlines, the model still has the old measures.
+		if (this.lengths) return this.lengths[measure] || new Frac(1)
+		return Frac.ticks(this.score.measures[measure].ticks, this.score.division)
+	}
 
 	restElement(value, dots) {
 		const rest = this.xml.createElement('Rest')
@@ -903,6 +937,339 @@ export class ScoreEditor {
 		})
 	}
 
+	/** The time signature in effect at a measure: {n, d, symbol} (symbol 1 = C, 2 = alla breve). */
+	timeAt(measure) {
+		let symbol = 0
+		for (let m = 0; m <= measure; m++) if (this.score.measures[m].timeChange) symbol = this.score.measures[m].timeSymbol
+		return { n: this.score.measures[measure].timeN, d: this.score.measures[measure].timeD, symbol }
+	}
+
+	/** The signature of a kind ('KeySig', 'TimeSig') at the start of a measure. */
+	leadingSign(measureElement, tag) {
+		for (const e of kids(kid(measureElement, 'voice'))) {
+			if (e.tagName === 'Chord' || e.tagName === 'Rest' || e.tagName === 'location') return null
+			if (e.tagName === tag) return e
+		}
+		return null
+	}
+
+	/** Puts a signature at the start of a measure in the order clef, key, time. */
+	insertSign(measureElement, element) {
+		let voice = kid(measureElement, 'voice')
+		if (!voice) { voice = this.xml.createElement('voice'); measureElement.appendChild(voice) }
+		let reference = voice.firstChild
+		for (const tag of element.tagName === 'TimeSig' ? ['Clef', 'KeySig'] : ['Clef']) {
+			const e = this.leadingSign(measureElement, tag)
+			if (e) reference = e.nextSibling
+		}
+		voice.insertBefore(element, reference)
+	}
+
+	/**
+	 * Sets the key (written, as shown in the given staff; -7 … 7) from a measure up to the next key change in all
+	 * staves; transposing instruments get theirs. The notes keep their pitch.
+	 */
+	setKey(locator, written) {
+		this.change(() => {
+			const from = locator.measure
+			const fold = key => (key > 7 ? key - 12 : key < -7 ? key + 12 : key)
+			const concert = fold(written - this.transposition(locator.staff).fifths)
+			let changed = false
+			this.staffElements().forEach((staffElement, staff) => {
+				const key = staff === locator.staff ? written : fold(concert + this.transposition(staff).fifths)
+				if (this.keyAt(staff, from) === key) return
+				changed = true
+				const measures = kids(staffElement, 'Measure')
+				const old = this.leadingSign(measures[from], 'KeySig')
+				if (old) detach(old)
+				if (key !== (from > 0 ? this.keyAt(staff, from - 1) : 0)) {
+					const children = [['concertKey', concert]]
+					if (this.transposition(staff).transposed) children.push(['actualKey', key])
+					this.insertSign(measures[from], create(this.xml, 'KeySig', children))
+				}
+				// Accidentals follow from pitch and key; only those set by hand (role 1) stay.
+				for (let m = from; m < measures.length; m++) {
+					if (m > from && this.score.measures[m].staves[staff].key !== null) break
+					for (const accidental of Array.from(measures[m].getElementsByTagName('Accidental'))) if (textOf(accidental, 'role') !== '1') detach(accidental)
+				}
+			})
+			return changed
+		})
+		return locator
+	}
+
+	/** Sets the time signature from a measure up to the next one and moves the barlines (see rebar). */
+	setTime(locator, { n, d, symbol = 0 }) {
+		let selected = null
+		this.change(() => {
+			if (!(n >= 1 && n <= 32 && [1, 2, 4, 8, 16, 32].includes(d))) throw new EditError('Diese Taktart ist nicht möglich')
+			const from = locator.measure, old = this.timeAt(from), count = this.score.measures.length
+			if (old.n === n && old.d === d && old.symbol === symbol) return false
+			const chordRest = this.resolve(locator)
+			selected = chordRest && chordRest.element
+			let to = from + 1
+			while (to < count && !this.score.measures[to].timeChange) to++
+			const before = from > 0 ? this.timeAt(from - 1) : null
+			const lengths = this.score.measures.map((_, m) => this.measureLength(m))
+			const nominal = new Frac(n, d), oldNominal = new Frac(old.n, old.d)
+			const staves = this.staffElements()
+			for (const staffElement of staves) {
+				const sign = this.leadingSign(kids(staffElement, 'Measure')[from], 'TimeSig')
+				if (sign) detach(sign)
+			}
+			let region = lengths.slice(from, to)
+			if (nominal.cmp(oldNominal) !== 0) {
+				const starts = this.sectionStarts(from, to)
+				// From the back, so the measures before keep their index.
+				region = []
+				for (let i = starts.length - 1; i >= 0; i--) {
+					const end = i + 1 < starts.length ? starts[i + 1] : to
+					const plan = this.planSection(lengths.slice(starts[i], end), nominal, oldNominal)
+					for (const staffElement of staves) this.rebar(staffElement, starts[i], plan)
+					region.unshift(...plan.lengths)
+				}
+				this.lengths = [...lengths.slice(0, from), ...region, ...lengths.slice(to)]
+			}
+			if (!before || before.n !== n || before.d !== d || before.symbol !== symbol) {
+				for (const staffElement of staves) {
+					const children = [['sigN', n], ['sigD', d]]
+					if (symbol) children.unshift(['subtype', symbol])
+					this.insertSign(kids(staffElement, 'Measure')[from], create(this.xml, 'TimeSig', children))
+				}
+			}
+			return true
+		})
+		return selected ? this.locatorOfElement(locator, selected) : locator
+	}
+
+	/** The measures of from … to-1 whose start must stay a barline: repeats, voltas, jumps, key changes, frames, double bars. */
+	sectionStarts(from, to) {
+		const starts = new Set([from])
+		const add = m => { if (m > from && m < to) starts.add(m) }
+		const atStart = ['segno', 'varsegno', 'coda', 'varcoda', 'codetta']
+		for (const staffElement of this.staffElements()) {
+			let m = -1
+			for (const element of kids(staffElement)) {
+				if (element.tagName !== 'Measure') { if (/Box$/.test(element.tagName)) add(m + 1); continue }
+				m++
+				if (m < from || m >= to) continue
+				for (const e of kids(element)) {
+					if (e.tagName === 'startRepeat') add(m)
+					if (e.tagName === 'endRepeat' || e.tagName === 'Jump') add(m + 1)
+					if (e.tagName === 'Marker') add(atStart.includes(textOf(e, 'label')) ? m : m + 1)
+					if (e.tagName === 'LayoutBreak' && textOf(e, 'subtype') === 'section') add(m + 1)
+				}
+				for (const voice of kids(element, 'voice')) {
+					let started = false
+					for (const e of kids(voice)) {
+						if (e.tagName === 'Chord' || e.tagName === 'Rest' || e.tagName === 'location') started = true
+						if (e.tagName === 'MeasureRepeat') throw new EditError(`In Takt ${this.score.measures[m].number} steht ein Wiederholungstakt; damit lässt sich die Taktart nicht ändern`)
+						if (e.tagName === 'KeySig' || (e.tagName === 'Spanner' && e.getAttribute('type') === 'Volta')) add(started ? m + 1 : m)
+						if (e.tagName === 'BarLine' && started && !['', 'normal'].includes(textOf(e, 'subtype'))) add(m + 1)
+					}
+				}
+			}
+		}
+		return [...starts].sort((a, b) => a - b)
+	}
+
+	/** New measure lengths for a section: a pickup stays one, an incomplete last measure is filled with rests unless it was one. */
+	planSection(old, nominal, oldNominal) {
+		const total = old.reduce((a, b) => a.add(b), new Frac(0))
+		const lengths = []
+		let left = total
+		if (old[0].cmp(oldNominal) < 0) {
+			let pickup = old[0]
+			while (pickup.cmp(nominal) >= 0) pickup = pickup.sub(nominal)
+			if (!pickup.isZero()) { lengths.push(pickup); left = left.sub(pickup) }
+		}
+		while (left.cmp(nominal) >= 0) { lengths.push(nominal); left = left.sub(nominal) }
+		let filled = new Frac(0)
+		if (!left.isZero()) {
+			const complete = old[old.length - 1].cmp(oldNominal) >= 0
+			lengths.push(complete ? nominal : left)
+			if (complete) filled = nominal.sub(left)
+		}
+		return { old, lengths, nominal, total, filled }
+	}
+
+	/** Cuts the measures of a section in one staff anew. */
+	rebar(staffElement, first, { old, lengths, nominal, total, filled }) {
+		const oldMeasures = kids(staffElement, 'Measure').slice(first, first + old.length)
+		const starts = []
+		let position = new Frac(0)
+		for (const length of lengths) { starts.push(position); position = position.add(length) }
+		const measureAt = p => { let i = starts.length - 1; while (i > 0 && starts[i].cmp(p) > 0) i--; return i }
+		const measures = lengths.map(length => {
+			const e = this.xml.createElement('Measure')
+			if (length.cmp(nominal) !== 0) e.setAttribute('len', length.toString())
+			return e
+		})
+		const voices = [], trailing = []
+		let offset = new Frac(0)
+		oldMeasures.forEach((measure, m) => {
+			const end = offset.add(old[m])
+			const startIn = measureAt(offset)
+			for (const e of kids(measure)) {
+				const tag = e.tagName
+				if (tag === 'voice') continue
+				let target = startIn
+				if (tag === 'endRepeat' || tag === 'Jump' || (tag === 'Marker' && !['segno', 'varsegno', 'coda', 'varcoda', 'codetta'].includes(textOf(e, 'label')))) target = lengths.length - 1
+				else if (tag === 'LayoutBreak') target = m === oldMeasures.length - 1 ? lengths.length - 1 : measureAt(end.sub(new Frac(1, 1024)))
+				else if (tag === 'irregular') {
+					target = m === 0 ? 0 : lengths.length - 1
+					if ((m > 0 && m < oldMeasures.length - 1) || lengths[target].cmp(nominal) === 0) continue
+				} else if (tag === 'noOffset' && m > 0) continue
+				const same = kids(measures[target], tag)
+				if (tag === 'Marker' || !same.length || (tag === 'LayoutBreak' && !same.some(s => textOf(s, 'subtype') === textOf(e, 'subtype')))) appendAll(measures[target], e)
+			}
+			kids(measure, 'voice').forEach((voiceElement, v) => {
+				const voice = voices[v] || (voices[v] = { pieces: [], signs: [] })
+				this.collectVoice(voiceElement, old[m], offset, m === oldMeasures.length - 1, voice, v === 0 ? trailing : null)
+			})
+			offset = end
+		})
+		if (!voices[0]) voices[0] = { pieces: [], signs: [] }
+		if (!filled.isZero()) voices[0].pieces.push({ rest: true, start: total, length: filled })
+		const reference = oldMeasures[0]
+		for (const measure of measures) staffElement.insertBefore(measure, reference)
+		for (let v = 0; v < voices.length; v++) this.writeVoice(measures, starts, lengths, v, voices[v] || { pieces: [], signs: [] })
+		if (trailing.length) appendAll(kid(measures[measures.length - 1], 'voice'), ...trailing)
+		oldMeasures.forEach(detach)
+	}
+
+	/** Takes a voice apart into notes, rests and tuplets (pieces) and what stands between them (signs), with section positions. */
+	collectVoice(voiceElement, measureLength, offset, last, voice, trailing) {
+		const items = this.voiceItems(voiceElement, measureLength)
+		const lastTimed = items.reduce((a, item, i) => (item.length.isZero() || (item.element.tagName === 'location' && item.length.n < 0) ? a : i), -1)
+		let graces = [], depth = 0, block = null
+		items.forEach(({ element, start, length }, i) => {
+			const tag = element.tagName, at = offset.add(start)
+			// Beams set by hand belong to the old beats; only "no beam" still means something.
+			if (textOf(element, 'BeamMode') && textOf(element, 'BeamMode') !== 'no') removeChild(element, 'BeamMode')
+			if (tag === 'Tuplet' && depth++ === 0) {
+				block = { tuplet: true, start: at, length: new Frac(0), elements: [...graces] }
+				graces = []
+				voice.pieces.push(block)
+			}
+			if (block) {
+				block.elements.push(element)
+				block.length = block.length.add(length)
+				if (tag === 'endTuplet' && --depth === 0) block = null
+				return
+			}
+			if (tag === 'location' || tag === 'Beam') return
+			if (tag === 'Chord' && isGrace(element)) { graces.push(element); return }
+			if (tag === 'Rest') { voice.pieces.push({ rest: true, element, start: at, length }); return }
+			if (tag === 'Chord') { voice.pieces.push({ start: at, length, element, graces }); graces = []; return }
+			if (tag === 'BarLine') { if (last && trailing) trailing.push(element); return }
+			voice.signs.push({ element, at, after: i > lastTimed })
+		})
+	}
+
+	/** Writes the pieces of a voice into the new measures, splitting notes at the barlines with ties. */
+	writeVoice(measures, starts, lengths, v, { pieces, signs }) {
+		const content = lengths.map(() => [])
+		for (const piece of pieces) {
+			let index = starts.length - 1
+			while (index > 0 && starts[index].cmp(piece.start) > 0) index--
+			const end = piece.start.add(piece.length)
+			const cuts = []
+			for (let from = piece.start; from.cmp(end) < 0; index++) {
+				const barline = starts[index].add(lengths[index])
+				const to = barline.cmp(end) < 0 ? barline : end
+				cuts.push({ index, start: from.sub(starts[index]), length: to.sub(from) })
+				from = to
+			}
+			if (piece.tuplet) {
+				if (cuts.length > 1) throw new EditError('Eine Triole läge über einem neuen Taktstrich; so lässt sich die Taktart nicht ändern')
+				content[cuts[0].index].push({ ...cuts[0], elements: piece.elements })
+			} else if (piece.rest) {
+				const whole = cuts.length === 1 && piece.element && textOf(piece.element, 'durationType') !== 'measure'
+				for (const cut of cuts) content[cut.index].push({ ...cut, rest: true, elements: whole ? [piece.element] : null })
+			} else {
+				const parts = []
+				if (cuts.length === 1) parts.push(piece.element)
+				else {
+					for (const cut of cuts) cut.values = notesFor(cut.length)
+					parts.push(...this.tieParts(piece.element, cuts.flatMap(cut => cut.values)))
+				}
+				let used = 0
+				cuts.forEach((cut, i) => {
+					const elements = cut.values ? parts.slice(used, used += cut.values.length) : parts
+					content[cut.index].push({ ...cut, elements: i === 0 ? [...piece.graces, ...elements] : elements })
+				})
+			}
+		}
+		measures.forEach((measure, m) => {
+			const list = content[m].sort((a, b) => a.start.cmp(b.start))
+			if (v > 0 && list.length === 0) return
+			const voice = this.xml.createElement('voice')
+			while (kids(measure, 'voice').length < v) measure.appendChild(this.xml.createElement('voice'))
+			measure.appendChild(voice)
+			const covered = list.reduce((sum, p) => sum.add(p.length), new Frac(0))
+			if (list.every(p => p.rest) && (covered.cmp(lengths[m]) === 0 || (v === 0 && list.length === 0))) {
+				voice.appendChild(create(this.xml, 'Rest', [['durationType', 'measure'], ['duration', lengths[m].toString()]]))
+				return
+			}
+			let position = new Frac(0)
+			for (const piece of list) {
+				if (piece.start.cmp(position) !== 0) voice.appendChild(create(this.xml, 'location', [['fractions', piece.start.sub(position).toString()]]))
+				appendAll(voice, ...(piece.elements || restsFor(piece.start, piece.length).map(r => this.restElement(r.value, r.dots))))
+				position = piece.start.add(piece.length)
+			}
+		})
+		for (const { element, at, after } of signs) {
+			let index = starts.length - 1
+			while (index > 0 && starts[index].cmp(at) > 0) index--
+			// What stood at the end of a measure (e.g. a new clef) stays there if the barline does.
+			if (after && index > 0 && starts[index].cmp(at) === 0) index--
+			const voices = kids(measures[index], 'voice')
+			while (voices.length <= v) voices.push(measures[index].appendChild(this.xml.createElement('voice')))
+			this.insertIntoVoice(voices[v], at.sub(starts[index]), element, lengths[index])
+		}
+	}
+
+	/** Makes a chord into several tied ones with the given note values; returns them (the first is the given one). */
+	tieParts(chord, values) {
+		const parts = [chord]
+		setDurationElements(chord, values[0].value, values[0].dots)
+		for (const { value, dots } of values.slice(1)) {
+			const part = this.xml.createElement('Chord')
+			setDurationElements(part, value, dots)
+			const stem = kid(chord, 'StemDirection')
+			if (stem) appendAll(part, stem.cloneNode(true))
+			for (const note of kids(chord, 'Note')) {
+				const copy = this.xml.createElement('Note')
+				for (const e of kids(note)) if (['pitch', 'tpc', 'tpc2', 'head', 'headType', 'headGroup', 'small', 'tuning', 'visible'].includes(e.tagName)) appendAll(copy, e.cloneNode(true))
+				appendAll(part, copy)
+			}
+			parts.push(part)
+		}
+		const last = parts[parts.length - 1]
+		const front = (note, e) => note.insertBefore(e, note.firstChild)
+		if (parts.length > 1) {
+			// A tie onwards and the end of a slur belong to the last part.
+			kids(chord, 'Note').forEach((note, n) => {
+				for (const s of kids(note, 'Spanner')) if (s.getAttribute('type') === 'Tie' && kid(s, 'next')) front(kids(last, 'Note')[n], s)
+			})
+			for (const s of kids(chord, 'Spanner')) if (s.getAttribute('type') === 'Slur' && kid(s, 'prev')) last.insertBefore(s, kid(last, 'StemDirection') || kid(last, 'Note'))
+		}
+		for (let i = 0; i + 1 < parts.length; i++) {
+			const to = kids(parts[i + 1], 'Note')
+			kids(parts[i], 'Note').forEach((note, n) => {
+				const start = this.xml.createElement('Spanner'), end = this.xml.createElement('Spanner')
+				for (const e of [start, end]) e.setAttribute('type', 'Tie')
+				appendAll(start, this.xml.createElement('Tie'), create(this.xml, 'next', [['location', null]]))
+				appendAll(end, create(this.xml, 'prev', [['location', null]]))
+				front(note, start)
+				front(to[n], end)
+				this.newPairs.push({ start, end })
+			})
+		}
+		return parts
+	}
+
 	// ---- title and other information ----------------------------------------------------------------------
 
 	/** Title, subtitle, composer and lyricist as shown above the score, arranger and copyright as stored in the file. */
@@ -1013,8 +1380,11 @@ export class ScoreEditor {
 
 	/** Puts an element at a position of a voice, between the notes if needed (then with <location> around it). */
 	insertAt(staff, measure, voice, start, element) {
-		const voiceElement = this.voiceElement(staff, measure, voice, true)
-		const items = this.voiceItems(voiceElement, this.measureLength(measure))
+		this.insertIntoVoice(this.voiceElement(staff, measure, voice, true), start, element, this.measureLength(measure))
+	}
+
+	insertIntoVoice(voiceElement, start, element, measureLength) {
+		const items = this.voiceItems(voiceElement, measureLength)
 		const timed = i => ['Chord', 'Rest', 'location'].includes(i.element.tagName)
 		// Before the chord starting there (and its grace notes and tuplet), else after the last one ending there.
 		let next = items.findIndex(i => i.start.cmp(start) === 0 && timed(i))
@@ -1162,7 +1532,7 @@ export class ScoreEditor {
 		this.staffElements().forEach((staffElement, staffIndex) => {
 			const staff = parseInt(staffElement.getAttribute('id'), 10) - 1
 			kids(staffElement, 'Measure').forEach((measureElement, measure) => {
-				const length = measure < this.score.measures.length ? this.measureLength(measure) : new Frac(1)
+				const length = this.lengths || measure < this.score.measures.length ? this.measureLength(measure) : new Frac(1)
 				kids(measureElement, 'voice').forEach((voiceElement, voice) => {
 					for (const item of this.voiceItems(voiceElement, length)) {
 						const position = { staff: isNaN(staff) ? staffIndex : staff, measure, voice, start: item.start }
