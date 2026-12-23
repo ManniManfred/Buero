@@ -251,7 +251,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   (C–H, ↑/↓ Halbton, Strg+↑/↓ Oktave, enharmonisch verwechseln), Länge (1–7,
   Punktierung; Pausen füllen auf, längere Noten verdrängen die folgenden),
   Akkordtöne, Haltebögen, Pause statt Note, Takte einfügen/löschen und Titel
-  ändern, mit Rückgängig/Wiederholen. Geändert wird die MuseScore-Datei selbst,
+  ändern, mit Rückgängig/Wiederholen. **Liedtext** (L) wird Silbe für Silbe
+  unter die gewählte Note getippt, je Strophe: Leertaste geht zur nächsten
+  Note, `-` trennt Silben, eingefügte Zeilen („Wa-chet auf“) verteilen sich. Geändert wird die MuseScore-Datei selbst,
   alles Übrige (Layout, Texte, Einstellungen, Einzelstimmen) bleibt erhalten;
   „Speichern“ bzw. Strg+S legt eine neue Version an (mit neuem Vorschaubild).
   Die Detailansicht und Freigaben einer einzelnen Datei zeigen die Noten außerdem

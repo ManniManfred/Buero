@@ -636,6 +636,83 @@ export class ScoreEditor {
 		return locator
 	}
 
+	// ---- lyrics -------------------------------------------------------------------------------------------
+
+	/** The syllable of a verse (0 = first) under a chord as {element, text, open}, or null; open: the word goes on. */
+	lyricOf(chordRest, verse) {
+		const element = kids(chordRest.element, 'Lyrics').find(l => verseOf(l) === verse)
+		if (!element) return null
+		return { element, text: textOf(element, 'text'), open: ['begin', 'middle'].includes(textOf(element, 'syllabic')) }
+	}
+
+	/** Number of verses in use. */
+	verseCount() {
+		let count = 0
+		for (const measure of this.score.measures) for (const staff of measure.staves) for (const cr of staff.chordRests) for (const l of cr.lyrics) count = Math.max(count, l.verse + 1)
+		return count
+	}
+
+	/** What the input field shows for a syllable: "Wa-" when the word goes on, else "chet". */
+	lyricInput(locator, verse) {
+		const chordRest = this.resolve(locator)
+		const lyric = chordRest && !chordRest.rest ? this.lyricOf(chordRest, verse) : null
+		return lyric ? protectSyllable(lyric.text) + (lyric.open ? '-' : '') : ''
+	}
+
+	/**
+	 * Writes text under the notes from the given chord on: a space goes on to the next note, a hyphen too but
+	 * within the word ("Wa-chet auf"), "_" leaves a note without text. Empty input removes the syllable.
+	 * Returns the locator of the last chord used.
+	 */
+	enterLyrics(locator, verse, input) {
+		let last = null
+		this.change(() => {
+			let chordRest = this.resolve(locator)
+			if (!chordRest || chordRest.rest) throw new EditError('Bitte eine Note auswählen')
+			last = chordRest.element
+			if (input === this.lyricInput(locator, verse)) return false
+			const syllables = parseSyllables(input)
+			if (syllables.length === 0) syllables.push({ text: '', open: false })
+			const line = this.timeline(chordRest.staff, chordRest.voice).filter(c => !c.rest)
+			const first = line.indexOf(chordRest)
+			if (first + syllables.length > line.length) throw new EditError('Für so viele Silben sind nicht genug Noten da')
+			syllables.forEach((syllable, i) => {
+				chordRest = line[first + i]
+				last = chordRest.element
+				this.writeLyric(chordRest.element, verse, syllable)
+			})
+			// A syllable is the begin, middle or end of its word, depending on the one before it.
+			const before = line.slice(0, first).reverse().map(c => this.lyricOf(c, verse)).find(Boolean)
+			let open = !!before && before.open
+			for (let i = first; i < line.length; i++) {
+				const lyric = this.lyricOf(line[i], verse)
+				if (!lyric) continue
+				const syllabic = open ? (lyric.open ? 'middle' : 'end') : lyric.open ? 'begin' : ''
+				if (syllabic !== textOf(lyric.element, 'syllabic') && !(syllabic === '' && textOf(lyric.element, 'syllabic') === 'single')) {
+					if (syllabic) setChildText(lyric.element, 'syllabic', syllabic, ['ticks', 'ticks_f', 'text'])
+					else removeChild(lyric.element, 'syllabic')
+				}
+				open = lyric.open
+				if (i >= first + syllables.length) break
+			}
+		})
+		return last ? this.locatorOfElement(locator, last) : locator
+	}
+
+	writeLyric(chord, verse, { text, open }) {
+		let element = kids(chord, 'Lyrics').find(l => verseOf(l) === verse)
+		if (!text) { if (element) detach(element); return }
+		if (!element) {
+			element = create(this.xml, 'Lyrics', verse > 0 ? [['no', verse], ['text', '']] : [['text', '']])
+			const reference = kids(chord, 'Lyrics').find(l => verseOf(l) > verse)
+				|| kids(chord).find(e => ['Spanner', 'Articulation', 'Ornament', 'StemDirection', 'Note'].includes(e.tagName))
+			chord.insertBefore(element, reference || null)
+		}
+		if (textOf(element, 'text') !== text) setChildText(element, 'text', text)
+		if (open) setChildText(element, 'syllabic', 'begin', ['ticks', 'ticks_f', 'text'])
+		else removeChild(element, 'syllabic')
+	}
+
 	// ---- measures -----------------------------------------------------------------------------------------
 
 	staffElements() { return kids(kid(this.xml.documentElement, 'Score'), 'Staff') }
@@ -800,6 +877,26 @@ export class ScoreEditor {
 			writeLocation(kid(kid(end, 'prev'), 'location'), -measures, new Frac(0).sub(fractions))
 		}
 	}
+}
+
+const verseOf = lyrics => parseInt(textOf(lyrics, 'no'), 10) || 0
+
+// Spaces and hyphens inside a syllable ("1. Auf", "o-") appear as their non-breaking forms, so they do not separate.
+const protectSyllable = text => text.replace(/ /g, '\u00a0').replace(/-/g, '\u2011')
+const plainSyllable = text => text.replace(/\u00a0/g, ' ').replace(/\u2011/g, '-').trim()
+
+/** Splits "Wa-chet auf" into syllables {text, open}. */
+export function parseSyllables(input) {
+	const result = []
+	for (const word of input.split(/[ \t\r\n]+/).filter(Boolean)) {
+		const parts = word.split('-')
+		parts.forEach((part, i) => {
+			const last = i === parts.length - 1
+			if (!part) return // "Wa-" or "--"
+			result.push({ text: part === '_' ? '' : plainSyllable(part), open: !last })
+		})
+	}
+	return result
 }
 
 function noteOwner(spanner) {

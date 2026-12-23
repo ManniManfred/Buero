@@ -189,6 +189,8 @@ export function showEditHelp(root) {
 		['1 – 7', 'Länge: 1/64, 1/32, 1/16, 1/8, 1/4, 1/2, 1/1'],
 		['.', 'Punktierung an / aus'],
 		['T', 'Haltebogen zur nächsten gleichen Note'],
+		['L', 'Liedtext eingeben: Leertaste geht zur nächsten Note, - trennt Silben, _ lässt eine Note frei; '
+			+ 'eingefügte Zeilen („Wa-chet auf“) verteilen sich auf die Noten'],
 		['0, Entf', 'Note zur Pause machen (im Akkord: nur den gewählten Ton löschen)'],
 		['Strg + Z / Strg + Y', 'Rückgängig / Wiederholen'],
 		['Strg + S', 'Speichern (als neue Version in Büro)'],

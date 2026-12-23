@@ -175,8 +175,10 @@ export class Reader {
 		this.undoButton = b('↶', () => this.undo(), 'Rückgängig (Strg+Z)')
 		this.redoButton = b('↷', () => this.redo(), 'Wiederholen (Strg+Y)')
 		this.saveButton = b('Speichern', () => this.save(), 'Als neue Version speichern (Strg+S)')
+		this.lyricsButton = b('Liedtext', () => this.toggleLyrics(), 'Liedtext eingeben (L)')
 		this.editBar = el('div', { class: 'nl-editbar', hidden: true }, [
 			this.editStatus,
+			this.buildLyricsBar(b),
 			el('div', { class: 'nl-editbar-rows' }, [
 				group([...this.letterButtons, this.chordButton]),
 				group([...this.durationButtons, this.dotButton]),
@@ -194,6 +196,7 @@ export class Reader {
 					b('− Takt', () => this.deleteMeasure(), 'Gewählten Takt löschen'),
 					b('Titel', () => this.editTitle(), 'Titel ändern'),
 				]),
+				group([this.lyricsButton]),
 				group([this.undoButton, this.redoButton]),
 				group([
 					b('?', () => showEditHelp(this.root), 'Tastatur und Hinweise'),
@@ -204,6 +207,36 @@ export class Reader {
 			]),
 		])
 		this.editBar.addEventListener('pointerdown', e => e.stopPropagation())
+	}
+
+	/** Input line for lyrics: space and hyphen go on to the next note. */
+	buildLyricsBar(b) {
+		this.verse = 0
+		this.lyricsInput = el('input', {
+			class: 'nl-input nl-lyrics-input', type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
+			'aria-label': 'Silbe', placeholder: 'Silbe – Leertaste: nächste Note, -: Wort geht weiter',
+		})
+		this.lyricsInput.addEventListener('keydown', e => this.onLyricsKey(e))
+		// Phone keyboards send no usable keydown for characters; pasted lines are spread over the notes as well.
+		this.lyricsInput.addEventListener('input', e => {
+			const pasted = e.inputType === 'insertFromPaste' && /\S[ -]+\S/.test(this.lyricsInput.value)
+			const separator = /[ -]$/.test(e.data || '')
+			// Typed over the marked syllable: only go on, it stays.
+			if (separator && /^[ -]$/.test(this.lyricsInput.value) && this.lyricsBefore) this.lyricsInput.value = this.lyricsBefore
+			this.lyricsBefore = this.lyricsInput.value
+			if (pasted || separator) this.commitLyrics(1)
+		})
+		this.lyricsInput.addEventListener('change', () => this.commitLyrics(0))
+		this.verseButton = b('1. Strophe', () => this.nextVerse(), 'Strophe wechseln')
+		this.lyricsBar = el('div', { class: 'nl-lyricsbar', hidden: true }, [
+			this.verseButton,
+			b('‹', () => this.commitLyrics(-1), 'Vorherige Note'),
+			this.lyricsInput,
+			b('›', () => this.commitLyrics(1), 'Nächste Note (Leertaste)'),
+		])
+		// The buttons keep the input focused (and the phone keyboard open).
+		this.lyricsBar.addEventListener('mousedown', e => { if (e.target !== this.lyricsInput) e.preventDefault() })
+		return this.lyricsBar
 	}
 
 	versionLabel() { return this.version ? 'Büro ' + this.version : '' }
@@ -1083,6 +1116,7 @@ export class Reader {
 
 	/** Leaves the edit mode; unsaved changes stay until the score is closed. */
 	stopEditing(render = true) {
+		if (!this.lyricsBar.hidden) this.toggleLyrics(false)
 		this.editing = false
 		this.selection = null
 		this.root.classList.remove('nl-editing')
@@ -1158,10 +1192,10 @@ export class Reader {
 		this.select(this.editor.locator(chordRest, notes[i].element))
 	}
 
-	/** Runs an edit; fn returns the new selection. */
+	/** Runs an edit; fn returns the new selection. True unless it failed. */
 	edit(fn) {
-		if (!this.editor || !this.editing) return
-		if (!fn.withoutSelection && !this.selectedChord()) { this.toast('Bitte zuerst eine Note oder Pause antippen'); return }
+		if (!this.editor || !this.editing) return false
+		if (!fn.withoutSelection && !this.selectedChord()) { this.toast('Bitte zuerst eine Note oder Pause antippen'); return false }
 		let locator
 		try {
 			locator = fn() ?? this.selection
@@ -1169,9 +1203,10 @@ export class Reader {
 			// The editor has restored the score already.
 			if (!(e instanceof EditError)) console.error(e)
 			this.toast(e.message, true)
-			return
+			return false
 		}
 		this.afterEdit(locator)
+		return true
 	}
 
 	/** The score was read again after an edit: new engraving, player and navigation; the position stays. */
@@ -1211,6 +1246,82 @@ export class Reader {
 	setDuration(value) { this.edit(() => this.editor.setDuration(this.selection, value, 0)) }
 	transpose(semitones) { this.edit(() => this.editor.transpose(this.selection, semitones)) }
 	removeSelected() { this.edit(() => this.editor.remove(this.selection)) }
+
+	// Lyrics are entered syllable by syllable below the selected note.
+
+	toggleLyrics(on = this.lyricsBar.hidden) {
+		if (on && !this.selectedChord()) { this.toast('Bitte zuerst eine Note antippen'); return }
+		if (!on) this.commitLyrics(0)
+		this.lyricsBar.hidden = !on
+		this.lyricsButton.classList.toggle('nl-accent', on)
+		this.root.style.setProperty('--nl-editbar', this.editBar.offsetHeight + 'px')
+		if (on) {
+			const chordRest = this.selectedChord()
+			if (chordRest.rest) this.moveToNote(1)
+			this.lyricsInput.disabled = false
+			this.lyricsInput.focus()
+			this.showSyllable()
+		} else this.lyricsInput.blur()
+		this.run(() => this.render())
+	}
+
+	/** Puts the selected note's syllable into the input line. */
+	showSyllable() {
+		if (!this.lyricsBar || this.lyricsBar.hidden) return
+		this.verseButton.textContent = `${this.verse + 1}. Strophe`
+		const chordRest = this.selectedChord()
+		this.lyricsInput.disabled = !chordRest || chordRest.rest
+		this.lyricsInput.value = chordRest ? this.editor.lyricInput(this.selection, this.verse) : ''
+		this.lyricsBefore = this.lyricsInput.value
+		if (this.root.ownerDocument.activeElement === this.lyricsInput) this.lyricsInput.select()
+	}
+
+	nextVerse() {
+		this.commitLyrics(0)
+		// One verse more than there are, so a new one can be started.
+		this.verse = (this.verse + 1) % (this.editor.verseCount() + 1)
+		this.lyricsInput.focus()
+		this.showSyllable()
+	}
+
+	moveToNote(direction) {
+		let next = this.selectedChord()
+		do next = next && this.editor.neighbour(next, direction)
+		while (next && next.rest)
+		if (next) this.select(this.editor.locator(next))
+		return !!next
+	}
+
+	/** Writes the input under the selected note, then goes on by one note (1, -1) or stays (0). */
+	commitLyrics(direction) {
+		const chordRest = this.selectedChord()
+		if (this.lyricsBar.hidden || !chordRest || chordRest.rest) return
+		const value = this.lyricsInput.value.replace(/^ +/, '')
+		if (value.replace(/ +$/, '') !== this.editor.lyricInput(this.selection, this.verse)) {
+			if (!this.edit(() => this.editor.enterLyrics(this.selection, this.verse, value))) return
+		}
+		if (direction !== 0) this.moveToNote(direction)
+		this.showSyllable()
+	}
+
+	onLyricsKey(e) {
+		const input = this.lyricsInput
+		const ctrl = e.ctrlKey || e.metaKey
+		const atStart = input.selectionStart === 0 && input.selectionEnd === 0
+		const all = input.selectionStart === 0 && input.selectionEnd === input.value.length
+		const atEnd = input.selectionStart === input.value.length
+		let used = true
+		if (ctrl && e.key.toLowerCase() === 's') { this.commitLyrics(0); this.save() }
+		else if (ctrl || e.isComposing) used = false
+		else if (e.key === ' ' && (atEnd || all)) this.commitLyrics(1)
+		else if (e.key === '-' && (atEnd || all)) { if (input.value && !input.value.endsWith('-')) input.value += '-'; this.commitLyrics(1) }
+		else if (e.key === 'Enter' || e.key === 'Tab') this.commitLyrics(e.shiftKey ? -1 : 1)
+		else if (e.key === 'ArrowRight' && atEnd) this.commitLyrics(1)
+		else if (e.key === 'ArrowLeft' && (atStart || all)) this.commitLyrics(-1)
+		else if (e.key === 'Escape') { this.showSyllable(); this.toggleLyrics(false) }
+		else used = false
+		if (used) e.preventDefault()
+	}
 
 	insertMeasure() {
 		const chordRest = this.selectedChord()
@@ -1288,6 +1399,7 @@ export class Reader {
 		if (e.repeat) return false
 		const lower = key.toLowerCase()
 		if (lower === 't') { this.edit(() => this.editor.toggleTie(this.selection)); return true }
+		if (lower === 'l') { this.toggleLyrics(true); return true }
 		if (lower === 'j') { this.edit(() => this.editor.respell(this.selection)); return true }
 		if (key >= '1' && key <= '7' && key.length === 1) { this.setDuration([64, 32, 16, 8, 4, 2, 1][Number(key) - 1]); return true }
 		const step = 'cdefgahb'.indexOf(lower)
@@ -1325,6 +1437,7 @@ export class Reader {
 		if (this.saving) parts.push('wird gespeichert …')
 		else if (dirty) parts.push('ungespeichert')
 		this.editStatus.innerHTML = parts.join('  ·  ')
+		this.showSyllable()
 		this.refreshInfo()
 	}
 
