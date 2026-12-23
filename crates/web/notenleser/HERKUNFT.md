@@ -78,7 +78,8 @@ erzeugt; die Regeln folgen den MuseScore-Quellen (`horizontalspacing.cpp`, `syst
 ## Bearbeiten (nur in Büro)
 
 - `core/scoreEditor.js` (neu): ändert das `.mscx`-Dokument direkt (Tonhöhen, Längen,
-  Pausen, Akkordtöne, Haltebögen, Takte, Titel und Angaben, Liedtext, Texte, Tempo; Rückgängig). Die relativen Bezüge von
+  Pausen, Akkordtöne, Haltebögen, Takte, Titel und Angaben, Liedtext, Texte, Tempo, Dynamik, Artikulation,
+  Bindebögen, Gabeln; Rückgängig). Die relativen Bezüge von
   Halte-/Bindebögen und Gabeln werden nach jeder Änderung neu berechnet. Nur
   MuseScore 3/4; Längen nicht über Taktgrenzen und nicht in Triolen.
 - `core/scoreHits.js` (neu): welche Note an einer Stelle der Seite liegt, Markierung der Auswahl.

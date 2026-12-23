@@ -160,6 +160,18 @@ export function choiceDialog(root, title, text, choices) {
 		el('button', { class: 'nl-button' + (primary ? ' nl-primary' : ''), type: 'button', onclick: () => close(value) }, label)))
 }
 
+/** Choice among many short answers: options [[value, label, chosen?]]; resolves with the value, or null when cancelled. */
+export function pickDialog(root, title, options, extraClass = '') {
+	const list = el('div', { class: 'nl-pick ' + extraClass })
+	return dialog(root, title, list, close => {
+		list.replaceChildren(...options.map(([value, label, chosen]) => el('button', {
+			class: 'nl-button' + (chosen ? ' nl-primary' : ''), type: 'button', 'aria-pressed': String(!!chosen),
+			title: chosen ? 'Entfernen' : null, onclick: () => close(value),
+		}, label)))
+		return [el('button', { class: 'nl-button', type: 'button', onclick: () => close(null) }, 'Abbrechen')]
+	})
+}
+
 /** Asks for a line of text; resolves with it, or null when cancelled. */
 export function promptDialog(root, title, label, value) {
 	const input = el('input', { class: 'nl-input', type: 'text', value, 'aria-label': label })
@@ -220,6 +232,8 @@ export function showEditHelp(root) {
 		['T', 'Haltebogen zur nächsten gleichen Note'],
 		['L', 'Liedtext eingeben: Leertaste geht zur nächsten Note, - trennt Silben, _ lässt eine Note frei; '
 			+ 'eingefügte Zeilen („Wa-chet auf“) verteilen sich auf die Noten'],
+		['S', 'Bindebogen: erst die erste, dann die letzte Note antippen (oder mit ← → gehen und S)'],
+		['< >', 'Crescendo / Diminuendo, ebenso bis zur letzten Note'],
 		['0, Entf', 'Note zur Pause machen (im Akkord: nur den gewählten Ton löschen)'],
 		['Strg + Z / Strg + Y', 'Rückgängig / Wiederholen'],
 		['Strg + S', 'Speichern (als neue Version in Büro)'],

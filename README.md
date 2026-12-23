@@ -255,7 +255,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   unter die gewählte Note getippt, je Strophe: Leertaste geht zur nächsten
   Note, `-` trennt Silben, eingefügte Zeilen („Wa-chet auf“) verteilen sich.
   **Texte** über und unter den Noten, Studierzeichen, **Tempo** sowie Komponist,
-  Textdichter und weitere Angaben. Geändert wird die MuseScore-Datei selbst,
+  Textdichter und weitere Angaben. **Dynamik**, Staccato, Tenuto, Akzente und
+  Fermaten; Bindebögen (S) und Gabeln (`<` `>`) von der gewählten bis zur
+  danach angetippten Note. Geändert wird die MuseScore-Datei selbst,
   alles Übrige (Layout, Texte, Einstellungen, Einzelstimmen) bleibt erhalten;
   „Speichern“ bzw. Strg+S legt eine neue Version an (mit neuem Vorschaubild).
   Die Detailansicht und Freigaben einer einzelnen Datei zeigen die Noten außerdem

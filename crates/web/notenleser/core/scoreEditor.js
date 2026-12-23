@@ -31,6 +31,15 @@ export const TEMPO_UNITS = {
 	'1/8': { symbol: 'metNote8thUp', dotted: false, quarters: 0.5, label: 'Achtel' },
 }
 
+/** Dynamics with their playback velocity. */
+export const DYNAMICS = { ppp: 16, pp: 33, p: 49, mp: 64, mf: 80, f: 96, ff: 112, fff: 126, fp: 96, sfz: 112 }
+
+/** Signs on a note: SMuFL name (as in the file, without Above/Below) and label. */
+export const ARTICULATIONS = {
+	articStaccato: 'Staccato', articTenuto: 'Tenuto', articAccent: 'Akzent', articMarcato: 'Marcato', articStaccatissimo: 'Staccatissimo',
+	fermata: 'Fermate',
+}
+
 const STEP_PC = [0, 2, 4, 5, 7, 9, 11] // C D E F G A B
 const STEP_TPC = [14, 16, 18, 13, 15, 17, 19]
 const TPC_STEPS = [3, 0, 4, 1, 5, 2, 6] // tpc 13 (F) upwards in fifths
@@ -721,6 +730,119 @@ export class ScoreEditor {
 		if (textOf(element, 'text') !== text) setChildText(element, 'text', text)
 		if (open) setChildText(element, 'syllabic', 'begin', ['ticks', 'ticks_f', 'text'])
 		else removeChild(element, 'syllabic')
+	}
+
+	// ---- dynamics, articulation, slurs and hairpins -------------------------------------------------------
+
+	dynamicElement(chordRest) {
+		return this.elementsAt(chordRest.staff, chordRest.measureIndex, chordRest.voice, this.startOf(chordRest), e => e.tagName === 'Dynamic')[0] || null
+	}
+
+	dynamicAt(chordRest) {
+		const element = this.dynamicElement(chordRest)
+		return element ? textOf(element, 'subtype') : ''
+	}
+
+	/** Sets the dynamic (key of DYNAMICS) at a chord; the same one again or '' removes it. */
+	setDynamic(locator, name) {
+		this.change(() => {
+			const chordRest = this.resolve(locator)
+			if (!chordRest) throw new EditError('Nichts ausgewählt')
+			const old = this.dynamicElement(chordRest)
+			if (!old && !name) return false
+			if (old && (!name || textOf(old, 'subtype') === name)) { this.removeAt(old); return true }
+			if (old) {
+				setChildText(old, 'subtype', name)
+				setChildText(old, 'velocity', DYNAMICS[name])
+				for (const tag of ['text', 'veloChange', 'veloChangeSpeed']) removeChild(old, tag)
+			} else {
+				const element = create(this.xml, 'Dynamic', [['subtype', name], ['velocity', DYNAMICS[name]]])
+				this.insertAt(chordRest.staff, chordRest.measureIndex, chordRest.voice, this.startOf(chordRest), element)
+			}
+			return true
+		})
+		return locator
+	}
+
+	/** The element of a sign (key of ARTICULATIONS) at a chord or rest, or null. */
+	articulationElement(chordRest, name) {
+		const matches = e => textOf(e, 'subtype').replace(/(Above|Below)$/, '') === name
+		if (name === 'fermata') {
+			return this.elementsAt(chordRest.staff, chordRest.measureIndex, chordRest.voice, this.startOf(chordRest), e => e.tagName === 'Fermata')[0]
+				|| kids(chordRest.element, 'Articulation').find(matches) || null
+		}
+		return kids(chordRest.element, 'Articulation').find(matches) || null
+	}
+
+	toggleArticulation(locator, name) {
+		this.change(() => {
+			const chordRest = this.resolve(locator)
+			if (!chordRest) throw new EditError('Nichts ausgewählt')
+			const old = this.articulationElement(chordRest, name)
+			if (old) { if (old.tagName === 'Fermata') this.removeAt(old); else detach(old); return }
+			if (name === 'fermata') {
+				const element = create(this.xml, 'Fermata', [['subtype', 'fermataAbove']])
+				this.insertAt(chordRest.staff, chordRest.measureIndex, chordRest.voice, this.startOf(chordRest), element)
+				return
+			}
+			if (chordRest.rest) throw new EditError('Bitte eine Note auswählen')
+			const element = create(this.xml, 'Articulation', [['subtype', name + 'Above']])
+			chordRest.element.insertBefore(element, kids(chordRest.element).find(e => e.tagName === 'StemDirection' || e.tagName === 'Note') || null)
+		})
+		return locator
+	}
+
+	/** The slur (type 'Slur') or hairpin (type 'HairPin', subtype 0 = crescendo, 1 = diminuendo) that starts at a chord. */
+	spannerStart(chordRest, type, subtype = 0) {
+		const starts = e => e.tagName === 'Spanner' && e.getAttribute('type') === type && kid(e, 'next')
+			&& (type !== 'HairPin' || (parseInt(textOf(kid(e, 'HairPin'), 'subtype'), 10) || 0) % 2 === subtype)
+		if (type === 'Slur') return kids(chordRest.element, 'Spanner').find(starts) || null
+		return this.elementsAt(chordRest.staff, chordRest.measureIndex, chordRest.voice, this.startOf(chordRest), starts)[0] || null
+	}
+
+	/** Removes a slur or hairpin that starts at the chord; its other end goes with it (see fixSpanners). */
+	removeSpanner(locator, type, subtype = 0) {
+		this.change(() => {
+			const element = this.spannerStart(this.resolve(locator), type, subtype)
+			if (!element) return false
+			detach(element)
+			return true
+		})
+		return locator
+	}
+
+	/** Draws a slur or hairpin from one chord to another of the same staff and voice (in either order). */
+	addSpanner(from, to, type, subtype = 0) {
+		this.change(() => {
+			let first = this.resolve(from), last = this.resolve(to)
+			if (!first || !last) throw new EditError('Nichts ausgewählt')
+			if (first.staff !== last.staff || first.voice !== last.voice) throw new EditError('Anfang und Ende müssen in derselben Stimme liegen')
+			if (last.tick < first.tick) [first, last] = [last, first]
+			const body = this.xml.createElement(type)
+			const start = this.xml.createElement('Spanner'), end = this.xml.createElement('Spanner')
+			for (const e of [start, end]) e.setAttribute('type', type)
+			appendAll(start, body, create(this.xml, 'next', [['location', null]]))
+			appendAll(end, create(this.xml, 'prev', [['location', null]]))
+			if (this.spannerStart(first, type, subtype)) throw new EditError('Dort beginnt schon ein Bogen dieser Art')
+			if (type === 'Slur') {
+				if (first === last) throw new EditError('Der Bogen braucht zwei verschiedene Noten')
+				if (first.rest || last.rest) throw new EditError('Ein Bogen beginnt und endet an einer Note')
+				for (const [chordRest, e] of [[first, start], [last, end]]) {
+					chordRest.element.insertBefore(e, kids(chordRest.element).find(k => k.tagName === 'StemDirection' || k.tagName === 'Note') || null)
+				}
+			} else {
+				appendAll(body, ...kids(create(this.xml, 'x', [['subtype', subtype]])))
+				this.insertAt(first.staff, first.measureIndex, first.voice, this.startOf(first), start)
+				// It ends with the last note: at the next position, in the next measure if there is one.
+				const position = this.startOf(last).add(Frac.ticks(last.duration, this.score.division))
+				const next = position.cmp(this.measureLength(last.measureIndex)) >= 0 && last.measureIndex + 1 < this.score.measures.length
+				const voice = next && this.voiceChords(last.staff, last.measureIndex + 1, last.voice).length === 0 ? -1 : last.voice
+				if (next && voice >= 0) this.insertAt(last.staff, last.measureIndex + 1, voice, new Frac(0), end)
+				else this.insertAt(last.staff, last.measureIndex, last.voice, position, end)
+			}
+			this.newPairs.push({ start, end })
+		})
+		return from
 	}
 
 	// ---- measures -----------------------------------------------------------------------------------------
