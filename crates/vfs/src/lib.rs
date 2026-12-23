@@ -294,10 +294,11 @@ pub fn mount(o: Options) -> Result<Drive, String> {
     #[cfg(target_os = "linux")]
     {
         let log = activity::ActivityLog::new(log_name(&o.profile, "Laufwerk"), Some(log_file(&o.cache_dir)));
+        let icon = folder_icon(&client, &o.profile.dir(&o.cache_dir));
         let vfs = Vfs::new(client, o.profile.dir(&o.cache_dir), false).map_err(|e| format!("Zwischenspeicher: {e}"))?;
         let vfs = Arc::new(vfs.with_log(log.clone()));
         vfs.refresh(true).map_err(|e| format!("Laden fehlgeschlagen: {e:?}"))?;
-        let mount = fuse::mount(vfs.clone(), &o.mount_point)?;
+        let mount = fuse::mount(vfs.clone(), &o.mount_point, icon)?;
         // Stand vom Server im Hintergrund aktuell halten (Zugriffe warten
         // nicht darauf); endet mit dem Aushängen
         let weak = Arc::downgrade(&vfs);
@@ -314,6 +315,36 @@ pub fn mount(o: Options) -> Result<Drive, String> {
         let _ = client;
         Err("Das Laufwerk gibt es nur unter Linux.".into())
     }
+}
+
+/// Ordnersymbol des Laufwerks: das eigene Logo des Servers, im
+/// Zwischenspeicher abgelegt. Liefert den Inhalt der `.directory`-Datei, über
+/// die KDE (Dolphin) das Symbol eines Ordners findet; `None` ohne Logo.
+#[cfg(target_os = "linux")]
+fn folder_icon(client: &client::Client, cache: &Path) -> Option<Vec<u8>> {
+    let old = |keep: Option<&Path>| {
+        for ext in ["png", "svg", "jpg", "gif", "webp"] {
+            let p = cache.join(format!("ordnersymbol.{ext}"));
+            if Some(p.as_path()) != keep {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    };
+    let (bytes, ext) = match client.branding_logo() {
+        Ok(Some(l)) => l,
+        Ok(None) => {
+            old(None);
+            return None;
+        }
+        Err(e) => {
+            log::warn!("Logo für das Ordnersymbol: {}", e.message);
+            return None;
+        }
+    };
+    let path = cache.join(format!("ordnersymbol.{ext}"));
+    std::fs::create_dir_all(cache).and_then(|_| std::fs::write(&path, bytes)).ok()?;
+    old(Some(&path));
+    Some(format!("[Desktop Entry]\nIcon={}\n", path.display()).into_bytes())
 }
 
 /// Sync-Ordner bei Windows abmelden, nachdem er getrennt wurde (Ordner

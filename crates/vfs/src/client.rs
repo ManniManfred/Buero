@@ -137,6 +137,28 @@ impl Client {
         Ok(self.token.is_some() && s.auth_required && s.authenticated)
     }
 
+    /// Eigenes Logo des Servers (Einstellungen → Erscheinungsbild) samt
+    /// Dateiendung; `None`, wenn keins eingestellt ist
+    pub fn branding_logo(&self) -> ApiResult<Option<(Vec<u8>, &'static str)>> {
+        let b: shared::Branding = self.get("/api/public/branding")?;
+        let Some(v) = b.logo else { return Ok(None) };
+        let mut r = Self::check(self.agent.get(&self.url(&format!("/api/public/branding/logo?v={v}"))).call())?;
+        let ext = match r.headers().get("content-type").and_then(|h| h.to_str().ok()).unwrap_or("") {
+            "image/svg+xml" => "svg",
+            "image/jpeg" => "jpg",
+            "image/gif" => "gif",
+            "image/webp" => "webp",
+            _ => "png",
+        };
+        let bytes = r
+            .body_mut()
+            .with_config()
+            .limit(4 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|e| ApiError { status: None, message: format!("Ungültige Antwort: {e}") })?;
+        Ok(Some((bytes, ext)))
+    }
+
     pub fn collections(&self) -> ApiResult<Vec<Collection>> {
         self.get("/api/collections")
     }
