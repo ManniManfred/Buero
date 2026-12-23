@@ -282,6 +282,10 @@ fn DetailBody(
             on:click=move |_| c.noten.set(Some(id))>
             <Icon name="noten" />"Noten lesen"
         </button>
+        <button title="Noten ändern (Tonhöhen, Längen, Pausen, Takte, Titel); Speichern legt eine neue Version an"
+            on:click=move |_| { c.noten_edit.set(true); c.noten.set(Some(id)); }>
+            <Icon name="pencil" />"Bearbeiten"
+        </button>
     });
     let office_btn = move || {
         (c.features.get().office && shared::office_document_type(&ext).is_some()).then(|| {

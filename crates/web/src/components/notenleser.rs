@@ -164,6 +164,8 @@ pub fn NotenLeser() -> impl IntoView {
     // Die Ansicht wechselt Lieder selbst; spätere Änderungen von `c.noten` (beim
     // Wechsel) bauen sie nicht neu auf, daher hier nur der Anfang.
     let start = c.noten.get_untracked().unwrap_or(0);
+    let edit = c.noten_edit.get_untracked();
+    c.noten_edit.set(false);
     let collection = c.collection.get_untracked();
     let include_sub = c.include_sub.get_untracked();
     let shown = StoredValue::new(c.results.get_untracked());
@@ -239,7 +241,7 @@ pub fn NotenLeser() -> impl IntoView {
                 on_close.as_ref().unchecked_ref(),
                 on_error.as_ref().unchecked_ref(),
                 on_save.as_ref(),
-                "",
+                if edit { r#"{"edit":true}"# } else { "" },
                 &JsValue::NULL,
             );
             // Leben so lange wie die Ansicht; nach notenleser_close ruft sie niemand mehr

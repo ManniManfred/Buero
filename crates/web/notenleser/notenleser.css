@@ -140,7 +140,14 @@
 .nl-root .nl-editbar .nl-button:disabled { opacity: 0.4; cursor: default; }
 .nl-root .nl-editbar .nl-button.nl-letter { min-width: 34px; font-weight: 600; }
 .nl-root .nl-editbar .nl-button.nl-push { margin-left: auto; }
+.nl-lyricsbar { display: flex; gap: 6px; align-items: center; padding: 0 0 6px; }
+.nl-lyricsbar[hidden] { display: none; }
+.nl-root .nl-lyricsbar .nl-lyrics-input { flex: 1; min-width: 0; max-width: 460px; margin: 0; }
 .nl-input { width: 100%; box-sizing: border-box; font-size: 16px; padding: 8px 10px; border: 1px solid #c9ced4; border-radius: 8px; margin: 4px 0 8px; }
+.nl-pick { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 0; }
+.nl-pick.nl-dynamics .nl-button { font: italic bold 17px serif; min-width: 56px; }
+.nl-form label { display: block; }
+.nl-form textarea.nl-input { font-family: inherit; resize: vertical; }
 .nl-question { font-size: 15px; color: #333; margin: 4px 0 8px; }
 .nl-keys { border-collapse: collapse; font-size: 14px; margin: 4px 0 8px; }
 .nl-keys th { text-align: left; font-weight: 600; padding: 4px 14px 4px 0; white-space: nowrap; vertical-align: top; color: #222; }
@@ -149,8 +156,10 @@
 @media (max-width: 480px) {
 	.nl-overlay { top: 8px; left: 8px; max-width: calc(100% - 16px); padding: 10px; }
 	.nl-root .nl-button { padding: 8px 11px; }
-	.nl-editbar-rows { gap: 4px 8px; }
-	.nl-editbar-group { gap: 3px; }
+	.nl-editbar-rows { gap: 4px; }
+	.nl-editbar-group { display: contents; }
+	/* Leaves room for the notes above the phone's keyboard. */
+	.nl-lyricsbar:not([hidden]) ~ .nl-editbar-rows { display: none; }
 	.nl-root .nl-editbar .nl-button { min-width: 30px; min-height: 32px; padding: 4px 7px; font-size: 13px; }
 	.nl-root .nl-editbar .nl-button.nl-letter { min-width: 30px; }
 }

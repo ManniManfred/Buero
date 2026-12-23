@@ -160,6 +160,18 @@ export function choiceDialog(root, title, text, choices) {
 		el('button', { class: 'nl-button' + (primary ? ' nl-primary' : ''), type: 'button', onclick: () => close(value) }, label)))
 }
 
+/** Choice among many short answers: options [[value, label, chosen?]]; resolves with the value, or null when cancelled. */
+export function pickDialog(root, title, options, extraClass = '') {
+	const list = el('div', { class: 'nl-pick ' + extraClass })
+	return dialog(root, title, list, close => {
+		list.replaceChildren(...options.map(([value, label, chosen]) => el('button', {
+			class: 'nl-button' + (chosen ? ' nl-primary' : ''), type: 'button', 'aria-pressed': String(!!chosen),
+			title: chosen ? 'Entfernen' : null, onclick: () => close(value),
+		}, label)))
+		return [el('button', { class: 'nl-button', type: 'button', onclick: () => close(null) }, 'Abbrechen')]
+	})
+}
+
 /** Asks for a line of text; resolves with it, or null when cancelled. */
 export function promptDialog(root, title, label, value) {
 	const input = el('input', { class: 'nl-input', type: 'text', value, 'aria-label': label })
@@ -172,6 +184,35 @@ export function promptDialog(root, title, label, value) {
 		]
 	})
 	input.focus(); input.select()
+	return result
+}
+
+/**
+ * Asks for several values. fields: [{name, label, value, type, options: [[value, label]], hint}] with type 'text'
+ * (default), 'lines', 'number' or 'select'; extra: [[value, label]] further buttons that close the dialog.
+ * Resolves with {name: text}, the value of an extra button, or null when cancelled.
+ */
+export function formDialog(root, title, fields, extra = []) {
+	const inputs = fields.map(f => {
+		const attributes = { class: 'nl-input', name: f.name, 'aria-label': f.label }
+		if (f.type === 'select') return el('select', attributes, f.options.map(([value, label]) => el('option', { value, selected: value === f.value }, label)))
+		if (f.type === 'lines') { const area = el('textarea', { ...attributes, rows: Math.max(1, f.value.split('\n').length) }); area.value = f.value; return area }
+		return el('input', { ...attributes, type: 'text', inputmode: f.type === 'number' ? 'decimal' : null, value: f.value })
+	})
+	const values = () => Object.fromEntries(fields.map((f, i) => [f.name, inputs[i].value.trim()]))
+	const form = el('form', { class: 'nl-settings nl-form' }, fields.map((f, i) => el('label', {}, [
+		el('span', { class: 'nl-hint-text' }, f.label), inputs[i], f.hint ? el('span', { class: 'nl-hint-text' }, f.hint) : null,
+	])))
+	const result = dialog(root, title, form, close => {
+		form.addEventListener('submit', e => { e.preventDefault(); close(values()) })
+		form.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); close(values()) } })
+		return [
+			...extra.map(([value, label]) => el('button', { class: 'nl-button', type: 'button', onclick: () => close(value) }, label)),
+			el('button', { class: 'nl-button', type: 'button', onclick: () => close(null) }, 'Abbrechen'),
+			el('button', { class: 'nl-button nl-primary', type: 'button', onclick: () => close(values()) }, 'Übernehmen'),
+		]
+	})
+	inputs[0].focus()
 	return result
 }
 
@@ -189,6 +230,11 @@ export function showEditHelp(root) {
 		['1 – 7', 'Länge: 1/64, 1/32, 1/16, 1/8, 1/4, 1/2, 1/1'],
 		['.', 'Punktierung an / aus'],
 		['T', 'Haltebogen zur nächsten gleichen Note'],
+		['L', 'Liedtext eingeben: Leertaste geht zur nächsten Note, - trennt Silben, _ lässt eine Note frei; '
+			+ 'eingefügte Zeilen („Wa-chet auf“) verteilen sich auf die Noten'],
+		['R', 'Triole: die Note wird die erste, Pausen folgen; bei punktierten Noten eine Duole. In einer Triole: auflösen'],
+		['S', 'Bindebogen: erst die erste, dann die letzte Note antippen (oder mit ← → gehen und S)'],
+		['< >', 'Crescendo / Diminuendo, ebenso bis zur letzten Note'],
 		['0, Entf', 'Note zur Pause machen (im Akkord: nur den gewählten Ton löschen)'],
 		['Strg + Z / Strg + Y', 'Rückgängig / Wiederholen'],
 		['Strg + S', 'Speichern (als neue Version in Büro)'],
@@ -196,7 +242,7 @@ export function showEditHelp(root) {
 	]
 	const table = el('table', { class: 'nl-keys' }, rows.map(([key, text]) => el('tr', {}, [el('th', {}, key), el('td', {}, text)])))
 	const notes = el('p', { class: 'nl-hint-text' }, 'Längere Noten verdrängen die folgenden Noten und Pausen im Takt, kürzere werden mit Pausen aufgefüllt. '
-		+ 'Über den Taktstrich hinaus und in Triolen lässt sich die Länge hier nicht ändern. Alles, was die Ansicht nicht kennt, '
+		+ 'Passt eine Länge nicht mehr in den Takt, geht die Note mit Haltebogen im nächsten weiter und ersetzt dort, was am Anfang steht. Alles, was die Ansicht nicht kennt, '
 		+ 'bleibt in der Datei unverändert erhalten.')
 	return dialog(root, 'Bearbeiten', [table, notes], close => [
 		el('button', { class: 'nl-button nl-primary', type: 'button', onclick: () => close(null) }, 'OK'),
