@@ -218,18 +218,9 @@ fn BulkBar() -> impl IntoView {
         <Show when=move || c.checked.with(|s| !s.is_empty())>
             <div class="bulkbar">
                 <strong>{move || format!("{} ausgewählt", c.checked.with(|s| s.len()))}</strong>
-                <select on:change=move |ev| {
-                    if let Ok(coll) = event_target_value(&ev).parse::<i64>() {
-                        bulk(c, BulkUpdate { ids: ids(), add_collections: vec![coll], ..Default::default() }, "Zur Sammlung hinzugefügt");
-                    }
-                }>
-                    <option value="" selected>"+ Zu Sammlung hinzufügen …"</option>
-                    {move || c.collections.with(|cs| {
-                        let mut v: Vec<(i64, String)> = cs.iter().map(|x| (x.id, crate::state::collection_path(cs, x.id))).collect();
-                        v.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
-                        v.into_iter().map(|(id, p)| view! { <option value=id.to_string()>{p}</option> }).collect_view()
-                    })}
-                </select>
+                <crate::components::colltree::CollectionMenu label="+ Zu Sammlung hinzufügen …" on_pick=move |coll| {
+                    bulk(c, BulkUpdate { ids: ids(), add_collections: vec![coll], ..Default::default() }, "Zur Sammlung hinzugefügt");
+                } />
                 <select on:change=move |ev| {
                     if let Ok(tag) = event_target_value(&ev).parse::<i64>() {
                         bulk(c, BulkUpdate { ids: ids(), add_tags: vec![tag], ..Default::default() }, "Tag hinzugefügt");

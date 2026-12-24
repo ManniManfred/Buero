@@ -10,6 +10,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use shared::{ApiToken, ApiTokenCreated, ApiTokenInput, ApiTokenScope, ApiTokenUpdate, Collection};
 
+use crate::components::colltree::{ancestors, tree_rows, TreeRow};
 use crate::state::ctx;
 use crate::util::format_ts;
 
@@ -319,71 +320,6 @@ pub fn McpSection() -> impl IntoView {
     }
 }
 
-/// Sichtbare Zeile im Auswahlbaum
-struct TreeRow {
-    col: Collection,
-    depth: usize,
-    has_children: bool,
-    open: bool,
-}
-
-/// Sammlungen in Baumreihenfolge, nur aufgeklappte Zweige. Mit Suchtext nur
-/// Treffer und ihre Vorfahren, dann alles aufgeklappt.
-fn tree_rows(cs: &[Collection], expanded: &HashSet<i64>, filter: &str) -> Vec<TreeRow> {
-    use std::collections::HashMap;
-    let mut kids: HashMap<Option<i64>, Vec<&Collection>> = HashMap::new();
-    for c in cs {
-        kids.entry(c.parent_id).or_default().push(c);
-    }
-    for v in kids.values_mut() {
-        v.sort_by_key(|c| c.name.to_lowercase());
-    }
-    let filter = filter.trim().to_lowercase();
-    // Bei Suche: Treffer samt Vorfahren
-    let shown: Option<HashSet<i64>> = (!filter.is_empty()).then(|| {
-        let mut set = HashSet::new();
-        for c in cs.iter().filter(|c| c.name.to_lowercase().contains(&filter)) {
-            let mut cur = Some(c.id);
-            let mut guard = 0;
-            while let Some(id) = cur {
-                if !set.insert(id) || guard > 64 {
-                    break;
-                }
-                cur = cs.iter().find(|x| x.id == id).and_then(|x| x.parent_id);
-                guard += 1;
-            }
-        }
-        set
-    });
-    #[allow(clippy::too_many_arguments)]
-    fn walk(
-        kids: &HashMap<Option<i64>, Vec<&Collection>>,
-        parent: Option<i64>,
-        depth: usize,
-        expanded: &HashSet<i64>,
-        shown: &Option<HashSet<i64>>,
-        out: &mut Vec<TreeRow>,
-    ) {
-        if depth > 32 {
-            return;
-        }
-        for k in kids.get(&parent).into_iter().flatten() {
-            if shown.as_ref().is_some_and(|s| !s.contains(&k.id)) {
-                continue;
-            }
-            let has_children = kids.get(&Some(k.id)).is_some_and(|v| !v.is_empty());
-            let open = has_children && (shown.is_some() || expanded.contains(&k.id));
-            out.push(TreeRow { col: (*k).clone(), depth, has_children, open });
-            if open {
-                walk(kids, Some(k.id), depth + 1, expanded, shown, out);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(&kids, None, 0, expanded, &shown, &mut out);
-    out
-}
-
 /// Auswahl der Sammlungen eines Schlüssels. Eine gewählte Sammlung gibt ihre
 /// Untersammlungen mit frei; gesperrte bleiben trotzdem unsichtbar.
 #[component]
@@ -397,21 +333,7 @@ fn ScopeEditor(
         let chosen: Vec<i64> = editing.with_untracked(|e| {
             e.as_ref().and_then(|(_, s)| s.as_ref()).map(|s| s.iter().copied().collect()).unwrap_or_default()
         });
-        c.collections.with_untracked(|cs| {
-            let mut open = HashSet::new();
-            for id in chosen {
-                let mut cur = cs.iter().find(|x| x.id == id).and_then(|x| x.parent_id);
-                let mut guard = 0;
-                while let Some(p) = cur {
-                    if !open.insert(p) || guard > 64 {
-                        break;
-                    }
-                    cur = cs.iter().find(|x| x.id == p).and_then(|x| x.parent_id);
-                    guard += 1;
-                }
-            }
-            open
-        })
+        c.collections.with_untracked(|cs| ancestors(cs, chosen))
     });
     let filter = RwSignal::new(String::new());
     let sel = move || editing.with(|e| e.as_ref().and_then(|(_, s)| s.clone()));
@@ -485,10 +407,9 @@ fn ScopeEditor(
                             if rows.is_empty() {
                                 return view! { <p class="muted">"Keine passende Sammlung"</p> }.into_any();
                             }
-                            let searching = !f.trim().is_empty();
                             rows
                                 .into_iter()
-                                .map(|TreeRow { col, depth, has_children, open }| {
+                                .map(|TreeRow { col, depth, has_children, open, can_toggle }| {
                                     let id = col.id;
                                     let locked = col.ai_locked || ancestor(cs, id, &|x| x.ai_locked);
                                     let inherited = !locked && ancestor(cs, id, &|x| s.contains(&x.id));
@@ -498,10 +419,10 @@ fn ScopeEditor(
                                     let style = format!("padding-left: {}px", depth * 18);
                                     view! {
                                         <div class="token-scope-node" style=style>
-                                            <span class="twisty" class:disabled=searching
+                                            <span class="twisty" class:disabled=has_children && !can_toggle
                                                   title=if !has_children { "" } else if open { "Zuklappen" } else { "Aufklappen" }
                                                   on:click=move |_| {
-                                                      if has_children && !searching {
+                                                      if can_toggle {
                                                           expanded.update(|e| { if !e.remove(&id) { e.insert(id); } });
                                                       }
                                                   }>

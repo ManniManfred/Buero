@@ -6,8 +6,9 @@ use leptos::task::spawn_local;
 use shared::{Collection, DocumentDetail, DocumentSummary, DocumentUpdate, Tag, TagInput};
 
 use crate::api::open_external;
+use crate::components::colltree::{ancestors, CollectionTree, TreeState};
 use crate::icons::Icon;
-use crate::state::{collection_path, ctx, Ctx, ShareTarget};
+use crate::state::{ctx, Ctx, ShareTarget};
 use crate::util::{format_size, format_ts, status_label};
 
 /// Dateiname zum Öffnen: Titel mit der Endung der Originaldatei
@@ -494,9 +495,24 @@ fn DetailBody(
 #[component]
 fn CollectionPicker(id: i64, detail: RwSignal<Option<DocumentDetail>>) -> impl IntoView {
     let c = ctx();
-    let filter = RwSignal::new(String::new());
+    let tree = TreeState::new();
+    let filter = tree.filter;
     let assigned = move || detail.with(|d| d.as_ref().map(|d| d.summary.collection_ids.clone()).unwrap_or_default());
     let assigned_now = move || detail.with_untracked(|d| d.as_ref().map(|d| d.summary.collection_ids.clone()).unwrap_or_default());
+
+    // Anfangs den Weg zu den zugeordneten Sammlungen aufklappen (sobald sie geladen sind)
+    Effect::new(move |done: Option<bool>| {
+        if done == Some(true) {
+            return true;
+        }
+        c.collections.with(|cs| {
+            if cs.is_empty() {
+                return false;
+            }
+            tree.expanded.set(ancestors(cs, assigned_now()));
+            true
+        })
+    });
 
     let toggle = move |cid: i64, on: bool| {
         let mut ids = assigned_now();
@@ -547,29 +563,7 @@ fn CollectionPicker(id: i64, detail: RwSignal<Option<DocumentDetail>>) -> impl I
                         filter.set(String::new());
                     }
                 } />
-            <div class="picker-list">
-                {move || {
-                    let f = filter.get().to_lowercase();
-                    let current = assigned();
-                    c.collections.with(|cs| {
-                        let mut items: Vec<(i64, String)> = cs.iter().map(|x| (x.id, collection_path(cs, x.id))).collect();
-                        items.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
-                        items.into_iter()
-                            .filter(|(_, p)| f.is_empty() || p.to_lowercase().contains(&f))
-                            .map(|(cid, path)| {
-                                let on = current.contains(&cid);
-                                view! {
-                                    <label class="check">
-                                        <input type="checkbox" prop:checked=on
-                                            on:change=move |ev| toggle(cid, event_target_checked(&ev)) />
-                                        {path}
-                                    </label>
-                                }
-                            })
-                            .collect_view()
-                    })
-                }}
-            </div>
+            <CollectionTree state=tree checked=Signal::derive(assigned) on_pick=move |(cid, on)| toggle(cid, on) />
         </details>
     }
 }

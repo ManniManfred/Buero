@@ -338,7 +338,7 @@ fn depth_closed(c: Ctx, id: i64) -> bool {
 }
 
 /// Für Vergleiche: klein, ohne Umlaute
-fn norm(s: &str) -> String {
+pub(crate) fn norm(s: &str) -> String {
     s.to_lowercase().replace('ä', "a").replace('ö', "o").replace('ü', "u").replace('ß', "ss")
 }
 

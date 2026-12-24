@@ -119,6 +119,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   - **Eingang**: alle Dokumente, die noch keiner Sammlung zugeordnet sind.
   - Zuordnen per Drag & Drop (Dokument auf Sammlung ziehen), im Detailbereich
     oder für viele Dokumente gleichzeitig (Mehrfachauswahl).
+    Beide zeigen die Sammlungen als auf- und zuklappbaren Baum mit Suchfeld
+    (`finanzen / rech` sucht im ganzen Pfad); in der Detailansicht ist der Weg
+    zu den zugeordneten Sammlungen schon aufgeklappt.
 - **E-Mails**: `.eml`-Dateien werden ausgelesen (Absender, Empfänger, Betreff,
   Datum, Text); Anhänge werden eigene, mit der Mail verknüpfte Dokumente, und
   zusammengehörige Mails erscheinen als **Konversation**. Mails lassen sich

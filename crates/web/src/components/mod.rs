@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod blink;
+pub mod colltree;
 pub mod craft;
 pub mod farm;
 pub mod farm_dashboard;
