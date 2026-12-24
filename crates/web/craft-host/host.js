@@ -33,6 +33,7 @@ let currentName = ""; // Dateiname, unter dem der Editor „Speichern“ meldet
 let currentDoc = docId;
 let basis = null; // Version, auf der die Bearbeitung beruht
 let dirty = false;
+let saving = Promise.resolve(); // Speicherungen nacheinander: jede braucht die Version der vorigen
 
 const APPS = {
   wordcraft: ["docx", "docm", "dotx", "dotm", "doc", "odt", "rtf"],
@@ -122,6 +123,29 @@ async function openInEditor() {
   }
 }
 
+// GridCraft meldet „geändert“ erst, wenn eine Zelle übernommen ist. Eine noch offene Eingabe steht
+// nur in seiner Schnittstelle (`window.gridcraft`, siehe dessen HOSTING.md).
+async function openCell() {
+  const api = app === "gridcraft" && frame && frame.contentWindow.gridcraft;
+  if (!api || !api.uiInspect) return false;
+  return api.uiInspect().then((ui) => !!ui.editor, () => false);
+}
+
+// Strg+S wirkt in GridCraft nicht, solange eine Zelle bearbeitet wird: hier übernehmen und speichern.
+// Wenn openCell() antwortet, hat GridCraft die Taste schon verarbeitet – so wird nicht doppelt gespeichert.
+function saveOpenCell() {
+  frame.contentWindow.addEventListener("keydown", async (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.repeat || e.key.toLowerCase() !== "s") return;
+    if (!(await openCell())) return;
+    try {
+      await frame.contentWindow.gridcraft.execute("file.save", {});
+    } catch (err) {
+      // z. B. unvollständige Formel: den Grund zeigt GridCraft selbst, die Eingabe bleibt offen
+      tell("fehler", "Nicht gespeichert – die Zelle lässt sich so nicht übernehmen");
+    }
+  }, true);
+}
+
 function sameName(a, b) {
   return a.localeCompare(b, undefined, { sensitivity: "accent" }) === 0;
 }
@@ -182,8 +206,10 @@ window.addEventListener("message", (e) => {
   if (frame && e.source === frame.contentWindow && e.origin === location.origin && typeof d.type === "string") {
     const [from, what] = d.type.split(":");
     if (from !== app) return;
-    if (what === "ready") openInEditor();
-    else if (what === "save" && d.bytes) save(d);
+    if (what === "ready") {
+      if (app === "gridcraft") saveOpenCell();
+      openInEditor();
+    } else if (what === "save" && d.bytes) saving = saving.then(() => save(d));
     else if (what === "dirty") {
       dirty = d.dirty === true;
       tell("geaendert", "", { geaendert: dirty });
@@ -191,7 +217,13 @@ window.addEventListener("message", (e) => {
     return;
   }
   if (e.source === window.parent && d.quelle === "buero" && d.art === "geaendert?") {
-    tell("status", "", { geaendert: dirty });
+    const status = (open) => tell("status", "", { geaendert: dirty || open });
+    if (dirty) status(false);
+    else {
+      // Die Oberfläche wartet 800 ms; antwortet der Editor nicht rechtzeitig, lieber nachfragen
+      const late = new Promise((resolve) => setTimeout(resolve, 500, true));
+      Promise.race([openCell(), late]).then(status);
+    }
   }
 });
 
