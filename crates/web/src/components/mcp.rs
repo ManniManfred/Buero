@@ -13,6 +13,76 @@ use shared::{ApiToken, ApiTokenCreated, ApiTokenInput, ApiTokenScope, ApiTokenUp
 use crate::state::ctx;
 use crate::util::format_ts;
 
+/// Ein einzeln erteilbares Recht eines Zugangsschlüssels
+struct Right {
+    /// Kurz, für die Liste der Schlüssel
+    label: &'static str,
+    /// Ausführlich, für den Dialog beim Anlegen und als Hinweis in der Liste
+    text: &'static str,
+    get: fn(&ApiToken) -> bool,
+    update: fn(bool) -> ApiTokenUpdate,
+    deletes: bool,
+}
+
+/// Reihenfolge wie im Dialog (siehe `create`)
+const RIGHTS: [Right; 6] = [
+    Right {
+        label: "Hochladen",
+        text: "Dokumente hochladen",
+        get: |t| t.can_upload,
+        update: |on| ApiTokenUpdate { can_upload: Some(on), ..Default::default() },
+        deletes: false,
+    },
+    Right {
+        label: "Tags",
+        text: "Tags vergeben",
+        get: |t| t.can_tag,
+        update: |on| ApiTokenUpdate { can_tag: Some(on), ..Default::default() },
+        deletes: false,
+    },
+    Right {
+        label: "Einordnen",
+        text: "In Sammlungen einordnen und fehlende Sammlungen anlegen",
+        get: |t| t.can_file,
+        update: |on| ApiTokenUpdate { can_file: Some(on), ..Default::default() },
+        deletes: false,
+    },
+    Right {
+        label: "Datum",
+        text: "Fehlendes Dokumentdatum eintragen",
+        get: |t| t.can_date,
+        update: |on| ApiTokenUpdate { can_date: Some(on), ..Default::default() },
+        deletes: false,
+    },
+    Right {
+        label: "Bearbeiten",
+        text: "Bearbeiten: alle Angaben ändern, neue Versionen, Verknüpfungen, Sammlungen, Tags, Schläge und Tiere",
+        get: |t| t.can_edit,
+        update: |on| ApiTokenUpdate { can_edit: Some(on), ..Default::default() },
+        deletes: false,
+    },
+    Right {
+        label: "Löschen",
+        text: "Dokumente, Sammlungen, Tags, Schläge und Tiere endgültig löschen (kein Papierkorb)",
+        get: |t| t.can_delete,
+        update: |on| ApiTokenUpdate { can_delete: Some(on), ..Default::default() },
+        deletes: true,
+    },
+];
+
+/// Rückfrage, bevor ein Schlüssel löschen darf
+async fn confirm_delete_right(name: &str) -> bool {
+    crate::dialog::confirm(
+        format!("„{name}“ das Löschen erlauben?"),
+        "Der KI-Assistent kann damit sichtbare Dokumente samt aller Versionen endgültig löschen, \
+         außerdem Sammlungen, Tags, Schläge und Tiere – es gibt keinen Papierkorb.",
+    )
+    .ok("Erlauben")
+    .danger()
+    .ask_ok()
+    .await
+}
+
 #[component]
 pub fn McpSection() -> impl IntoView {
     let c = ctx();
@@ -39,17 +109,34 @@ pub fn McpSection() -> impl IntoView {
 
     let create = move |_| {
         spawn_local(async move {
-            let Some(a) = crate::dialog::prompt("Neuer Zugangsschlüssel", "Name, z. B. „Claude Code Laptop“")
-                .value("Claude Code")
-                .check("Darf auch hochladen, Tags vergeben, einordnen und fehlende Daten eintragen (Bearbeiten und Löschen lassen sich danach einzeln erlauben)", false)
-                .ok("Anlegen")
-                .ask()
-                .await
-            else {
+            let mut dialog = crate::dialog::prompt(
+                "Neuer Zugangsschlüssel",
+                "Name, z. B. „Claude Code Laptop“. Suchen und Lesen geht immer; was der Schlüssel sonst darf, \
+                 lässt sich auch später einzeln ändern.",
+            )
+            .value("Claude Code")
+            .ok("Anlegen");
+            for r in &RIGHTS {
+                dialog = dialog.check(r.text, false);
+            }
+            let Some(a) = dialog.ask().await else { return };
+            let name = a.value.trim().to_string();
+            let [can_upload, can_tag, can_file, can_date, can_edit, can_delete] =
+                std::array::from_fn(|i| a.checks.get(i).copied().unwrap_or(false));
+            if can_delete && !confirm_delete_right(&name).await {
                 return;
+            }
+            let body = ApiTokenInput {
+                name,
+                can_upload,
+                can_tag: Some(can_tag),
+                can_file: Some(can_file),
+                can_date: Some(can_date),
+                can_edit,
+                can_delete,
+                collections: None,
             };
-            let (name, can_upload) = (a.value.trim().to_string(), a.checked);
-            match c.api.send::<_, ApiTokenCreated>("POST", "/api/mcp/tokens", &ApiTokenInput { name, can_upload, collections: None }).await {
+            match c.api.send::<_, ApiTokenCreated>("POST", "/api/mcp/tokens", &body).await {
                 Ok(t) => {
                     created.set(Some(t));
                     load();
@@ -82,33 +169,20 @@ pub fn McpSection() -> impl IntoView {
     };
 
     // Ein Recht eines Schlüssels setzen; „Löschen“ erst nach Rückfrage
-    let set_perm = move |t: ApiToken, perm: &'static str, on: bool| {
+    let set_right = move |t: ApiToken, right: &'static Right, on: bool| {
         spawn_local(async move {
-            if perm == "delete"
-                && on
-                && !crate::dialog::confirm(
-                    format!("„{}“ das Löschen erlauben?", t.name),
-                    "Der KI-Assistent kann damit sichtbare Dokumente samt aller Versionen endgültig löschen – \
-                     es gibt keinen Papierkorb.",
-                )
-                .ok("Erlauben")
-                .danger()
-                .ask_ok()
-                .await
-            {
+            if right.deletes && on && !confirm_delete_right(&t.name).await {
+                // Häkchen zurücksetzen: Die Zeile ist unverändert, würde also nicht neu gezeichnet
+                tokens.set(Vec::new());
                 load();
                 return;
             }
-            let mut body = ApiTokenUpdate::default();
-            match perm {
-                "upload" => body.can_upload = Some(on),
-                "edit" => body.can_edit = Some(on),
-                _ => body.can_delete = Some(on),
-            }
+            let body = (right.update)(on);
             match c.api.send_empty("PATCH", &format!("/api/mcp/tokens/{}", t.id), Some(&body)).await {
                 Ok(()) => load(),
                 Err(e) => {
                     c.notify(e, true);
+                    tokens.set(Vec::new());
                     load();
                 }
             }
@@ -152,10 +226,11 @@ pub fn McpSection() -> impl IntoView {
         <h3>"KI-Zugang (MCP)"</h3>
         <p class="muted small">
             "KI-Assistenten wie Claude können über "<code>{endpoint}</code>" Dokumente suchen, den erkannten Text lesen und Originaldateien herunterladen – "
-            "nur mit einem Zugangsschlüssel von hier, normalerweise nur lesend. Schlüssel mit „Hochladen“ dürfen zusätzlich "
-            "Dokumente hochladen, Tags vergeben, in Sammlungen einordnen und ein fehlendes Datum eintragen. "
-            "Mit „Bearbeiten“ dürfen sie Titel, Notiz, Datum, Tags und Sammlungen von Dokumenten ändern, "
-            "mit „Löschen“ Dokumente endgültig löschen (ohne Papierkorb). Gelesene Inhalte gehen an den Anbieter des Assistenten. "
+            "nur mit einem Zugangsschlüssel von hier, normalerweise nur lesend. Einzeln erlauben lassen sich – beim Anlegen oder "
+            "später – Hochladen, Tags vergeben, Einordnen in Sammlungen und Eintragen eines fehlenden Datums. "
+            "Mit „Bearbeiten“ dürfen sie Titel, Notiz, Datum, Tags und Sammlungen von Dokumenten ändern, neue Versionen hochladen, "
+            "Dokumente verknüpfen, Sammlungen und Tags umbenennen sowie Schläge und Tiere pflegen, "
+            "mit „Löschen“ Dokumente, Sammlungen, Tags, Schläge und Tiere endgültig löschen (ohne Papierkorb). Gelesene Inhalte gehen an den Anbieter des Assistenten. "
             "Sammlungen lassen sich über „Bearbeiten“ sperren; ihre Dokumente (samt Untersammlungen) liefert der Zugang nie aus. "
             "Jeden Schlüssel kann man außerdem auf ausgewählte Sammlungen (samt Untersammlungen) beschränken – "
             "er sieht dann nur deren Dokumente, nicht den Eingang, und lädt nur dorthin hoch."
@@ -188,31 +263,10 @@ pub fn McpSection() -> impl IntoView {
             })}
         </Show>
         <ul class="token-list small">
-            <For each=move || tokens.get() key=|t| (t.id, t.can_upload, t.can_edit, t.can_delete, t.collections.clone()) let:t>
+            <For each=move || tokens.get() key=|t| (t.id, RIGHTS.each_ref().map(|r| (r.get)(t)), t.collections.clone()) let:t>
                 <li class="token-row">
                     <crate::icons::Icon name="lock" class="sm" />
                     <span class="grow">{t.name.clone()}</span>
-                    <label class="muted token-perm" title="Darf Dokumente hochladen, Tags vergeben und in Sammlungen einordnen">
-                        <input type="checkbox" prop:checked=t.can_upload on:change={
-                            let t = t.clone();
-                            move |ev| set_perm(t.clone(), "upload", event_target_checked(&ev))
-                        } />
-                        "Hochladen"
-                    </label>
-                    <label class="muted token-perm" title="Darf Titel, Notiz, Datum, Tags und Sammlungen von Dokumenten ändern">
-                        <input type="checkbox" prop:checked=t.can_edit on:change={
-                            let t = t.clone();
-                            move |ev| set_perm(t.clone(), "edit", event_target_checked(&ev))
-                        } />
-                        "Bearbeiten"
-                    </label>
-                    <label class="muted token-perm" title="Darf Dokumente endgültig löschen (kein Papierkorb)">
-                        <input type="checkbox" prop:checked=t.can_delete on:change={
-                            let t = t.clone();
-                            move |ev| set_perm(t.clone(), "delete", event_target_checked(&ev))
-                        } />
-                        "Löschen"
-                    </label>
                     <button class="link token-scope" title="Auf welche Sammlungen dieser Schlüssel zugreifen darf" on:click={
                         let t = t.clone();
                         move |_| {
@@ -240,6 +294,18 @@ pub fn McpSection() -> impl IntoView {
                         let t = t.clone();
                         move |_| revoke(t.clone())
                     }><crate::icons::Icon name="trash" class="sm" /></button>
+                    <div class="token-rights">
+                        {RIGHTS.iter().map(|r| {
+                            let t = t.clone();
+                            view! {
+                                <label class="muted token-perm" title=r.text>
+                                    <input type="checkbox" prop:checked=(r.get)(&t)
+                                        on:change=move |ev| set_right(t.clone(), r, event_target_checked(&ev)) />
+                                    {r.label}
+                                </label>
+                            }
+                        }).collect_view()}
+                    </div>
                     {
                         let id = t.id;
                         move || editing.with(|e| e.as_ref().is_some_and(|(e, _)| *e == id)).then(|| view! {

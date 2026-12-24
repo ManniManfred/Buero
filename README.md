@@ -163,11 +163,15 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Die **Originaldatei** eines sichtbaren Dokuments liefert `download_document`
   (Base64, bis 10 MB), größere Dateien `GET /mcp/documents/{id}/file`:
   `curl -OJ -H "Authorization: Bearer bmcp_…" https://…/mcp/documents/123/file`
-  Einzelne Schlüssel dürfen auf Wunsch (Häkchen „Hochladen“ in den
-  Einstellungen) zusätzlich **Dokumente hochladen, Tags vergeben und in Sammlungen
-  einordnen** – ohne Vorhandenes zu ändern: per MCP mit `upload_document` (Datei
-  als Base64), `add_tags`, `add_to_collection` (fehlende Sammlungen im Pfad
-  werden angelegt) und `set_document_dates` (nur wo noch kein Datum steht), größere Dateien per multipart an `POST /mcp/upload`
+  – ältere Versionen (aufgelistet in `get_document`) jeweils mit `version`.
+  `get_document_links` zeigt über- und untergeordnete sowie verwandte Dokumente.
+  Was ein Schlüssel darüber hinaus darf, wird beim Anlegen **einzeln** angehakt
+  und lässt sich später in den Einstellungen ändern. Ergänzen, ohne Vorhandenes
+  zu ändern: **„Hochladen“** (`upload_document`, Datei als Base64), **„Tags“**
+  (`add_tags`, Tags beim Hochladen), **„Einordnen“** (`add_to_collection`, fehlende
+  Sammlungen im Pfad werden angelegt) und **„Datum“** (`set_document_dates`, nur wo
+  noch keins steht). „Hochladen“ allein ordnet nur neue Dokumente ein, nicht
+  bereits vorhandene. Größere Dateien per multipart an `POST /mcp/upload`
   (Felder wie beim normalen Upload, Tags als Namen, fehlende werden angelegt):
   `curl -H "Authorization: Bearer bmcp_…" -F file=@brief.pdf -F tags=jagdhorn https://…/mcp/upload`
   Mit den Häkchen **„Bearbeiten“** und **„Löschen“** darf ein Schlüssel außerdem
@@ -175,6 +179,18 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Sammlungen hinzufügen/entfernen) bzw. endgültig löschen (`delete_documents`,
   ohne Papierkorb, optional samt Unterdokumenten). Ein eingeschränkter Schlüssel
   kann ein Dokument dabei nicht aus all seinen freigegebenen Sammlungen nehmen.
+  „Bearbeiten“ erlaubt außerdem **neue Versionen** (`upload_version`; große
+  Dateien per multipart, Feld `file`, an
+  `POST /mcp/documents/{id}/versions?basis=<aktuelle Version>`), **Verknüpfungen**
+  (`link_documents`, `unlink_documents`) und das Umbenennen, Verschieben und
+  Einfärben von **Sammlungen und Tags** (`update_collection`, `update_tag`);
+  „Löschen“ auch `delete_collection` und `delete_tag` (die Dokumente bleiben).
+  Ist der Bereich „Betrieb“ eingeschaltet, kommen **Schläge und Tiere** dazu:
+  `list_farm_objects`, `farm_overview`, `save_farm_object`,
+  `assign_farm_objects`, `delete_farm_object` und der Filter `farm_id` der Suche.
+  Tags pflegen und den Betrieb sehen können nur Schlüssel ohne Einschränkung auf
+  Sammlungen. Nicht gelöscht wird, woran für den Schlüssel unsichtbare Dokumente
+  hängen; die Sperre einer Sammlung lässt sich per MCP nicht ändern.
   Die Sammlungsauswahl eines Schlüssels ist ein aufklappbarer Baum mit Suchfeld.
 - **Datensicherung**: Backup als tar-Archiv herunterladen und wieder einspielen,
   direkt in der Oberfläche.

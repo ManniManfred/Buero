@@ -693,9 +693,18 @@ pub struct ApiToken {
     pub name: String,
     pub created_at: i64,
     pub last_used_at: Option<i64>,
-    /// Darf zusätzlich Dokumente hochladen und taggen
+    /// Darf Dokumente hochladen
     #[serde(default)]
     pub can_upload: bool,
+    /// Darf Tags vergeben (nur hinzufügen)
+    #[serde(default)]
+    pub can_tag: bool,
+    /// Darf Dokumente in Sammlungen einordnen und dafür Sammlungen anlegen
+    #[serde(default)]
+    pub can_file: bool,
+    /// Darf ein fehlendes Dokumentdatum eintragen
+    #[serde(default)]
+    pub can_date: bool,
     /// Darf Dokumente bearbeiten (Titel, Notiz, Datum, Tags, Sammlungen)
     #[serde(default)]
     pub can_edit: bool,
@@ -712,6 +721,17 @@ pub struct ApiTokenInput {
     pub name: String,
     #[serde(default)]
     pub can_upload: bool,
+    /// Ohne Angabe wie `can_upload` (ältere Desktop-Clients kennen nur dieses eine Recht)
+    #[serde(default)]
+    pub can_tag: Option<bool>,
+    #[serde(default)]
+    pub can_file: Option<bool>,
+    #[serde(default)]
+    pub can_date: Option<bool>,
+    #[serde(default)]
+    pub can_edit: bool,
+    #[serde(default)]
+    pub can_delete: bool,
     /// Nur diese Sammlungen (samt Untersammlungen); `None` = alle
     #[serde(default)]
     pub collections: Option<Vec<i64>>,
@@ -722,6 +742,12 @@ pub struct ApiTokenInput {
 pub struct ApiTokenUpdate {
     #[serde(default)]
     pub can_upload: Option<bool>,
+    #[serde(default)]
+    pub can_tag: Option<bool>,
+    #[serde(default)]
+    pub can_file: Option<bool>,
+    #[serde(default)]
+    pub can_date: Option<bool>,
     #[serde(default)]
     pub can_edit: Option<bool>,
     #[serde(default)]

@@ -126,6 +126,7 @@ pub fn router(state: AppState) -> Router {
         .route("/mcp", get(mcp::get_mcp).post(mcp::post_mcp))
         .route("/mcp/upload", post(mcp::upload_multipart))
         .route("/mcp/documents/{id}/file", get(mcp::download_file))
+        .route("/mcp/documents/{id}/versions", post(mcp::upload_version_multipart))
         // Auslöser für Kamera-Aufnahmen (z. B. vom Handy), geprüft über eigenen Schlüssel
         .route("/api/blink/trigger", post(blink::trigger))
         .route("/api/blink/helper/poll", post(blink::helper_poll))

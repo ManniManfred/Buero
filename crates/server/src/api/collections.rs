@@ -79,9 +79,11 @@ pub async fn update(
         return Err(AppError::not_found());
     }
     let subtree = db::descendants(&tree, id);
+    // Alles oder nichts: scheitert das Verschieben, bleibt auch der alte Name
+    let mut tx = st.pool.begin().await?;
     if let Some(name) = i.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         sqlx::query("UPDATE collections SET name = ? WHERE id = ?")
-            .bind(name).bind(id).execute(&st.pool).await.map_err(map_unique)?;
+            .bind(name).bind(id).execute(&mut *tx).await.map_err(map_unique)?;
     }
     if let Some(p) = i.parent_id {
         let parent = if p > 0 { Some(p) } else { None };
@@ -94,15 +96,16 @@ pub async fn update(
             }
         }
         sqlx::query("UPDATE collections SET parent_id = ? WHERE id = ?")
-            .bind(parent).bind(id).execute(&st.pool).await.map_err(map_unique)?;
+            .bind(parent).bind(id).execute(&mut *tx).await.map_err(map_unique)?;
     }
     if let Some(c) = i.color {
         sqlx::query("UPDATE collections SET color = ? WHERE id = ?")
-            .bind(Some(c).filter(|c| !c.is_empty())).bind(id).execute(&st.pool).await?;
+            .bind(Some(c).filter(|c| !c.is_empty())).bind(id).execute(&mut *tx).await?;
     }
     if let Some(l) = i.ai_locked {
-        sqlx::query("UPDATE collections SET ai_locked = ? WHERE id = ?").bind(l).bind(id).execute(&st.pool).await?;
+        sqlx::query("UPDATE collections SET ai_locked = ? WHERE id = ?").bind(l).bind(id).execute(&mut *tx).await?;
     }
+    tx.commit().await?;
     // Namen und Vorfahren stecken im Index -> betroffene Dokumente neu indexieren
     let docs = db::docs_in_collections(&st.pool, &subtree).await?;
     st.reindex(&docs).await?;

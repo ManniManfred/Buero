@@ -6,18 +6,21 @@
 //! - Zugang nur mit eigenem Zugangsschlüssel (`api_tokens`), unabhängig vom
 //!   Büro-Passwort; Sitzungen der Oberfläche gelten hier nicht und die
 //!   Schlüssel gelten nirgends sonst.
-//! - Nur lesend – außer der Schlüssel darf ausdrücklich hochladen
-//!   (`can_upload`): dann zusätzlich Dokumente hochladen (`upload_document`,
-//!   `POST /mcp/upload`), Tags vergeben (`add_tags`) und Dokumente in
-//!   Sammlungen einordnen, die bei Bedarf angelegt werden (`add_to_collection`),
-//!   sowie ein fehlendes Dokumentdatum eintragen (`set_document_dates`).
+//! - Nur lesend – außer der Schlüssel hat einzelne weitere Rechte: Dokumente
+//!   hochladen (`can_upload`: `upload_document`, `POST /mcp/upload`), Tags
+//!   vergeben (`can_tag`: `add_tags`, Tags beim Hochladen), Dokumente in
+//!   Sammlungen einordnen, die bei Bedarf angelegt werden (`can_file`:
+//!   `add_to_collection`), ein fehlendes Dokumentdatum eintragen (`can_date`:
+//!   `set_document_dates`). Zum Hochladen gehören Titel, Datum und Sammlung des
+//!   neuen Dokuments; an vorhandenen ändert es ohne die übrigen Rechte nichts.
 //! - Originaldateien sichtbarer Dokumente liefert `download_document` (Base64)
 //!   und für große Dateien `GET /mcp/documents/{id}/file` – auch bei nur
 //!   lesenden Schlüsseln.
 //! - Bearbeiten nur mit `can_edit` (`update_document`: Titel, Notiz, Datum,
 //!   Tags und Sammlungen ändern), endgültig Löschen nur mit `can_delete`
-//!   (`delete_documents`). Beides nur für sichtbare Dokumente; Sammlungen
-//!   selbst werden nie gelöscht oder umbenannt.
+//!   (`delete_documents`). Beides nur für sichtbare Dokumente.
+//! - Versionen, Verknüpfungen, Pflege von Sammlungen und Tags sowie Schläge
+//!   und Tiere: siehe [`manage`].
 //! - Dokumente aus gesperrten Sammlungen (samt Untersammlungen) werden nie
 //!   ausgeliefert, auch nicht als Suchtreffer; gesperrte Sammlungen selbst
 //!   tauchen nicht auf.
@@ -44,6 +47,9 @@ use crate::search::Query_;
 use crate::state::AppState;
 use crate::util::now;
 
+mod manage;
+pub use manage::upload_version_multipart;
+
 const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const TOKEN_PREFIX: &str = "bmcp_";
 /// Größte Datei, die `download_document` in der Antwort mitschickt
@@ -53,30 +59,43 @@ const MAX_RPC_DOWNLOAD: i64 = 10 * 1024 * 1024;
 // Zugangsschlüssel verwalten (geschützte API der Oberfläche)
 // ---------------------------------------------------------------------------
 
+#[derive(sqlx::FromRow)]
+struct TokenRow {
+    id: i64,
+    name: String,
+    created_at: i64,
+    last_used_at: Option<i64>,
+    can_upload: bool,
+    can_tag: bool,
+    can_file: bool,
+    can_date: bool,
+    can_edit: bool,
+    can_delete: bool,
+    scoped: bool,
+}
+
 pub async fn list_tokens(State(st): State<AppState>) -> AppResult<Json<Vec<ApiToken>>> {
-    #[allow(clippy::type_complexity)]
-    let rows: Vec<(i64, String, i64, Option<i64>, bool, bool, bool, bool)> = sqlx::query_as(
-        "SELECT id, name, created_at, last_used_at, can_upload <> 0, can_edit <> 0, can_delete <> 0, scoped <> 0 \
-         FROM api_tokens ORDER BY id",
-    )
-    .fetch_all(&st.pool)
-    .await?;
+    let rows: Vec<TokenRow> = sqlx::query_as("SELECT * FROM api_tokens ORDER BY id").fetch_all(&st.pool).await?;
     let links: Vec<(i64, i64)> =
         sqlx::query_as("SELECT token_id, collection_id FROM api_token_collections ORDER BY collection_id")
             .fetch_all(&st.pool)
             .await?;
     Ok(Json(
         rows.into_iter()
-            .map(|(id, name, created_at, last_used_at, can_upload, can_edit, can_delete, scoped)| ApiToken {
-                id,
-                name,
-                created_at,
-                last_used_at,
-                can_upload,
-                can_edit,
-                can_delete,
-                collections: scoped
-                    .then(|| links.iter().filter(|(t, _)| *t == id).map(|(_, c)| *c).collect()),
+            .map(|t| ApiToken {
+                id: t.id,
+                name: t.name,
+                created_at: t.created_at,
+                last_used_at: t.last_used_at,
+                can_upload: t.can_upload,
+                can_tag: t.can_tag,
+                can_file: t.can_file,
+                can_date: t.can_date,
+                can_edit: t.can_edit,
+                can_delete: t.can_delete,
+                collections: t
+                    .scoped
+                    .then(|| links.iter().filter(|(token, _)| *token == t.id).map(|(_, c)| *c).collect()),
             })
             .collect(),
     ))
@@ -89,10 +108,14 @@ pub async fn update_token(
 ) -> AppResult<StatusCode> {
     // Nicht angegebene Rechte bleiben unverändert
     let n = sqlx::query(
-        "UPDATE api_tokens SET can_upload = IFNULL(?, can_upload), can_edit = IFNULL(?, can_edit), \
+        "UPDATE api_tokens SET can_upload = IFNULL(?, can_upload), can_tag = IFNULL(?, can_tag), \
+         can_file = IFNULL(?, can_file), can_date = IFNULL(?, can_date), can_edit = IFNULL(?, can_edit), \
          can_delete = IFNULL(?, can_delete) WHERE id = ?",
     )
     .bind(i.can_upload)
+    .bind(i.can_tag)
+    .bind(i.can_file)
+    .bind(i.can_date)
     .bind(i.can_edit)
     .bind(i.can_delete)
     .bind(id)
@@ -164,14 +187,22 @@ pub async fn create_token(
     rand::thread_rng().fill_bytes(&mut bytes);
     let token = format!("{TOKEN_PREFIX}{}", hex::encode(bytes));
     let ts = now();
+    let (can_tag, can_file, can_date) =
+        (i.can_tag.unwrap_or(i.can_upload), i.can_file.unwrap_or(i.can_upload), i.can_date.unwrap_or(i.can_upload));
     let mut tx = st.pool.begin().await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO api_tokens (name, token_hash, created_at, can_upload) VALUES (?, ?, ?, ?) RETURNING id",
+        "INSERT INTO api_tokens (name, token_hash, created_at, can_upload, can_tag, can_file, can_date, can_edit, can_delete) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
     )
     .bind(&name)
     .bind(hash_token(&token))
     .bind(ts)
     .bind(i.can_upload)
+    .bind(can_tag)
+    .bind(can_file)
+    .bind(can_date)
+    .bind(i.can_edit)
+    .bind(i.can_delete)
     .fetch_one(&mut *tx)
     .await?;
     let collections = store_scope(&mut tx, id, &i.collections).await?;
@@ -183,8 +214,11 @@ pub async fn create_token(
             created_at: ts,
             last_used_at: None,
             can_upload: i.can_upload,
-            can_edit: false,
-            can_delete: false,
+            can_tag,
+            can_file,
+            can_date,
+            can_edit: i.can_edit,
+            can_delete: i.can_delete,
             collections,
         },
         token,
@@ -210,26 +244,40 @@ fn bearer(req: &Request) -> Option<String> {
 struct Perm {
     id: i64,
     can_upload: bool,
+    can_tag: bool,
+    can_file: bool,
+    can_date: bool,
     can_edit: bool,
     can_delete: bool,
     /// Nur auf freigegebene Sammlungen beschränkt
     scoped: bool,
+    /// Sieht Schläge und Tiere: Bereich „Betrieb“ eingeschaltet, Schlüssel nicht
+    /// eingeschränkt (sie gehören zu keiner Sammlung)
+    farm: bool,
 }
 
 async fn check_token(st: &AppState, token: Option<String>) -> AppResult<Perm> {
     let token = token.ok_or_else(AppError::unauthorized)?;
-    let row: Option<(i64, bool, bool, bool, bool)> = sqlx::query_as(
-        "SELECT id, can_upload <> 0, can_edit <> 0, can_delete <> 0, scoped <> 0 FROM api_tokens WHERE token_hash = ?",
-    )
-    .bind(hash_token(&token))
-    .fetch_optional(&st.pool)
-    .await?;
-    let Some((id, can_upload, can_edit, can_delete, scoped)) = row else {
+    let row: Option<TokenRow> = sqlx::query_as("SELECT * FROM api_tokens WHERE token_hash = ?")
+        .bind(hash_token(&token))
+        .fetch_optional(&st.pool)
+        .await?;
+    let Some(t) = row else {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         return Err(AppError::unauthorized());
     };
-    sqlx::query("UPDATE api_tokens SET last_used_at = ? WHERE id = ?").bind(now()).bind(id).execute(&st.pool).await?;
-    Ok(Perm { id, can_upload, can_edit, can_delete, scoped })
+    sqlx::query("UPDATE api_tokens SET last_used_at = ? WHERE id = ?").bind(now()).bind(t.id).execute(&st.pool).await?;
+    Ok(Perm {
+        id: t.id,
+        can_upload: t.can_upload,
+        can_tag: t.can_tag,
+        can_file: t.can_file,
+        can_date: t.can_date,
+        can_edit: t.can_edit,
+        can_delete: t.can_delete,
+        scoped: t.scoped,
+        farm: !t.scoped && super::farm::enabled(st).await,
+    })
 }
 
 fn unauthorized(e: AppError) -> Response {
@@ -318,8 +366,8 @@ pub async fn post_mcp(State(st): State<AppState>, req: Request) -> Response {
         Ok(p) => p,
         Err(e) => return unauthorized(e),
     };
-    // Mit Upload-Recht passen Dateien (Base64) in die Anfrage
-    let limit = if perm.can_upload { MAX_RPC_UPLOAD } else { 1024 * 1024 };
+    // Mit Recht zum Hochladen oder Bearbeiten (neue Versionen) passen Dateien (Base64) in die Anfrage
+    let limit = if perm.can_upload || perm.can_edit { MAX_RPC_UPLOAD } else { 1024 * 1024 };
     let body = match axum::body::to_bytes(req.into_body(), limit).await {
         Ok(b) => b,
         Err(_) => return rpc_error(Value::Null, -32700, "Anfrage zu groß oder unlesbar").into_response(),
@@ -405,26 +453,48 @@ fn instructions(perm: Perm) -> String {
             s.push_str(" Beim Hochladen immer eine sichtbare Sammlung angeben (collection_id).");
         }
         s.push_str(
-            " Dieser Zugang darf außerdem Dokumente hochladen (upload_document, Datei als Base64; \
-             größere Dateien per multipart an POST /mcp/upload mit demselben Schlüssel), \
-             Tags vergeben (add_tags) und Dokumente in Sammlungen einordnen (add_to_collection, \
-             fehlende Sammlungen werden angelegt) sowie ein fehlendes Dokumentdatum eintragen \
-             (set_document_dates).",
+            " Dieser Zugang darf Dokumente hochladen (upload_document, Datei als Base64; \
+             größere Dateien per multipart an POST /mcp/upload mit demselben Schlüssel).",
         );
+    }
+    if perm.can_tag {
+        s.push_str(" Dieser Zugang darf Tags vergeben (add_tags).");
+    }
+    if perm.can_file {
+        s.push_str(
+            " Dieser Zugang darf Dokumente in Sammlungen einordnen (add_to_collection, fehlende Sammlungen \
+             werden angelegt).",
+        );
+    }
+    if perm.can_date {
+        s.push_str(" Dieser Zugang darf ein fehlendes Dokumentdatum eintragen (set_document_dates).");
     }
     if perm.can_edit {
         s.push_str(
             " Dieser Zugang darf Dokumente bearbeiten (update_document: Titel, Notiz, Datum, \
-             Tags und Sammlungen ändern).",
+             Tags und Sammlungen ändern), neue Versionen hochladen (upload_version), Dokumente \
+             verknüpfen (link_documents, unlink_documents) und Sammlungen umbenennen oder \
+             verschieben (update_collection).",
         );
+        if !perm.scoped {
+            s.push_str(" Tags umbenennen: update_tag.");
+        }
     }
     if perm.can_delete {
         s.push_str(
-            " Dieser Zugang darf Dokumente endgültig löschen (delete_documents) – es gibt keinen \
+            " Dieser Zugang darf Dokumente endgültig löschen (delete_documents) sowie Sammlungen \
+             und je nach Zugang Tags, Schläge und Tiere (delete_…) – es gibt keinen \
              Papierkorb, also nur löschen, wenn der Nutzer es ausdrücklich verlangt.",
         );
     }
-    if !perm.can_upload && !perm.can_edit && !perm.can_delete {
+    if perm.farm {
+        s.push_str(
+            " Der landwirtschaftliche Betrieb ist eingeschaltet: list_farm_objects zeigt Schläge und Tiere, \
+             farm_overview Kennzahlen, search_documents mit farm_id die Dokumente dazu.",
+        );
+    }
+    let adds = perm.can_upload || perm.can_tag || perm.can_file || perm.can_date;
+    if !adds && !perm.can_edit && !perm.can_delete {
         s.push_str(" Der Zugang ist nur lesend.");
     } else if !perm.can_edit && !perm.can_delete {
         s.push_str(" Ändern oder Löschen vorhandener Angaben geht nicht.");
@@ -461,7 +531,7 @@ fn tool_defs(perm: Perm) -> Value {
         {
             "name": "get_document",
             "title": "Dokument lesen",
-            "description": "Metadaten und erkannten Text eines Dokuments. Lange Texte abschnittsweise \
+            "description": "Metadaten (auch alle Versionen) und erkannten Text eines Dokuments. Lange Texte abschnittsweise \
                 mit offset/max_chars lesen.",
             "inputSchema": {
                 "type": "object",
@@ -478,12 +548,15 @@ fn tool_defs(perm: Perm) -> Value {
         {
             "name": "download_document",
             "title": "Originaldatei herunterladen",
-            "description": "Originaldatei eines Dokuments (aktuelle Version) als eingebettete Ressource \
+            "description": "Originaldatei eines Dokuments (sonst aktuelle Version) als eingebettete Ressource \
                 (Base64), max. 10 MB. Nur verwenden, wenn die Datei selbst gebraucht wird – zum Lesen \
-                genügt get_document. Größere Dateien per GET /mcp/documents/{id}/file mit demselben Schlüssel.",
+                genügt get_document. Größere Dateien per GET /mcp/documents/{id}/file (ggf. ?version=…) mit demselben Schlüssel.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "id": { "type": "integer" } },
+                "properties": {
+                    "id": { "type": "integer" },
+                    "version": { "type": "integer", "description": "Ältere Version (siehe versions in get_document)" }
+                },
                 "required": ["id"]
             },
             "annotations": ro
@@ -498,22 +571,27 @@ fn tool_defs(perm: Perm) -> Value {
         {
             "name": "list_tags",
             "title": "Tags",
-            "description": "Alle Tags mit ID.",
+            "description": "Alle für diesen Zugang sichtbaren Tags mit ID, Farbe und Anzahl Dokumente.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": ro
         }
     ]);
-    if perm.can_upload {
+    if perm.farm {
+        tools[0]["inputSchema"]["properties"]["farm_id"] =
+            json!({ "type": "integer", "description": "Nur Dokumente zu diesem Schlag oder Tier (siehe list_farm_objects)" });
+    }
+    {
         let w = json!({ "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false });
         let tags = json!({ "type": "array", "items": { "type": "string" },
                            "description": "Tag-Namen; fehlende Tags werden angelegt" });
         let arr = tools.as_array_mut().expect("Liste");
+        if perm.can_upload {
         arr.push(json!({
             "name": "upload_document",
             "title": "Dokument hochladen",
             "description": "Datei als neues Dokument hochladen (Inhalt Base64-kodiert, max. ca. 24 MB). \
                 Gleiche Dateien werden erkannt und nicht doppelt gespeichert; Tags und Sammlung werden \
-                dann am vorhandenen Dokument ergänzt. Texterkennung läuft danach im Hintergrund.",
+                dann am vorhandenen Dokument ergänzt, soweit der Zugang das darf. Texterkennung läuft danach im Hintergrund.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -521,13 +599,19 @@ fn tool_defs(perm: Perm) -> Value {
                     "content_base64": { "type": "string" },
                     "title": { "type": "string", "description": "Sonst aus dem Dateinamen" },
                     "document_date": { "type": "string", "description": "JJJJ-MM-TT" },
-                    "tags": tags.clone(),
                     "collection_id": { "type": "integer" }
                 },
                 "required": ["filename", "content_base64"]
             },
             "annotations": w.clone()
         }));
+            if perm.can_tag {
+                if let Some(t) = arr.last_mut() {
+                    t["inputSchema"]["properties"]["tags"] = tags.clone();
+                }
+            }
+        }
+        if perm.can_tag {
         arr.push(json!({
             "name": "add_tags",
             "title": "Tags vergeben",
@@ -542,6 +626,8 @@ fn tool_defs(perm: Perm) -> Value {
             },
             "annotations": w.clone()
         }));
+        }
+        if perm.can_file {
         arr.push(json!({
             "name": "add_to_collection",
             "title": "In Sammlung einordnen",
@@ -559,6 +645,8 @@ fn tool_defs(perm: Perm) -> Value {
             },
             "annotations": w.clone()
         }));
+        }
+        if perm.can_date {
         arr.push(json!({
             "name": "set_document_dates",
             "title": "Dokumentdatum eintragen",
@@ -580,6 +668,7 @@ fn tool_defs(perm: Perm) -> Value {
             },
             "annotations": w
         }));
+        }
     }
     let arr = tools.as_array_mut().expect("Liste");
     if perm.can_edit {
@@ -626,28 +715,40 @@ fn tool_defs(perm: Perm) -> Value {
             "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false }
         }));
     }
+    arr.extend(manage::tool_defs(perm));
     tools
 }
 
 async fn call_tool(st: &AppState, name: &str, args: &Value, perm: Perm) -> Result<String, String> {
     let lock = Access::load(st, perm).await.map_err(|e| e.message)?;
+    if let Some(reason) = manage::denied(name, perm) {
+        return Err(reason.into());
+    }
     let r = match name {
-        "upload_document" | "add_tags" | "add_to_collection" | "set_document_dates" if !perm.can_upload => {
-            return Err("Dieser Zugangsschlüssel darf nicht hochladen".into())
+        "upload_document" if !perm.can_upload => return Err("Dieser Zugangsschlüssel darf nicht hochladen".into()),
+        "add_tags" if !perm.can_tag => return Err("Dieser Zugangsschlüssel darf keine Tags vergeben".into()),
+        "add_to_collection" if !perm.can_file => {
+            return Err("Dieser Zugangsschlüssel darf nicht in Sammlungen einordnen".into())
+        }
+        "set_document_dates" if !perm.can_date => {
+            return Err("Dieser Zugangsschlüssel darf kein Dokumentdatum eintragen".into())
         }
         "update_document" if !perm.can_edit => return Err("Dieser Zugangsschlüssel darf nicht bearbeiten".into()),
         "delete_documents" if !perm.can_delete => return Err("Dieser Zugangsschlüssel darf nicht löschen".into()),
-        "update_document" => update_document(st, &lock, args).await,
+        "update_document" => update_document(st, &lock, args, perm.farm).await,
         "delete_documents" => delete_documents(st, &lock, args).await,
-        "upload_document" => upload_document(st, &lock, args).await,
+        "upload_document" => upload_document(st, &lock, args, perm).await,
         "add_tags" => add_tags(st, &lock, args).await,
         "add_to_collection" => add_to_collection(st, &lock, args).await,
         "set_document_dates" => set_document_dates(st, &lock, args).await,
-        "search_documents" => search(st, &lock, args).await,
-        "get_document" => get_document(st, &lock, args).await,
+        "search_documents" => search(st, &lock, args, perm.farm).await,
+        "get_document" => get_document(st, &lock, args, perm.farm).await,
         "list_collections" => list_collections(st, &lock).await,
-        "list_tags" => list_tags(st).await,
-        _ => return Err(format!("Unbekanntes Werkzeug: {name}")),
+        "list_tags" => list_tags(st, &lock).await,
+        _ => match manage::call(st, &lock, name, args).await {
+            Some(r) => r,
+            None => return Err(format!("Unbekanntes Werkzeug: {name}")),
+        },
     };
     r.map(|v| serde_json::to_string_pretty(&v).unwrap_or_default())
 }
@@ -710,7 +811,7 @@ fn plain_snippet(html: &str) -> String {
     out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
 }
 
-async fn search(st: &AppState, lock: &Access, args: &Value) -> Result<Value, String> {
+async fn search(st: &AppState, lock: &Access, args: &Value, farm: bool) -> Result<Value, String> {
     let text: String = string(args, "query").chars().take(500).collect();
     let collection = int(args, "collection_id");
     if let Some(c) = collection {
@@ -726,7 +827,7 @@ async fn search(st: &AppState, lock: &Access, args: &Value) -> Result<Value, Str
         direct: false,
         hide_children: false,
         tags: int(args, "tag_id").into_iter().collect(),
-        farm: Vec::new(),
+        farm: int(args, "farm_id").filter(|_| farm).into_iter().collect(),
         kind: string(args, "kind"),
         unfiled: args.get("unfiled").and_then(Value::as_bool).unwrap_or(false),
         exclude_collections: lock.locked_roots.clone(),
@@ -786,7 +887,7 @@ async fn search(st: &AppState, lock: &Access, args: &Value) -> Result<Value, Str
     }))
 }
 
-async fn get_document(st: &AppState, lock: &Access, args: &Value) -> Result<Value, String> {
+async fn get_document(st: &AppState, lock: &Access, args: &Value, farm: bool) -> Result<Value, String> {
     let id = int(args, "id").ok_or("Parameter id fehlt")?;
     let not_found = || format!("Dokument {id} nicht gefunden");
     let row = db::get_doc(&st.pool, id).await.map_err(err)?.ok_or_else(not_found)?;
@@ -803,7 +904,16 @@ async fn get_document(st: &AppState, lock: &Access, args: &Value) -> Result<Valu
     let max = int(args, "max_chars").unwrap_or(20000).clamp(0, 100_000) as usize;
     let part: String = content.chars().skip(offset).take(max).collect();
     let end = (offset + part.chars().count()).min(total);
-    Ok(json!({
+    let versions: Vec<Value> = db::versions(&st.pool, id)
+        .await
+        .map_err(err)?
+        .iter()
+        .map(|v| {
+            json!({ "version": v.version, "filename": v.original_filename, "size_bytes": v.size,
+                    "uploaded": crate::util::fmt_date(v.created_at) })
+        })
+        .collect();
+    let mut out = json!({
         "id": id,
         "title": row.title,
         "filename": row.original_filename,
@@ -812,6 +922,7 @@ async fn get_document(st: &AppState, lock: &Access, args: &Value) -> Result<Valu
         "size_bytes": row.size,
         "pages": row.page_count,
         "version": row.version,
+        "versions": versions,
         "document_date": row.document_date,
         "uploaded": crate::util::fmt_date(row.created_at),
         "updated": crate::util::fmt_date(row.updated_at),
@@ -824,7 +935,11 @@ async fn get_document(st: &AppState, lock: &Access, args: &Value) -> Result<Valu
         "text_range": [offset.min(total), end],
         "text_truncated": end < total,
         "text": part,
-    }))
+    });
+    if farm {
+        out["farm"] = json!(manage::farm_of(st, &summary.farm_ids).await?);
+    }
+    Ok(out)
 }
 
 /// Dokument, sofern für den Schlüssel sichtbar. Unsichtbare verhalten sich wie
@@ -846,22 +961,29 @@ async fn download_document(st: &AppState, args: &Value, perm: Perm) -> Result<Va
         .await
         .map_err(|e| e.message)?
         .ok_or_else(|| format!("Dokument {id} nicht gefunden"))?;
-    if doc.size > MAX_RPC_DOWNLOAD {
+    let number = int(args, "version").unwrap_or(doc.version);
+    let v = db::versions(&st.pool, id)
+        .await
+        .map_err(err)?
+        .into_iter()
+        .find(|v| v.version == number)
+        .ok_or_else(|| format!("Version {number} von Dokument {id} nicht gefunden"))?;
+    if v.size > MAX_RPC_DOWNLOAD {
         return Err(format!(
             "Datei ist zu groß für diesen Weg ({} Bytes, höchstens {MAX_RPC_DOWNLOAD}). \
-             Stattdessen GET /mcp/documents/{id}/file mit demselben Schlüssel abrufen.",
-            doc.size
+             Stattdessen GET /mcp/documents/{id}/file?version={number} mit demselben Schlüssel abrufen.",
+            v.size
         ));
     }
-    let bytes = tokio::fs::read(st.storage.file_path(&doc.sha256)).await.map_err(err)?;
-    let mime = super::documents::guess_mime(&doc.original_filename, Some(&doc.mime));
+    let bytes = tokio::fs::read(st.storage.file_path(&v.sha256)).await.map_err(err)?;
+    let mime = super::documents::guess_mime(&v.original_filename, Some(&doc.mime));
     let meta = json!({
         "id": id,
-        "filename": doc.original_filename,
+        "filename": v.original_filename,
         "mime": mime,
         "size_bytes": bytes.len(),
-        "sha256": doc.sha256,
-        "version": doc.version,
+        "sha256": v.sha256,
+        "version": number,
     });
     Ok(json!([
         { "type": "text", "text": serde_json::to_string_pretty(&meta).unwrap_or_default() },
@@ -873,8 +995,18 @@ async fn download_document(st: &AppState, args: &Value, perm: Perm) -> Result<Va
     ]))
 }
 
-/// `GET /mcp/documents/{id}/file`: Originaldatei ohne Größengrenze
-pub async fn download_file(State(st): State<AppState>, Path(id): Path<i64>, req: Request) -> Response {
+#[derive(serde::Deserialize)]
+pub struct DownloadParams {
+    version: Option<i64>,
+}
+
+/// `GET /mcp/documents/{id}/file`: Originaldatei ohne Größengrenze, mit `?version=` eine ältere
+pub async fn download_file(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    axum::extract::Query(p): axum::extract::Query<DownloadParams>,
+    req: Request,
+) -> Response {
     let perm = match check_token(&st, bearer(&req)).await {
         Ok(p) => p,
         Err(e) => return unauthorized(e),
@@ -882,7 +1014,7 @@ pub async fn download_file(State(st): State<AppState>, Path(id): Path<i64>, req:
     let result = async {
         let lock = Access::load(&st, perm).await?;
         let doc = visible_doc(&st, &lock, id).await?.ok_or_else(AppError::not_found)?;
-        super::documents::serve_document(&st, &doc, None, true, req).await
+        super::documents::serve_document(&st, &doc, p.version, true, req).await
     };
     result.await.unwrap_or_else(IntoResponse::into_response)
 }
@@ -917,16 +1049,16 @@ async fn list_collections(st: &AppState, lock: &Access) -> Result<Value, String>
     Ok(Value::Array(out.into_iter().map(|(_, v)| v).collect()))
 }
 
-async fn list_tags(st: &AppState) -> Result<Value, String> {
-    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM tags ORDER BY name COLLATE NOCASE")
-        .fetch_all(&st.pool)
-        .await
-        .map_err(err)?;
-    Ok(Value::Array(rows.into_iter().map(|(id, name)| json!({ "id": id, "name": name })).collect()))
+async fn list_tags(st: &AppState, lock: &Access) -> Result<Value, String> {
+    let tags = manage::visible_tags(st, lock).await?;
+    Ok(tags
+        .into_iter()
+        .map(|(id, name, color, n)| json!({ "id": id, "name": name, "color": color, "documents": n }))
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
-// Schreiben (nur mit `can_upload`)
+// Ergänzen (`can_upload`, `can_tag`, `can_file`, `can_date`)
 // ---------------------------------------------------------------------------
 
 /// Größte JSON-RPC-Anfrage mit Upload-Recht (Base64 braucht 4/3 der Dateigröße)
@@ -963,8 +1095,14 @@ fn string_list(args: &Value, key: &str) -> Vec<String> {
 
 /// Hochgeladene (gestagte) Dateien speichern. Sammlungen müssen sichtbar sein
 /// (bei eingeschränktem Schlüssel ist eine Pflicht); Duplikate unsichtbarer
-/// Dokumente werden nicht angefasst und nicht beschrieben.
-async fn store(st: &AppState, lock: &Access, mut form: super::documents::UploadForm) -> Result<Vec<Value>, String> {
+/// Dokumente werden nicht angefasst und nicht beschrieben. Vorhandene Dokumente
+/// (gleiche Datei) kommen nur mit `can_file` in weitere Sammlungen.
+async fn store(
+    st: &AppState,
+    lock: &Access,
+    mut form: super::documents::UploadForm,
+    perm: Perm,
+) -> Result<Vec<Value>, String> {
     let discard_all = |st: AppState, ups: Vec<super::documents::Upload>| async move {
         for u in &ups {
             st.storage.discard(&u.staged).await;
@@ -982,6 +1120,10 @@ async fn store(st: &AppState, lock: &Access, mut form: super::documents::UploadF
             .into());
     }
     let names = std::mem::take(&mut form.tag_names);
+    if !names.is_empty() && !perm.can_tag {
+        discard_all(st.clone(), std::mem::take(&mut form.uploads)).await;
+        return Err("Dieser Zugangsschlüssel darf keine Tags vergeben – ohne Tags hochladen".into());
+    }
     form.tags = match resolve_tags(st, &names).await {
         Ok(t) => t,
         Err(e) => {
@@ -990,9 +1132,16 @@ async fn store(st: &AppState, lock: &Access, mut form: super::documents::UploadF
         }
     };
     form.link_duplicates = true;
+    if form.uploads.len() > 1 {
+        // Titel und Dateidatum gelten nur für eine einzelne Datei, auch wenn unten aufgeteilt wird
+        form.title = None;
+        form.file_mtime = None;
+    }
 
     let mut skipped = Vec::new();
     let mut keep = Vec::new();
+    // Bereits vorhandene, deren Sammlungen dieser Schlüssel nicht ergänzen darf
+    let mut present = Vec::new();
     for u in std::mem::take(&mut form.uploads) {
         let existing: Option<i64> =
             sqlx::query_scalar("SELECT document_id FROM document_versions WHERE sha256 = ? ORDER BY id LIMIT 1")
@@ -1008,14 +1157,22 @@ async fn store(st: &AppState, lock: &Access, mut form: super::documents::UploadF
             st.storage.discard(&u.staged).await;
             skipped.push(json!({ "filename": u.filename, "skipped": true,
                                  "reason": "Gleiche Datei liegt bereits in einer Sammlung, die dieser Zugang nicht sieht" }));
+        } else if existing.is_some() && !perm.can_file {
+            present.push(u);
         } else {
             keep.push(u);
         }
     }
+    let unfiled = super::documents::UploadForm {
+        uploads: present,
+        tags: form.tags.clone(),
+        link_duplicates: true,
+        ..Default::default()
+    };
     form.uploads = keep;
     let mut out = Vec::new();
-    if !form.uploads.is_empty() {
-        let tags = tag_names(st).await?;
+    let tags = tag_names(st).await?;
+    for form in [form, unfiled].into_iter().filter(|f| !f.uploads.is_empty()) {
         for r in super::documents::store_uploads(st, form).await.map_err(|e| e.message)? {
             let d = r.document;
             out.push(json!({
@@ -1031,9 +1188,9 @@ async fn store(st: &AppState, lock: &Access, mut form: super::documents::UploadF
     Ok(out)
 }
 
-async fn upload_document(st: &AppState, lock: &Access, args: &Value) -> Result<Value, String> {
+/// `content_base64` dekodieren und als Datei zwischenlagern
+async fn decode_upload(st: &AppState, args: &Value, filename: String) -> Result<super::documents::Upload, String> {
     use base64::Engine;
-    let filename = super::documents::sanitize_filename(&string(args, "filename"));
     let data = string(args, "content_base64");
     let data: String = data.split_once(";base64,").map(|(_, d)| d).unwrap_or(&data).chars().filter(|c| !c.is_whitespace()).collect();
     let bytes = base64::engine::general_purpose::STANDARD
@@ -1045,17 +1202,23 @@ async fn upload_document(st: &AppState, lock: &Access, args: &Value) -> Result<V
     let stream = futures_util::stream::once(async move { Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(bytes)) });
     let staged = st.storage.stage(Box::pin(stream), st.config.max_upload_bytes).await.map_err(|e| e.to_string())?;
     let mime = super::documents::guess_mime(&filename, None);
+    Ok(super::documents::Upload { staged, filename, mime })
+}
+
+async fn upload_document(st: &AppState, lock: &Access, args: &Value, perm: Perm) -> Result<Value, String> {
+    let filename = super::documents::sanitize_filename(&string(args, "filename"));
+    let upload = decode_upload(st, args, filename).await?;
     let date = Some(string(args, "document_date")).filter(|d| crate::util::valid_date(d));
     let title = Some(string(args, "title")).filter(|t| !t.trim().is_empty());
     let form = super::documents::UploadForm {
-        uploads: vec![super::documents::Upload { staged, filename, mime }],
+        uploads: vec![upload],
         collections: int(args, "collection_id").into_iter().collect(),
         tag_names: string_list(args, "tags"),
         title,
         date,
         ..Default::default()
     };
-    let mut r = store(st, lock, form).await?;
+    let mut r = store(st, lock, form, perm).await?;
     Ok(r.pop().unwrap_or(Value::Null))
 }
 
@@ -1264,7 +1427,7 @@ fn id_list(args: &Value, key: &str) -> Vec<i64> {
     }
 }
 
-async fn update_document(st: &AppState, lock: &Access, args: &Value) -> Result<Value, String> {
+async fn update_document(st: &AppState, lock: &Access, args: &Value, farm: bool) -> Result<Value, String> {
     let id = int(args, "id").ok_or("Parameter id fehlt")?;
     let not_found = || format!("Dokument {id} nicht gefunden");
     let summary = db::summary(&st.pool, id).await.map_err(err)?.ok_or_else(not_found)?;
@@ -1357,7 +1520,7 @@ async fn update_document(st: &AppState, lock: &Access, args: &Value) -> Result<V
     sqlx::query("UPDATE documents SET updated_at = ? WHERE id = ?").bind(now()).bind(id).execute(&mut *tx).await.map_err(err)?;
     tx.commit().await.map_err(err)?;
     st.reindex(&[id]).await.map_err(err)?;
-    get_document(st, lock, &json!({ "id": id, "max_chars": 0 })).await
+    get_document(st, lock, &json!({ "id": id, "max_chars": 0 }), farm).await
 }
 
 async fn delete_documents(st: &AppState, lock: &Access, args: &Value) -> Result<Value, String> {
@@ -1416,7 +1579,7 @@ pub async fn upload_multipart(State(st): State<AppState>, req: Request) -> Respo
         Ok(l) => l,
         Err(e) => return e.into_response(),
     };
-    match store(&st, &lock, form).await {
+    match store(&st, &lock, form, perm).await {
         Ok(v) => Json(Value::Array(v)).into_response(),
         Err(e) => AppError::bad_request(e).into_response(),
     }

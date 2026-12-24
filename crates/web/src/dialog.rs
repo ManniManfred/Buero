@@ -48,8 +48,8 @@ pub struct Dialog {
     pub title: String,
     pub text: String,
     pub field: Field,
-    /// Zusätzliches Häkchen (Beschriftung, Vorgabe)
-    pub check: Option<(String, bool)>,
+    /// Zusätzliche Häkchen (Beschriftung, Vorgabe)
+    pub checks: Vec<(String, bool)>,
     pub ok: String,
     pub danger: bool,
 }
@@ -58,11 +58,14 @@ pub struct Dialog {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Answer {
     pub value: String,
+    /// Erstes Häkchen
     pub checked: bool,
+    /// Alle Häkchen in der Reihenfolge von `Dialog::check`
+    pub checks: Vec<bool>,
 }
 
 pub fn confirm(title: impl Into<String>, text: impl Into<String>) -> Dialog {
-    Dialog { title: title.into(), text: text.into(), field: Field::None, check: None, ok: "OK".into(), danger: false }
+    Dialog { title: title.into(), text: text.into(), field: Field::None, checks: Vec::new(), ok: "OK".into(), danger: false }
 }
 
 pub fn prompt(title: impl Into<String>, label: impl Into<String>) -> Dialog {
@@ -70,14 +73,14 @@ pub fn prompt(title: impl Into<String>, label: impl Into<String>) -> Dialog {
         title: title.into(),
         text: label.into(),
         field: Field::Text { value: String::new(), placeholder: String::new() },
-        check: None,
+        checks: Vec::new(),
         ok: "OK".into(),
         danger: false,
     }
 }
 
 pub fn menu(title: impl Into<String>, choices: Vec<Choice>) -> Dialog {
-    Dialog { title: title.into(), text: String::new(), field: Field::Choices(choices), check: None, ok: String::new(), danger: false }
+    Dialog { title: title.into(), text: String::new(), field: Field::Choices(choices), checks: Vec::new(), ok: String::new(), danger: false }
 }
 
 impl Dialog {
@@ -117,8 +120,9 @@ impl Dialog {
         self.field = Field::Colors { value: String::new() };
         self
     }
+    /// Häkchen anfügen (mehrfach möglich)
     pub fn check(mut self, label: impl Into<String>, default: bool) -> Self {
-        self.check = Some((label.into(), default));
+        self.checks.push((label.into(), default));
         self
     }
 
@@ -136,9 +140,11 @@ impl Dialog {
         if v.is_null() || v.is_undefined() {
             return None;
         }
-        let checked = js_sys::Reflect::get(&v, &"checked".into()).ok().and_then(|b| b.as_bool()).unwrap_or(false);
+        let checks: Vec<bool> = js_sys::Reflect::get(&v, &"checks".into())
+            .map(|a| js_sys::Array::from(&a).iter().map(|b| b.as_bool().unwrap_or(false)).collect())
+            .unwrap_or_default();
         let value = js_sys::Reflect::get(&v, &"value".into()).ok().and_then(|s| s.as_string()).unwrap_or_default();
-        Some(Answer { value, checked })
+        Some(Answer { value, checked: checks.first().copied().unwrap_or(false), checks })
     }
 
     /// Nur bestätigen: `true` bei OK
@@ -164,7 +170,7 @@ fn finish(answer: Option<Answer>) {
         Some(a) => {
             let o = js_sys::Object::new();
             let _ = js_sys::Reflect::set(&o, &"value".into(), &a.value.into());
-            let _ = js_sys::Reflect::set(&o, &"checked".into(), &a.checked.into());
+            let _ = js_sys::Reflect::set(&o, &"checks".into(), &a.checks.iter().map(|b| JsValue::from_bool(*b)).collect::<js_sys::Array>());
             o.into()
         }
         None => JsValue::NULL,
@@ -204,12 +210,15 @@ fn DialogView(d: Dialog, sig: RwSignal<Option<Dialog>>) -> impl IntoView {
         Field::Text { value, .. } | Field::Select { value, .. } | Field::Colors { value } => value.clone(),
         _ => String::new(),
     });
-    let checked = RwSignal::new(d.check.as_ref().is_some_and(|c| c.1));
+    let checks = RwSignal::new(d.checks.iter().map(|c| c.1).collect::<Vec<_>>());
     let close = move |a: Option<Answer>| {
         sig.set(None);
         finish(a);
     };
-    let submit = move || close(Some(Answer { value: value.get_untracked(), checked: checked.get_untracked() }));
+    let submit = move || {
+        let checks = checks.get_untracked();
+        close(Some(Answer { value: value.get_untracked(), checked: checks.first().copied().unwrap_or(false), checks }))
+    };
 
     // Fokus: Eingabefeld (Text markiert) bzw. OK-Knopf
     let input = NodeRef::<leptos::html::Input>::new();
@@ -290,7 +299,7 @@ fn DialogView(d: Dialog, sig: RwSignal<Option<Dialog>>) -> impl IntoView {
                     let node = if i == 0 { first_choice } else { NodeRef::new() };
                     view! {
                         <button type="button" node_ref=node class:danger=ch.danger
-                            on:click=move |_| close(Some(Answer { value: key.clone(), checked: false }))>
+                            on:click=move |_| close(Some(Answer { value: key.clone(), ..Default::default() }))>
                             <span class=format!("kind-{}", ch.icon)><Icon name=ch.icon /></span>{ch.label}
                         </button>
                     }
@@ -313,13 +322,13 @@ fn DialogView(d: Dialog, sig: RwSignal<Option<Dialog>>) -> impl IntoView {
                     </div>
                 })}
                 {field}
-                {d.check.clone().map(|(label, _)| view! {
+                {d.checks.iter().enumerate().map(|(i, (label, _))| view! {
                     <label class="dialog-check">
-                        <input type="checkbox" prop:checked=move || checked.get()
-                            on:change=move |ev| checked.set(event_target_checked(&ev)) />
-                        {label}
+                        <input type="checkbox" prop:checked=move || checks.with(|c| c[i])
+                            on:change=move |ev| checks.update(|c| c[i] = event_target_checked(&ev)) />
+                        {label.clone()}
                     </label>
-                })}
+                }).collect_view()}
                 {(!is_menu).then(|| view! {
                     <div class="dialog-actions">
                         <button type="button" on:click=move |_| close(None)>"Abbrechen"</button>
