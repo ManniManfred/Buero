@@ -164,7 +164,7 @@ fn ResultRow(doc: DocumentSummary) -> impl IntoView {
                 <div class="chips">
                     {collections.into_iter().map(|cid| view! {
                         <span class="chip coll" on:click=move |ev| { ev.stop_propagation(); c.unfiled.set(false); c.collection.set(Some(cid)); }>
-                            <Icon name="folder" class="sm" />{move || c.collection_name(cid)}
+                            <Icon name="folder" class="sm" />{move || c.collection_label(cid)}
                         </span>
                     }).collect_view()}
                     {tags.into_iter().map(|tid| {

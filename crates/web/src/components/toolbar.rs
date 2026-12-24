@@ -141,7 +141,7 @@ fn FilterBar() -> impl IntoView {
             </span>
             {move || c.collection.get().map(|id| view! {
                 <span class="chip removable" on:click=move |_| c.collection.set(None)>
-                    <Icon name="folder" class="sm" />{c.collection_name(id)}<Icon name="x" class="sm" />
+                    <Icon name="folder" class="sm" />{c.collection_label(id)}<Icon name="x" class="sm" />
                 </span>
             })}
             {move || {

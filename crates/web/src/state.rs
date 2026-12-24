@@ -341,8 +341,15 @@ impl Ctx {
         });
     }
 
+    /// Pfad einer Sammlung, einmalig gelesen (Meldungen, Dialoge)
     pub fn collection_name(&self, id: i64) -> String {
         self.collections.with_untracked(|cs| collection_path(cs, id))
+    }
+
+    /// Wie `collection_name`, für die Anzeige: folgt Änderungen, auch wenn die
+    /// Sammlungen erst nach den Dokumenten geladen sind
+    pub fn collection_label(&self, id: i64) -> String {
+        self.collections.with(|cs| collection_path(cs, id))
     }
 }
 

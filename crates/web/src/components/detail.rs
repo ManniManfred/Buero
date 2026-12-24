@@ -534,7 +534,7 @@ fn CollectionPicker(id: i64, detail: RwSignal<Option<DocumentDetail>>) -> impl I
         <div class="chips">
             {move || assigned().into_iter().map(|cid| view! {
                 <span class="chip coll removable" title="Entfernen" on:click=move |_| toggle(cid, false)>
-                    <Icon name="folder" class="sm" />{c.collection_name(cid)}<Icon name="x" class="sm" />
+                    <Icon name="folder" class="sm" />{c.collection_label(cid)}<Icon name="x" class="sm" />
                 </span>
             }).collect_view()}
         </div>
