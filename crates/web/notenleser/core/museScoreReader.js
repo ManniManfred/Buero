@@ -500,6 +500,10 @@ class Reader {
 			if (child(spanner, 'Tie') || child(spanner, 'next')) note.tieStart = true
 			if (child(spanner, 'prev')) note.tieEnd = true
 		}
+		for (const partial of children(element, 'PartialTie')) {
+			if (text(partial, 'partialSpannerDirection') === 'incoming') note.partialTieIn = true
+			else note.partialTieOut = true
+		}
 		return note
 	}
 

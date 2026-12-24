@@ -10,8 +10,7 @@ ersten Öffnen per `import()`.
 
 ## Unverändert übernommen
 
-`core/glyphs.js`, `core/navigator.js`,
-`core/performance.js`, `core/gestureTracker.js`,
+`core/glyphs.js`, `core/navigator.js`, `core/gestureTracker.js`,
 `web/soundBank.js`, `web/cameraGestures.js`, `fonts/Leland.otf` (mit
 `fonts/Leland-LICENSE.txt`).
 
@@ -74,6 +73,12 @@ erzeugt; die Regeln folgen den MuseScore-Quellen (`horizontalspacing.cpp`, `syst
     abgemessen und im Code als Konstanten benannt.
 - `fonts/Edwin-*.otf` (MuseScores Textschrift, SIL OFL, siehe `fonts/Edwin-LICENSE.txt`): Liedtext und Titel
   brauchen damit so viel Platz wie in MuseScore; `web/reader.js` lädt sie zusammen mit Leland.
+
+## Teil-Haltebögen (nur in Büro)
+
+- `core/museScoreReader.js`, `core/musicModel.js`: liest `PartialTie` (MuseScore 4, z. B. in die 2. Klammer hinein).
+- `core/scoreEngraver.js`: zeichnet sie als kurzen Bogen; `core/performance.js`: die Note klingt über den Sprung
+  weiter, statt neu angeschlagen zu werden; `core/scoreEditor.js`: entfernt sie, wenn sich die Tonhöhe ändert.
 
 ## Bearbeiten (nur in Büro)
 

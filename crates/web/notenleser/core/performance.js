@@ -198,10 +198,10 @@ export class Performance {
 					const soundEnd = staccato ? start + length * 0.5 : end - Math.min(25, length * 0.08)
 					for (const note of cr.notes) {
 						const pitch = Math.max(0, Math.min(127, note.soundPitch))
-						const tied = note.tieEnd ? ties.get(pitch) : undefined
+						const tied = note.tieEnd || note.partialTieIn ? ties.get(pitch) : undefined
 						if (tied) {
 							tied.end = soundEnd
-							if (!note.tieStart) ties.delete(pitch)
+							if (!note.tieStart && !note.partialTieOut) ties.delete(pitch)
 							continue
 						}
 						const event = {
@@ -209,7 +209,7 @@ export class Performance {
 							pitch, velocity: vel, start, end: Math.max(start + 10, soundEnd),
 						}
 						notes.push(event)
-						if (note.tieStart) ties.set(pitch, event); else ties.delete(pitch)
+						if (note.tieStart || note.partialTieOut) ties.set(pitch, event); else ties.delete(pitch)
 					}
 				}
 			}

@@ -24,6 +24,8 @@ const HEADER_EXTENSION_MM = 4.5
 const LEDGER_PAIR_DISTANCE = 2.2, STEM_UP_DOWN_DISTANCE = 2.16
 // Room a normal barline takes between two measures (measured against MuseScore 4).
 const BARLINE_WIDTH = 0.35
+// Length of a partial tie (into a second ending or out of a jump), which has a note on one side only.
+const PARTIAL_TIE = 1.1
 // Room after the last syllable of a measure when a hyphen leads into the next measure (measured against MuseScore).
 const LYRIC_DASH_TO_BARLINE = 1.6
 // Line height of frame texts and gap between separate texts (default staff spaces), measured against MuseScore 4.
@@ -1526,6 +1528,11 @@ export class ScoreEngraver {
 				if (source) {
 					const origin = this.noteOwners.get(source)
 					if (!origin || origin.system !== system) drawArc(p, system.headerEnd - 0.8, y, chord.noteX[i] - 0.15, y, up, 0.18)
+				}
+				if (note.partialTieIn) drawArc(p, chord.noteX[i] - 0.15 - PARTIAL_TIE, y, chord.noteX[i] - 0.15, y, up, 0.18)
+				if (note.partialTieOut) {
+					const start = chord.noteX[i] + chord.noteWidth + 0.15 + (chord.cr.dots > 0 ? 0.25 + chord.cr.dots * 0.5 : 0)
+					drawArc(p, start, y, start + PARTIAL_TIE, y, up, 0.18)
 				}
 			})
 		}

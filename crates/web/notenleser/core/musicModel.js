@@ -64,6 +64,8 @@ export function newChordRest() {
 export function newNote() {
 	return {
 		pitch: 0, tpc: 14, soundPitch: 0, tieStart: false, tieEnd: false, tieTo: null, head: null,
+		// Partial ties of MuseScore 4 across a jump: into this note (e.g. second ending) or out of it.
+		partialTieIn: false, partialTieOut: false,
 		accidental: null,
 		// Layout: staff position in half spaces below the top line and the accidental glyph to show ('' for none).
 		position: 0, shownAccidental: '',

@@ -383,6 +383,7 @@ export class ScoreEditor {
 		removeChild(noteElement, 'Accidental')
 		for (const spanner of kids(noteElement, 'Spanner')) if (spanner.getAttribute('type') === 'Tie') detach(spanner)
 		removeChild(noteElement, 'Tie')
+		for (const partial of kids(noteElement, 'PartialTie')) detach(partial)
 	}
 
 	newNote(staff, pitch, tpc) {
