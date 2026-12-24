@@ -135,6 +135,14 @@ export function offline_watch(base, onReady) {
   setTimeout(check, wait);
 }
 
+// Craft-Editoren, die ohne Verbindung starten (beim ersten Öffnen vom Service Worker gespeichert)
+export async function offline_editors() {
+  if (!(await caches.has("buero-webapps"))) return "[]";
+  const paths = (await (await caches.open("buero-webapps")).keys()).map((r) => new URL(r.url).pathname);
+  return JSON.stringify(["wordcraft", "gridcraft", "deckcraft"]
+    .filter((app) => paths.some((p) => p.startsWith(`/webapps/${app}/`) && p.endsWith(".wasm"))));
+}
+
 export function offline_usage() {
   if (!navigator.storage || !navigator.storage.estimate) return Promise.resolve("{}");
   return navigator.storage.estimate().then((e) => JSON.stringify({ usage: e.usage || 0, quota: e.quota || 0 }), () => "{}");
@@ -142,11 +150,13 @@ export function offline_usage() {
 
 // Lädt fehlende und geänderte Dokumente, entfernt nicht mehr gewünschte.
 // onProgress(fertig, gesamt). Ergebnis: JSON {downloaded, removed, failed, error}
-export function offline_sync(base, token, onProgress) {
-  return locked(() => sync(base, token, onProgress));
+// onNotes(JSON-Liste): Hinweise auf Konflikte beim Hochladen von Vorgemerktem, sofort gemeldet
+// (der Abgleich danach kann noch scheitern).
+export function offline_sync(base, token, onProgress, onNotes) {
+  return locked(() => sync(base, token, onProgress, onNotes));
 }
 
-async function sync(base, token, onProgress) {
+async function sync(base, token, onProgress, onNotes) {
   const headers = { "X-Buero-Sync": "1" };
   if (token) headers.Authorization = "Bearer " + token;
   const get = async (path) => {
@@ -161,11 +171,13 @@ async function sync(base, token, onProgress) {
   };
 
   // Ohne Verbindung Gespeichertes (Craft-Editoren) zuerst hochladen, damit unten der neue Stand kommt
-  let uploaded = 0;
+  let uploaded = 0, notes = [];
   try {
     const pending = await import(new URL("craft-host/pending.js", document.baseURI).href);
     const r = await pending.flush(base, token);
     uploaded = r.uploaded;
+    notes = r.notes || [];
+    if (notes.length) onNotes(JSON.stringify(notes));
     if (r.error && !r.uploaded) console.warn("Vorgemerkte Speicherungen:", r.error);
   } catch (e) { console.warn("Vorgemerkte Speicherungen:", e); }
 
@@ -300,7 +312,8 @@ extern "C" {
     fn offline_usage() -> js_sys::Promise;
     fn offline_pending() -> js_sys::Promise;
     fn offline_watch(base: &str, on_ready: &js_sys::Function);
-    fn offline_sync(base: &str, token: &str, on_progress: &js_sys::Function) -> js_sys::Promise;
+    fn offline_sync(base: &str, token: &str, on_progress: &js_sys::Function, on_notes: &js_sys::Function) -> js_sys::Promise;
+    fn offline_editors() -> js_sys::Promise;
 }
 
 /// Was offline liegt bzw. angeheftet ist
@@ -339,6 +352,8 @@ pub struct Offline {
     pub progress: RwSignal<Option<(u32, u32)>>,
     /// Während einer Synchronisierung erneut angefordert
     again: RwSignal<bool>,
+    /// Konflikte beim Hochladen von Vorgemerktem; bleiben stehen, bis man sie schließt
+    notes: RwSignal<Vec<String>>,
 }
 
 /// Service Worker anmelden (früh, damit die Oberfläche auch vor der Anmeldung im Cache landet)
@@ -350,6 +365,7 @@ pub fn provide() {
         state: RwSignal::new(State::default()),
         progress: RwSignal::new(None),
         again: RwSignal::new(false),
+        notes: RwSignal::new(Vec::new()),
     };
     // Kein Leptos-Kontext: der fehlt in asynchronen Aufgaben (spawn_local nach await)
     OFFLINE.with(|cell| {
@@ -374,6 +390,15 @@ thread_local! {
 
 pub fn offline() -> Offline {
     OFFLINE.with(|cell| *cell.get().expect("offline::provide() nicht aufgerufen"))
+}
+
+/// Hinweis auf einen Konflikt anzeigen (bleibt stehen, denn hochgeladen wird oft unbeobachtet)
+pub fn add_note(note: String) {
+    offline().notes.update(|n| {
+        if !n.contains(&note) {
+            n.push(note);
+        }
+    });
 }
 
 fn refresh_state(o: Offline) {
@@ -448,14 +473,19 @@ fn run_sync(c: Ctx, quiet: bool) {
     o.progress.set(Some((0, 0)));
     let progress = o.progress;
     let cb = Closure::<dyn Fn(u32, u32)>::new(move |done: u32, total: u32| progress.set(Some((done, total))));
+    let notes = Closure::<dyn Fn(String)>::new(|list: String| {
+        serde_json::from_str::<Vec<String>>(&list).unwrap_or_default().into_iter().for_each(add_note);
+    });
     let promise = offline_sync(
         &c.api.base.get_untracked(),
         &c.api.token.get_untracked().unwrap_or_default(),
         cb.as_ref().unchecked_ref(),
+        notes.as_ref().unchecked_ref(),
     );
     spawn_local(async move {
         let r = wasm_bindgen_futures::JsFuture::from(promise).await;
         drop(cb);
+        drop(notes);
         o.progress.set(None);
         refresh_state(o);
         match r.ok().and_then(|v| v.as_string()).and_then(|s| serde_json::from_str::<SyncResult>(&s).ok()) {
@@ -555,11 +585,40 @@ pub async fn usage() -> Option<(f64, f64)> {
     js_json::<U>(offline_usage()).await.map(|u| (u.usage, u.quota))
 }
 
-/// Hinweis oben, solange keine Verbindung besteht
+/// Was sich ohne Verbindung ändern lässt: nur Dateien, deren Craft-Editor hier schon gespeichert ist
+fn offline_editing(editors: &[String]) -> String {
+    let kinds: Vec<&str> = [("wordcraft", "Word"), ("gridcraft", "Excel"), ("deckcraft", "PowerPoint")]
+        .into_iter()
+        .filter(|(app, _)| editors.iter().any(|e| e == app))
+        .map(|(_, kind)| kind)
+        .collect();
+    match kinds.as_slice() {
+        [] => "Änderungen sind erst wieder online möglich".into(),
+        [one] => format!("{one}-Dateien lassen sich bearbeiten, anderes erst wieder online"),
+        [first @ .., last] => {
+            format!("{}- und {last}-Dateien lassen sich bearbeiten, anderes erst wieder online", first.join("-, "))
+        }
+    }
+}
+
+/// Hinweis oben, solange keine Verbindung besteht, und Konflikte nach dem Hochladen
 #[component]
 pub fn OfflineBanner() -> impl IntoView {
     let o = offline();
+    let editors = RwSignal::new(Vec::<String>::new());
+    Effect::new(move |_| {
+        if !o.online.get() {
+            spawn_local(async move { editors.set(js_json(offline_editors()).await.unwrap_or_default()) });
+        }
+    });
     view! {
+        <Show when=move || !o.notes.with(Vec::is_empty)>
+            <div class="offline-banner conflict" role="alert">
+                <crate::icons::Icon name="history" class="sm" />
+                <div class="grow">{move || o.notes.get().into_iter().map(|n| view! { <div>{n}</div> }).collect_view()}</div>
+                <button class="link" on:click=move |_| o.notes.set(Vec::new())>"Verstanden"</button>
+            </div>
+        </Show>
         <Show when=move || !o.online.get()>
             <div class="offline-banner">
                 <crate::icons::Icon name="wifi-off" class="sm" />
@@ -568,7 +627,7 @@ pub fn OfflineBanner() -> impl IntoView {
                     if n == 0 {
                         "Offline – es sind keine Dokumente offline gespeichert".to_string()
                     } else {
-                        format!("Offline – {n} offline gespeicherte(s) Dokument(e) verfügbar, Änderungen sind erst wieder online möglich")
+                        format!("Offline – {n} offline gespeicherte(s) Dokument(e) verfügbar. {}", offline_editing(&editors.get()))
                     }
                 }}
             </div>
@@ -666,5 +725,19 @@ pub fn OfflineSection() -> impl IntoView {
             </div>
             <p class="muted">"Beim Abmelden werden die Offline-Daten aus diesem Browser gelöscht."</p>
         </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::offline_editing;
+
+    #[test]
+    fn banner_names_only_available_editors() {
+        let text = |apps: &[&str]| offline_editing(&apps.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        assert_eq!(text(&[]), "Änderungen sind erst wieder online möglich");
+        assert!(text(&["gridcraft"]).starts_with("Excel-Dateien lassen"));
+        assert!(text(&["gridcraft", "wordcraft"]).starts_with("Word- und Excel-Dateien lassen"));
+        assert!(text(&["wordcraft", "gridcraft", "deckcraft"]).starts_with("Word-, Excel- und PowerPoint-Dateien lassen"));
     }
 }

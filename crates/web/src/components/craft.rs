@@ -81,6 +81,7 @@ pub fn CraftEditor(id: i64, title: String, app: &'static str) -> impl IntoView {
                 c.reload();
             }
             "vorgemerkt" => c.notify(text, false),
+            "konflikt" => crate::offline::add_note(text),
             "fehler" => c.notify(text, true),
             "status" if asking.get_untracked() > 0 => {
                 asking.set(0);

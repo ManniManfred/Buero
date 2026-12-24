@@ -86,7 +86,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Einstellungen → Offline. Word-, Excel- und PowerPoint-Dateien lassen sich
   offline in WordCraft, GridCraft und DeckCraft bearbeiten (wenn der Editor
   vorher einmal mit Verbindung geöffnet war); Gespeichertes wird
-  hochgeladen, sobald der Server wieder erreichbar ist (siehe
+  hochgeladen, sobald der Server wieder erreichbar ist – mit einem Hinweis,
+  falls sich das Dokument inzwischen auch anderswo geändert hat (siehe
   [Craft-Editoren](#craft-editoren-wordcraft-gridcraft-deckcraft)). Abmelden
   löscht die Offline-Daten (auch noch nicht hochgeladene Speicherungen). Braucht
   HTTPS (oder `localhost`); im Desktop-Client gibt es dafür den Sync-Ordner.

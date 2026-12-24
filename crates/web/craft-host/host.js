@@ -14,7 +14,7 @@
 // vorgemerkt (pending.js) und später hochgeladen.
 //
 // Meldungen an die Oberfläche: {quelle: "craft", art, text, geaendert}
-//   art: "bereit" | "gespeichert" | "vorgemerkt" | "fehler" | "status"
+//   art: "bereit" | "gespeichert" | "vorgemerkt" | "konflikt" | "fehler" | "status"
 // Von der Oberfläche: {quelle: "buero", art: "geaendert?"}
 
 import * as pending from "./pending.js";
@@ -90,6 +90,7 @@ async function start() {
     if (navigator.onLine !== false) {
       const r = await pending.flush("", token).catch(() => null);
       if (r && r.uploaded) tell("gespeichert", `${r.uploaded} vorgemerkte Speicherung(en) hochgeladen`);
+      if (r) r.notes.forEach((n) => tell("konflikt", n));
     }
     const [features, detail] = await Promise.all([getJson("/api/features"), getJson(`/api/documents/${docId}`)]);
     doc = detail;
@@ -166,7 +167,10 @@ async function save({ name, saveAs, bytes, export: isExport }) {
   const blob = new Blob([bytes]);
   // Früher Vorgemerktes zuerst, sonst würde die ältere Fassung später zur neuesten Version
   const earlier = (await pending.count().catch(() => 0)) ? await pending.flush("", token).catch(() => null) : null;
-  if (earlier) uploaded(earlier.versions);
+  if (earlier) {
+    uploaded(earlier.versions);
+    earlier.notes.forEach((n) => tell("konflikt", n));
+  }
   // Speichern des geöffneten Dokuments: neue Version; alles andere: neues Dokument
   const asVersion = !saveAs && !isExport && sameName(name, currentName);
   const meta = asVersion

@@ -13,7 +13,8 @@ export function supported() {
   return "caches" in self;
 }
 
-// Speicherung vormerken. meta: {doc, name, kind: "version" | "new", collections: [ids]}
+// Speicherung vormerken. meta: {doc, name, kind: "version" | "new", collections: [ids], basis}
+// basis: Version, auf der die Bearbeitung beruht – daran zeigt sich beim Hochladen ein Konflikt
 export async function queue(meta, bytes) {
   const cache = await caches.open(PENDING);
   const key = `/__pending/${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -24,6 +25,7 @@ export async function queue(meta, bytes) {
       "X-Name": encodeURIComponent(meta.name),
       "X-Kind": meta.kind,
       "X-Collections": (meta.collections || []).join(","),
+      "X-Basis": meta.basis ? String(meta.basis) : "",
     },
   }));
   // Offline gespeichertes Dokument: neue Fassung gleich in den Cache, damit sie beim
@@ -57,10 +59,11 @@ export function unreachable(res) {
 }
 
 // Vorgemerktes hochladen. base: Adresse des Servers ("" = eigene), token: Sitzung (oder "").
-// Ergebnis: {uploaded, failed, error, offline, versions: {Dokument: Version}}. Neue Versionen gehen
+// Ergebnis: {uploaded, failed, error, offline, versions: {Dokument: Version}, notes}. notes: Hinweise für
+// den Benutzer, wenn sich ein Dokument inzwischen auch anderswo geändert hat oder gelöscht wurde. Neue Versionen gehen
 // auch an den Kanal „buero-pending“, damit ein offener Editor weiß, worauf er aufbaut.
 export function flush(base, token) {
-  if (!supported()) return Promise.resolve({ uploaded: 0, failed: 0, error: "", offline: false, versions: {} });
+  if (!supported()) return Promise.resolve({ uploaded: 0, failed: 0, error: "", offline: false, versions: {}, notes: [] });
   return withLock(() => run(base || "", token || ""));
 }
 
@@ -69,6 +72,7 @@ async function run(base, token) {
   const keys = (await cache.keys()).sort((a, b) => (a.url < b.url ? -1 : 1));
   let uploaded = 0, failed = 0, error = "", offline = false;
   const versions = {};
+  const notes = new Set();
   for (const key of keys) {
     const r = await cache.match(key);
     if (!r) continue;
@@ -76,12 +80,20 @@ async function run(base, token) {
     const name = decodeURIComponent(r.headers.get("X-Name") || "Dokument");
     const kind = r.headers.get("X-Kind");
     const collections = r.headers.get("X-Collections") || "";
+    const basis = Number(r.headers.get("X-Basis")) || null;
     const blob = await r.blob();
-    let res;
+    let res, note = "";
     try {
-      res = await upload(base, token, { doc, name, kind, collections }, blob);
-      // Dokument inzwischen gelöscht: als neues Dokument ablegen
-      if (res.status === 404 && kind === "version") res = await upload(base, token, { doc, name, kind: "new", collections }, blob);
+      res = await upload(base, token, { doc, name, kind, collections, basis }, blob);
+      if (res.status === 409 && kind === "version") {
+        // Inzwischen neuere Version auf dem Server: trotzdem hochladen, die andere bleibt in den Versionen
+        note = `„${name}“ wurde inzwischen auch anderswo geändert. Aktuell ist jetzt deine ohne Verbindung gespeicherte Fassung, die andere steht unter „Versionen“.`;
+        res = await upload(base, token, { doc, name, kind, collections }, blob);
+      } else if (res.status === 404 && kind === "version") {
+        // Dokument inzwischen gelöscht: als neues Dokument ablegen
+        note = `„${name}“ wurde inzwischen gelöscht. Deine ohne Verbindung gespeicherte Fassung ist als neues Dokument abgelegt.`;
+        res = await upload(base, token, { doc, name, kind: "new", collections }, blob);
+      }
     } catch (e) {
       error = "Server nicht erreichbar";
       offline = true;
@@ -90,8 +102,12 @@ async function run(base, token) {
     if (res.ok) {
       await cache.delete(key);
       uploaded++;
+      if (note) notes.add(note);
       const saved = kind === "version" ? await res.json().catch(() => null) : null;
-      if (saved && saved.id === doc && saved.version) versions[doc] = saved.version;
+      if (saved && saved.id === doc && saved.version) {
+        versions[doc] = saved.version;
+        await rebase(cache, keys.slice(keys.indexOf(key) + 1), doc, saved.version);
+      }
     } else if (res.status === 401 || unreachable(res)) {
       offline = res.status !== 401;
       error = offline ? "Server nicht erreichbar" : "Nicht angemeldet";
@@ -106,7 +122,18 @@ async function run(base, token) {
     channel.postMessage(versions);
     channel.close();
   }
-  return { uploaded, failed, error, offline, versions };
+  return { uploaded, failed, error, offline, versions, notes: [...notes] };
+}
+
+// Spätere Speicherungen desselben Dokuments beruhen nun auf der eben hochgeladenen Version
+async function rebase(cache, keys, doc, version) {
+  for (const key of keys) {
+    const r = await cache.match(key);
+    if (!r || Number(r.headers.get("X-Doc")) !== doc || r.headers.get("X-Kind") !== "version") continue;
+    const headers = new Headers(r.headers);
+    headers.set("X-Basis", String(version));
+    await cache.put(key, new Response(await r.blob(), { headers }));
+  }
 }
 
 async function message(res) {
@@ -119,7 +146,7 @@ async function message(res) {
 
 // Speichern über die API: neue Version eines Dokuments oder neues Dokument in dessen Sammlungen
 // (gibt es dort schon eines mit diesem Namen, wird es dessen neue Version).
-// Ohne `basis`: Eine inzwischen neuere Version auf dem Server bleibt in den Versionen erhalten.
+// Mit `basis` antwortet der Server mit 409, wenn es inzwischen eine neuere Version gibt. Ohne: Eine inzwischen neuere Version auf dem Server bleibt in den Versionen erhalten.
 export function upload(base, token, { doc, name, kind, collections, basis }, blob) {
   const form = new FormData();
   form.append("file", blob, name);

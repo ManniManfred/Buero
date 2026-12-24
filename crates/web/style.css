@@ -946,6 +946,8 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 @media (prefers-color-scheme: dark) {
   .offline-banner { background: #3b2a06; color: #fcd34d; border-color: #92400e; }
 }
+/* Konflikte beim Hochladen: über dem Craft-Editor, bis man sie schließt */
+.offline-banner.conflict { z-index: 95; align-items: flex-start; padding: 8px 12px; font-size: 13px; width: max-content; max-width: min(640px, calc(100vw - 24px)); }
 .offline-mark { color: var(--accent); display: inline-flex; align-items: center; flex: none; }
 .offline-progress { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
 .offline-progress progress { width: 70px; height: 6px; }

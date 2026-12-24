@@ -36,7 +36,7 @@ pub fn Results() -> impl IntoView {
                             }
                         } />
                 </div>
-                <For each=move || c.results.get() key=|d| (d.id, d.updated_at, d.extract_status.clone(), d.snippet.clone(), d.collection_ids.clone(), d.tag_ids.clone(), d.farm_ids.clone(), d.parent_id, d.child_count) let:doc>
+                <For each=move || c.results.get() key=|d| (d.id, d.version, d.updated_at, d.extract_status.clone(), d.snippet.clone(), d.collection_ids.clone(), d.tag_ids.clone(), d.farm_ids.clone(), d.parent_id, d.child_count) let:doc>
                     <ResultRow doc=doc />
                 </For>
                 <Show when=move || (c.results.with(|r| r.len()) as u64) < c.total.get()>
