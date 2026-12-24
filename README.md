@@ -49,6 +49,10 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   der Adresse: `#/text/345?ansicht=vorschau` (bzw. `ansicht=beides`) lässt sich
   kopieren und öffnet direkt die Vorschau. „Speichern“ bzw. Strg+S legt eine neue
   Version an; hat inzwischen jemand anderes gespeichert, wird nachgefragt.
+  Noch nicht gespeicherte Änderungen merkt sich der Browser: Wird er geschlossen,
+  sind sie beim nächsten Bearbeiten wieder da (mit Hinweis und „Verwerfen“),
+  ebenso die Cursorposition. „Schließen ohne Speichern“ verwirft sie, Abmelden
+  löscht sie nach Rückfrage.
   Markdown-Dateien erscheinen in der Detailansicht formatiert und haben einen
   eigenen Dateiart-Filter.
 - **Scannen mit der Handy-Kamera** direkt im Browser (Knopf „Scannen“, Kamera-Symbol):

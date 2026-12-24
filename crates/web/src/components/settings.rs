@@ -141,7 +141,7 @@ fn GeneralPane() -> impl IntoView {
         <div class="button-row">
             <button on:click=move |_| {
                 spawn_local(async move {
-                    if !crate::offline::confirm_logout().await {
+                    if !crate::offline::confirm_logout(c).await {
                         return;
                     }
                     let _ = c.api.send_empty::<()>("POST", "/api/auth/logout", None).await;
@@ -149,6 +149,7 @@ fn GeneralPane() -> impl IntoView {
                         crate::components::drive::sync(c, false);
                     }
                     crate::offline::clear().await;
+                    crate::draft::clear(&c.api.base.get_untracked());
                     c.api.set_token(None);
                     let _ = window().location().reload();
                 });
@@ -162,7 +163,7 @@ fn GeneralPane() -> impl IntoView {
                     {
                         return;
                     }
-                    if !crate::offline::confirm_logout().await {
+                    if !crate::offline::confirm_logout(c).await {
                         return;
                     }
                     match c.api.send_empty::<()>("POST", "/api/auth/logout-all", None).await {
@@ -171,6 +172,7 @@ fn GeneralPane() -> impl IntoView {
                                 crate::components::drive::sync(c, false);
                             }
                             crate::offline::clear().await;
+                            crate::draft::clear(&c.api.base.get_untracked());
                             c.api.set_token(None);
                             let _ = window().location().reload();
                         }

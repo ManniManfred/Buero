@@ -5,6 +5,8 @@
 //!
 //! Speichern legt eine neue Version an. Hat inzwischen jemand anderes
 //! gespeichert, wird vorher gefragt (der Server lehnt mit `basis` ab).
+//! Bis dahin liegen Änderungen als Entwurf im Browser (`draft`) und sind nach dem
+//! Schließen des Browsers wieder da, ebenso die Cursorposition.
 //! Markdown zeigt auf Wunsch daneben (oder statt des Textes) eine Vorschau;
 //! die gewählte Ansicht steht in der Adresse (`ansicht=vorschau`).
 
@@ -13,6 +15,7 @@ use leptos::task::spawn_local;
 use shared::{DocumentDetail, DocumentSummary};
 use wasm_bindgen::JsCast;
 
+use crate::draft::{self, Cursor};
 use crate::icons::Icon;
 use crate::state::{ctx, Ctx};
 
@@ -49,6 +52,9 @@ fn is_markdown(d: &DocumentSummary) -> bool {
     d.kind == "markdown"
 }
 
+/// Wartezeit nach der letzten Eingabe, bis der Entwurf im Browser gespeichert wird
+const DRAFT_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// Dateiinhalt als Blob (UTF-8)
 fn blob(text: &str, mime: &str) -> Option<web_sys::Blob> {
     let parts = js_sys::Array::of1(&wasm_bindgen::JsValue::from_str(text));
@@ -80,6 +86,14 @@ pub fn TextEditor(id: i64) -> impl IntoView {
     // Markdown: leer (nur Text) | beides | vorschau
     let mode = c.text_view;
     let area = NodeRef::<leptos::html::Textarea>::new();
+    // Version, auf der der Text beruht (bei einem älteren Entwurf nicht die neueste)
+    let basis = RwSignal::new(0i64);
+    // Hinweis auf einen wiederhergestellten Entwurf
+    let restored = RwSignal::new(None::<String>);
+    // Version zu `saved`
+    let latest = StoredValue::new(0i64);
+    let cursor = StoredValue::new(None::<Cursor>);
+    let server = StoredValue::new(c.api.base.get_untracked());
 
     spawn_local(async move {
         let d = match c.api.get::<DocumentDetail>(&format!("/api/documents/{id}")).await {
@@ -93,18 +107,124 @@ pub fn TextEditor(id: i64) -> impl IntoView {
             Ok(t) => {
                 // Zeilenenden so lassen, wie sie sind; nur das Byte-Order-Mark weg
                 let t = t.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(t);
-                content.set(t.clone());
-                saved.set(t);
-                doc.set(Some(d));
-                if let Some(a) = area.get_untracked() {
-                    let _ = a.focus();
+                let server = server.get_value();
+                cursor.set_value(draft::load_cursor(&server, &d));
+                basis.set(d.version);
+                match draft::load(&server, &d) {
+                    Some(e) if e.text != t => {
+                        let mut hint =
+                            format!("Nicht gespeicherte Änderungen vom {} wiederhergestellt.", crate::util::format_ts(e.at));
+                        if e.version != d.version {
+                            hint.push_str(" Das Dokument wurde inzwischen anderswo geändert; diese Fassung fehlt hier im Text.");
+                        }
+                        restored.set(Some(hint));
+                        // Beim Speichern fragt der Server dann nach, falls es eine neuere Version gibt
+                        basis.set(e.version);
+                        content.set(e.text);
+                    }
+                    e => {
+                        if e.is_some() {
+                            draft::remove(&server, d.id);
+                        }
+                        content.set(t.clone());
+                    }
                 }
+                saved.set(t);
+                latest.set_value(d.version);
+                doc.set(Some(d));
             }
             Err(e) => error.set(Some(e)),
         }
     });
 
     let dirty = move || content.with(|a| saved.with(|b| a != b));
+
+    // Entwurf und Cursorposition im Browser festhalten
+    let timer = StoredValue::new(None::<TimeoutHandle>);
+    let had_draft = StoredValue::new(false);
+    let warned = StoredValue::new(false);
+    let store = move || {
+        if let Some(t) = timer.try_update_value(Option::take).flatten() {
+            t.clear();
+        }
+        let Some(Some(d)) = doc.try_get_untracked() else { return };
+        let server = server.get_value();
+        if let Some(p) = cursor.get_value() {
+            draft::store_cursor(&server, &d, p);
+        }
+        if untrack(dirty) {
+            had_draft.set_value(true);
+            if !draft::store(&server, &d, basis.get_untracked(), content.get_untracked()) && !warned.get_value() {
+                warned.set_value(true);
+                c.notify("Der Browser kann die Änderungen nicht zwischenspeichern. Bitte rechtzeitig speichern.", true);
+            }
+        } else if had_draft.get_value() {
+            had_draft.set_value(false);
+            draft::remove(&server, d.id);
+        }
+    };
+    let store_soon = move || {
+        if let Some(t) = timer.try_update_value(Option::take).flatten() {
+            t.clear();
+        }
+        timer.set_value(set_timeout_with_handle(store, DRAFT_DELAY).ok());
+    };
+    Effect::new(move |_| {
+        content.track();
+        saved.track();
+        if doc.with(Option::is_some) {
+            if restored.with_untracked(Option::is_some) {
+                had_draft.set_value(true);
+            }
+            store_soon();
+        }
+    });
+    // Fenster wird geschlossen, neu geladen oder (Smartphone) in den Hintergrund gelegt
+    let on_hide = window_event_listener(leptos::ev::pagehide, move |_| store());
+    let on_visibility = window_event_listener(leptos::ev::visibilitychange, move |_| store());
+    on_cleanup(move || {
+        on_hide.remove();
+        on_visibility.remove();
+        store();
+    });
+
+    let remember_cursor = move || {
+        let Some(a) = area.get_untracked() else { return };
+        let pos = |p: Result<Option<u32>, _>| p.ok().flatten().unwrap_or(0);
+        let now = Cursor { start: pos(a.selection_start()), end: pos(a.selection_end()), scroll: a.scroll_top() };
+        if cursor.get_value() != Some(now) {
+            cursor.set_value(Some(now));
+            store_soon();
+        }
+    };
+    // Textfeld neu da (geladen oder zurück aus der Vorschau): Cursor wieder an seine Stelle,
+    // erst nachdem der Text eingesetzt ist
+    let loaded = Memo::new(move |_| doc.with(Option::is_some));
+    Effect::new(move |_| {
+        let Some(a) = area.get().filter(|_| loaded.get()) else { return };
+        request_animation_frame(move || {
+            let p = cursor.try_get_value().flatten().unwrap_or_default();
+            let _ = a.focus();
+            let _ = a.set_selection_range(p.start, p.end);
+            a.set_scroll_top(p.scroll);
+            // Das Feld kann kleiner sein als zuletzt (Hinweis oben, anderes Fenster)
+            crate::js::reveal_cursor(&a);
+        });
+    });
+
+    let discard_draft = move || {
+        crate::dialog::confirm_then(
+            crate::dialog::confirm("Änderungen verwerfen?", "Danach steht hier wieder der gespeicherte Stand des Dokuments.")
+                .ok("Verwerfen")
+                .danger(),
+            move || {
+                restored.set(None);
+                basis.set(latest.get_value());
+                content.set(saved.get_untracked());
+                store();
+            },
+        );
+    };
 
     let save = move || {
         if saving.get_untracked() || !dirty() {
@@ -114,7 +234,7 @@ pub fn TextEditor(id: i64) -> impl IntoView {
         let text = content.get_untracked();
         saving.set(true);
         spawn_local(async move {
-            let mut res = upload(c, &d, &text, Some(d.version)).await;
+            let mut res = upload(c, &d, &text, Some(basis.get_untracked())).await;
             if matches!(&res, Err(e) if e.contains("neuere Version")) {
                 let ok = crate::dialog::confirm(
                     "Inzwischen geändert",
@@ -130,8 +250,12 @@ pub fn TextEditor(id: i64) -> impl IntoView {
             match res {
                 Ok(s) => {
                     c.notify(format!("Gespeichert (Version {})", s.version), false);
+                    basis.set(s.version);
+                    latest.set_value(s.version);
+                    restored.set(None);
                     doc.set(Some(s));
                     saved.set(text);
+                    store();
                     changed.set(true);
                     c.detail_refresh.update(|n| *n += 1);
                     c.reload();
@@ -143,6 +267,9 @@ pub fn TextEditor(id: i64) -> impl IntoView {
     };
 
     let close_now = move || {
+        // Geschlossen ohne Speichern: der Entwurf ist damit verworfen
+        content.set(saved.get_untracked());
+        store();
         c.text_doc.set(None);
         // Das nächste Dokument öffnet wieder nur mit Text
         c.text_view.set(String::new());
@@ -177,6 +304,7 @@ pub fn TextEditor(id: i64) -> impl IntoView {
             let pos = a.selection_end().ok().flatten().unwrap_or(0) + indent.encode_utf16().count() as u32;
             let _ = a.set_selection_range(pos, pos);
             content.set(a.value());
+            remember_cursor();
         } else if ev.key() == "Escape" {
             ev.prevent_default();
             close();
@@ -208,11 +336,25 @@ pub fn TextEditor(id: i64) -> impl IntoView {
                 <button class="primary" on:click=move |_| close()><Icon name="x" />"Schließen"</button>
             </div>
             {move || error.get().map(|e| view! { <div class="notice bad">{e}</div> })}
+            {move || restored.get().map(|t| view! {
+                <div class="notice draft-notice" role="status">
+                    <span class="grow">{t}</span>
+                    <button on:click=move |_| discard_draft()>"Verwerfen"</button>
+                    <button class="icon" title="Hinweis schließen" on:click=move |_| restored.set(None)><Icon name="x" /></button>
+                </div>
+            })}
             <div class="editor-body" class:split=move || show_text() && show_preview()>
                 <Show when=show_text>
                     <textarea node_ref=area class="editor-text" spellcheck="true"
                         prop:value=move || content.get()
-                        on:input=move |ev| content.set(event_target_value(&ev))
+                        on:input=move |ev| {
+                            content.set(event_target_value(&ev));
+                            remember_cursor();
+                        }
+                        on:keyup=move |_| remember_cursor()
+                        on:click=move |_| remember_cursor()
+                        on:select=move |_| remember_cursor()
+                        on:scroll=move |_| remember_cursor()
                         on:keydown=keydown
                         disabled=move || doc.with(|d| d.is_none())></textarea>
                 </Show>

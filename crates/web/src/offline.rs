@@ -567,11 +567,13 @@ async fn pending_warning() -> Option<String> {
     }
 }
 
-/// Vor dem Abmelden: nachfragen, falls dabei noch nicht Hochgeladenes verloren ginge
-pub async fn confirm_logout() -> bool {
-    match pending_warning().await {
-        None => true,
-        Some(w) => crate::dialog::confirm("Trotzdem abmelden?", w).ok("Abmelden und verwerfen").danger().ask_ok().await,
+/// Vor dem Abmelden: nachfragen, falls dabei noch nicht Hochgeladenes oder Gespeichertes verloren ginge
+pub async fn confirm_logout(c: Ctx) -> bool {
+    let warnings: Vec<String> =
+        pending_warning().await.into_iter().chain(crate::draft::warning(&c.api.base.get_untracked())).collect();
+    match warnings.join(" ") {
+        w if w.is_empty() => true,
+        w => crate::dialog::confirm("Trotzdem abmelden?", w).ok("Abmelden und verwerfen").danger().ask_ok().await,
     }
 }
 

@@ -324,11 +324,13 @@ pub fn ServerSection() -> impl IntoView {
     };
     let remove = move |s: Server| {
         spawn_local(async move {
-            let ok = crate::dialog::confirm(
-                format!("„{}“ entfernen?", s.name),
-                "Der Client meldet sich dort ab und trennt dessen Sync-Ordner. Geladene Dateien bleiben in den Ordnern, nur \
-                 online vorhandene verschwinden dort. Auf dem Server ändert sich nichts.",
-            )
+            let mut text = "Der Client meldet sich dort ab und trennt dessen Sync-Ordner. Geladene Dateien bleiben in den \
+                            Ordnern, nur online vorhandene verschwinden dort. Auf dem Server ändert sich nichts."
+                .to_string();
+            if let Some(w) = crate::draft::warning(&s.url) {
+                text = format!("{w} {text}");
+            }
+            let ok = crate::dialog::confirm(format!("„{}“ entfernen?", s.name), text)
             .ok("Entfernen")
             .danger()
             .ask_ok()
@@ -346,6 +348,7 @@ pub fn ServerSection() -> impl IntoView {
             let mut l = list();
             l.retain(|x| x.url != s.url);
             store(&l);
+            crate::draft::clear(&s.url);
             // Sitzung beenden, soweit erreichbar
             if let Some(t) = &s.token {
                 let _ = Request::post(&format!("{}/api/auth/logout", s.url))

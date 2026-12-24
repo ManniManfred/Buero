@@ -7,6 +7,7 @@ mod api;
 mod branding;
 mod components;
 mod dialog;
+mod draft;
 mod player;
 mod icons;
 mod js;

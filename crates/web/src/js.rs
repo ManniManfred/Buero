@@ -46,6 +46,26 @@ export function drop_entries(dt) {
   })();
 }
 
+// Textfeld so scrollen, dass der Cursor zu sehen ist (nur falls nötig). Wo er steht, verrät der
+// Browser nicht; gemessen wird an einer unsichtbaren Kopie mit gleichem Umbruch.
+export function reveal_cursor(ta) {
+  const cs = getComputedStyle(ta), m = document.createElement("div"), mark = document.createElement("span");
+  for (const k of ["fontFamily", "fontSize", "fontWeight", "letterSpacing", "lineHeight", "tabSize",
+    "paddingTop", "paddingRight", "paddingBottom", "paddingLeft"]) m.style[k] = cs[k];
+  Object.assign(m.style, {
+    position: "absolute", visibility: "hidden", top: "0", left: "0", boxSizing: "border-box",
+    width: ta.clientWidth + "px", whiteSpace: "pre-wrap", overflowWrap: "break-word",
+  });
+  mark.textContent = "\u200b";
+  m.append(ta.value.slice(0, ta.selectionEnd), mark);
+  document.body.appendChild(m);
+  const top = mark.offsetTop, height = mark.offsetHeight;
+  m.remove();
+  if (top < ta.scrollTop || top + height > ta.scrollTop + ta.clientHeight) {
+    ta.scrollTop = Math.max(0, top - ta.clientHeight / 2);
+  }
+}
+
 export function copy_text(t) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
     return navigator.clipboard.writeText(t).then(() => true, () => false);
@@ -353,6 +373,7 @@ export function office_close() {
 }
 "#)]
 extern "C" {
+    pub fn reveal_cursor(textarea: &web_sys::HtmlTextAreaElement);
     fn copy_text(t: &str) -> js_sys::Promise;
     pub fn drop_entries(dt: &web_sys::DataTransfer) -> js_sys::Promise;
     pub fn office_open(script_url: &str, element_id: &str, config_json: &str, on_event: &js_sys::Function);
