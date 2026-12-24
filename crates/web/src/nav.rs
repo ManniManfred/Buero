@@ -10,6 +10,7 @@
 //! `#/uebersicht` bzw. `#/betrieb[/schlaege|/tiere|/austausch]` (Bereich Betrieb) · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` ·
 //! `/text/<id>` · `/office/<id>` · `/craft/<id>` · `/tupfer/<id>` · `/noten/<id>` · `/diashow/<id>` · `/einstellungen` · `/scannen`,
 //! dahinter `?q=…&tags=1,2&bezug=3,4&art=pdf&sort=…&unter=1` (`bezug`: Schläge bzw. Tiere).
+//! Zu `/text/<id>` gehört `ansicht=vorschau` bzw. `ansicht=beides` (Markdown; ohne Angabe nur der Text).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -38,6 +39,8 @@ struct Route {
     // Ebenen darüber
     doc: Option<i64>,
     text: Option<i64>,
+    /// Ansicht im Markdown-Editor (nur mit `text`; leer = nur Text)
+    text_view: String,
     office: Option<i64>,
     craft: Option<i64>,
     tupfer: Option<i64>,
@@ -57,6 +60,7 @@ impl Route {
             farm_tab: if dashboard && c.farm_dashboard.get() { c.farm_tab.get() } else { String::new() },
             doc: c.selected.get(),
             text: c.text_doc.get(),
+            text_view: if c.text_doc.get().is_some() { c.text_view.get() } else { String::new() },
             office: c.office_doc.get(),
             craft: c.craft_doc.get(),
             tupfer: c.tupfer_doc.get(),
@@ -81,7 +85,7 @@ impl Route {
 
     /// Ohne die Ebenen (Detailansicht, Editoren, Einstellungen, Scanner)
     fn base(&self) -> Self {
-        Route { doc: None, text: None, office: None, craft: None, tupfer: None, noten: None, diashow: None, settings: false, scan: false, ..self.clone() }
+        Route { doc: None, text: None, text_view: String::new(), office: None, craft: None, tupfer: None, noten: None, diashow: None, settings: false, scan: false, ..self.clone() }
     }
 
     /// `self` entsteht aus `old` nur durch Schließen von Ebenen
@@ -93,6 +97,7 @@ impl Route {
             && self.base() == old.base()
             && sub(&self.doc, &old.doc)
             && sub(&self.text, &old.text)
+            && (self.text.is_none() || self.text_view == old.text_view)
             && sub(&self.office, &old.office)
             && sub(&self.craft, &old.craft)
             && sub(&self.tupfer, &old.tupfer)
@@ -170,6 +175,9 @@ impl Route {
         if self.include_sub {
             q.push("unter=1".into());
         }
+        if !self.text_view.is_empty() {
+            q.push(format!("ansicht={}", self.text_view));
+        }
         if !q.is_empty() {
             h.push('?');
             h.push_str(&q.join("&"));
@@ -219,12 +227,16 @@ impl Route {
                 "art" => r.kind = dec(v),
                 "sort" => r.sort = dec(v),
                 "unter" => r.include_sub = v == "1",
+                "ansicht" if matches!(v, "beides" | "vorschau") => r.text_view = v.to_string(),
                 _ => {}
             }
         }
         if r.dashboard {
             // Die Übersicht hat keine Liste: Filter in der Adresse gelten nicht
             r = Route { dashboard: true, farm_dashboard: r.farm_dashboard, farm_tab: r.farm_tab.clone(), ..r.base_layers_only() };
+        }
+        if r.text.is_none() {
+            r.text_view.clear();
         }
         if r.collection.is_none() {
             r.include_sub = false;
@@ -237,6 +249,7 @@ impl Route {
         Route {
             doc: self.doc,
             text: self.text,
+            text_view: self.text_view.clone(),
             office: self.office,
             craft: self.craft,
             tupfer: self.tupfer,
@@ -276,6 +289,7 @@ impl Route {
         }
         set(c.dashboard, &self.dashboard);
         set(c.selected, &self.doc);
+        set(c.text_view, &self.text_view);
         set(c.text_doc, &self.text);
         set(c.office_doc, &self.office);
         set(c.craft_doc, &self.craft);
@@ -373,9 +387,9 @@ pub fn init(c: Ctx) {
         } else if new.with_query("") == old.with_query("") && !old.query.is_empty() {
             // Weitertippen in der Suche: kein Eintrag pro Buchstabe
             replace(&hash);
-        } else if new.switches_song_of(&old) || new.switches_slide_of(&old) {
-            // Liedwechsel in der Noten-Ansicht bzw. Bildwechsel in der Diashow: „Zurück“ schließt sie,
-            // statt durch die Lieder bzw. Bilder zu gehen
+        } else if new.switches_song_of(&old) || new.switches_slide_of(&old) || new.switches_text_view_of(&old) {
+            // Liedwechsel in der Noten-Ansicht, Bildwechsel in der Diashow bzw. andere Ansicht im
+            // Markdown-Editor: „Zurück“ schließt die Ebene, statt durch die Lieder, Bilder bzw. Ansichten zu gehen
             replace(&hash);
         } else {
             push(&hash);
@@ -417,6 +431,11 @@ impl Route {
     /// Nur ein anderes Lied in der offenen Noten-Ansicht
     fn switches_song_of(&self, old: &Route) -> bool {
         self.noten.is_some() && old.noten.is_some() && Route { noten: old.noten, ..self.clone() } == *old
+    }
+
+    /// Nur eine andere Ansicht (Text, Beides, Vorschau) im offenen Markdown-Editor
+    fn switches_text_view_of(&self, old: &Route) -> bool {
+        self.text.is_some() && self.text_view != old.text_view && Route { text_view: old.text_view.clone(), ..self.clone() } == *old
     }
 
     /// Nur ein anderes Bild in der offenen Diashow

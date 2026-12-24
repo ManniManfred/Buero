@@ -111,6 +111,8 @@ pub struct Ctx {
     pub diashow_play: RwSignal<bool>,
     /// Dokument, das gerade im Text-/Markdown-Editor geöffnet ist
     pub text_doc: RwSignal<Option<i64>>,
+    /// Ansicht im Markdown-Editor: leer = nur Text, `beides` oder `vorschau`
+    pub text_view: RwSignal<String>,
     /// Titel für Editoren, wenn das Dokument (noch) nicht in der Liste steht
     pub editor_title: RwSignal<String>,
     /// Dokumentenscanner (Kamera) geöffnet
@@ -166,6 +168,7 @@ impl Ctx {
             diashow: RwSignal::new(None),
             diashow_play: RwSignal::new(false),
             text_doc: RwSignal::new(None),
+            text_view: RwSignal::new(String::new()),
             editor_title: RwSignal::new(String::new()),
             scan: RwSignal::new(false),
             sidebar_open: RwSignal::new(false),

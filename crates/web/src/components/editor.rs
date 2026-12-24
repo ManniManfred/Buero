@@ -5,7 +5,8 @@
 //!
 //! Speichern legt eine neue Version an. Hat inzwischen jemand anderes
 //! gespeichert, wird vorher gefragt (der Server lehnt mit `basis` ab).
-//! Markdown zeigt daneben (oder statt des Textes) eine Vorschau.
+//! Markdown zeigt auf Wunsch daneben (oder statt des Textes) eine Vorschau;
+//! die gewählte Ansicht steht in der Adresse (`ansicht=vorschau`).
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -76,8 +77,8 @@ pub fn TextEditor(id: i64) -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
     let changed = RwSignal::new(false);
-    // Markdown: edit | split | preview
-    let mode = RwSignal::new("split");
+    // Markdown: leer (nur Text) | beides | vorschau
+    let mode = c.text_view;
     let area = NodeRef::<leptos::html::Textarea>::new();
 
     spawn_local(async move {
@@ -143,6 +144,8 @@ pub fn TextEditor(id: i64) -> impl IntoView {
 
     let close_now = move || {
         c.text_doc.set(None);
+        // Das nächste Dokument öffnet wieder nur mit Text
+        c.text_view.set(String::new());
         if changed.get_untracked() {
             c.detail_refresh.update(|n| *n += 1);
         }
@@ -181,8 +184,8 @@ pub fn TextEditor(id: i64) -> impl IntoView {
     };
 
     let is_md = move || doc.with(|d| d.as_ref().is_some_and(is_markdown));
-    let show_text = move || !is_md() || mode.get() != "preview";
-    let show_preview = move || is_md() && mode.get() != "edit";
+    let show_text = move || !is_md() || mode.with(|m| m != "vorschau");
+    let show_preview = move || is_md() && mode.with(|m| !m.is_empty());
 
     view! {
         <div class="office-overlay text-editor">
@@ -194,9 +197,9 @@ pub fn TextEditor(id: i64) -> impl IntoView {
                 </span>
                 <Show when=is_md>
                     <div class="segmented" role="group" aria-label="Ansicht">
-                        <button class:active=move || mode.get() == "edit" on:click=move |_| mode.set("edit")>"Text"</button>
-                        <button class:active=move || mode.get() == "split" on:click=move |_| mode.set("split")>"Beides"</button>
-                        <button class:active=move || mode.get() == "preview" on:click=move |_| mode.set("preview")>"Vorschau"</button>
+                        <button class:active=move || mode.with(|m| m.is_empty()) on:click=move |_| mode.set(String::new())>"Text"</button>
+                        <button class:active=move || mode.with(|m| m == "beides") on:click=move |_| mode.set("beides".into())>"Beides"</button>
+                        <button class:active=move || mode.with(|m| m == "vorschau") on:click=move |_| mode.set("vorschau".into())>"Vorschau"</button>
                     </div>
                 </Show>
                 <button on:click=move |_| save() disabled=move || saving.get() || !dirty() title="Als neue Version speichern (Strg+S)">

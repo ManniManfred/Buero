@@ -44,10 +44,13 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   im Eingang angelegt).
 - **Text- und Markdown-Editor**: Textdateien (`.txt`, `.csv`, `.json`, …) und
   Markdown direkt in der Oberfläche bearbeiten („Bearbeiten“ in der
-  Detailansicht). Markdown mit Vorschau daneben (Tabellen, Aufgabenlisten,
-  Fußnoten). „Speichern“ bzw. Strg+S legt eine neue Version an; hat inzwischen
-  jemand anderes gespeichert, wird nachgefragt. Markdown-Dateien erscheinen in
-  der Detailansicht formatiert und haben einen eigenen Dateiart-Filter.
+  Detailansicht). Markdown öffnet mit dem Text allein; „Beides“ bzw. „Vorschau“
+  zeigt es formatiert (Tabellen, Aufgabenlisten, Fußnoten). Die Ansicht steht in
+  der Adresse: `#/text/345?ansicht=vorschau` (bzw. `ansicht=beides`) lässt sich
+  kopieren und öffnet direkt die Vorschau. „Speichern“ bzw. Strg+S legt eine neue
+  Version an; hat inzwischen jemand anderes gespeichert, wird nachgefragt.
+  Markdown-Dateien erscheinen in der Detailansicht formatiert und haben einen
+  eigenen Dateiart-Filter.
 - **Scannen mit der Handy-Kamera** direkt im Browser (Knopf „Scannen“, Kamera-Symbol):
   mehrere Seiten nacheinander aufnehmen, Blattränder werden automatisch erkannt
   und lassen sich mit Lupe von Hand nachziehen; die Seiten werden perspektivisch
