@@ -696,6 +696,8 @@ pub struct OneDriveStatus {
     pub hour: i64,
     /// So viele Sicherungen bleiben erhalten
     pub keep: i64,
+    /// Neue Sicherungen werden verschlüsselt
+    pub encrypted: bool,
     pub last_success: Option<i64>,
     pub last_result: String,
     pub last_error: String,
@@ -727,6 +729,14 @@ pub struct OneDriveSettingsInput {
     pub weekly: Option<bool>,
     pub hour: Option<i64>,
     pub keep: Option<i64>,
+    /// Passwort für verschlüsselte Sicherungen setzen; leer = Verschlüsselung aus
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OneDriveRestoreInput {
+    /// Nur für Sicherungen, deren Schlüssel der Server nicht kennt
+    pub password: Option<String>,
 }
 
 /// Eine Sicherung in OneDrive
@@ -739,6 +749,9 @@ pub struct OneDriveBackup {
     pub size: u64,
     /// Von dieser Installation
     pub own: bool,
+    pub encrypted: bool,
+    /// Verschlüsselt, und der Server kennt das Passwort nicht
+    pub locked: bool,
 }
 
 // ---------------------------------------------------------------------------

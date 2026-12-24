@@ -8,6 +8,7 @@ mod autotitle;
 mod auth;
 mod blink;
 mod config;
+mod crypt;
 mod db;
 mod email;
 mod error;

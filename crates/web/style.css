@@ -829,6 +829,8 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 .blink-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .onedrive-help summary { cursor: pointer; color: var(--accent); font-size: 13px; }
 .onedrive-help ol { margin: 6px 0; padding-left: 20px; line-height: 1.6; }
+.onedrive-crypt { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.onedrive-password { display: flex; flex-direction: column; gap: 8px; }
 .onedrive-list { flex-shrink: 0; }
 .onedrive-code code { font-size: 22px; letter-spacing: .08em; user-select: all; }
 .mail-folders-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

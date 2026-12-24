@@ -6,7 +6,7 @@
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use shared::{OneDriveBackup, OneDriveLogin, OneDriveSettingsInput, OneDriveStatus};
+use shared::{OneDriveBackup, OneDriveLogin, OneDriveRestoreInput, OneDriveSettingsInput, OneDriveStatus};
 
 use crate::error::{AppError, AppResult};
 use crate::onedrive;
@@ -43,7 +43,7 @@ pub async fn backup(State(st): State<AppState>) -> AppResult<StatusCode> {
     Ok(StatusCode::ACCEPTED)
 }
 
-pub async fn restore(State(st): State<AppState>, Path(name): Path<String>) -> AppResult<StatusCode> {
-    onedrive::start_restore(&st, name).await.map_err(bad)?;
+pub async fn restore(State(st): State<AppState>, Path(name): Path<String>, Json(i): Json<OneDriveRestoreInput>) -> AppResult<StatusCode> {
+    onedrive::start_restore(&st, name, i.password).await.map_err(bad)?;
     Ok(StatusCode::ACCEPTED)
 }

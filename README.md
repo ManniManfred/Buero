@@ -469,7 +469,7 @@ Minuten und ca. 2–4 GB RAM).
   ersten Start nach dem Update übernimmt er den Datenordner (`chown`).
 - **Backups** enthalten alle Dokumente und `secret.key` unverschlüsselt – so
   sicher aufbewahren wie den Server selbst. Das gilt auch für die Sicherung nach
-  OneDrive. Der Zugang dazu liegt nur in `/data/onedrive.json` und gehört nicht
+  OneDrive, solange dort keine Verschlüsselung eingeschaltet ist. Der Zugang dazu liegt nur in `/data/onedrive.json` und gehört nicht
   zum Backup.
 
 ### Euro-Office anbinden
@@ -702,17 +702,36 @@ Einmalig braucht es eine eigene App-Registrierung bei Microsoft:
 
 Bei privaten Konten bekommt Büro nur Zugriff auf seinen eigenen App-Ordner, bei
 Firmenkonten auf die Dateien des Kontos (benutzt wird auch dort nur der
-App-Ordner). Darin liegen `files/` mit jeder Originaldatei genau einmal und
-`sicherungen/` mit je einem Archiv (Datenbank, `secret.key`, Vorschaubilder) und
-einem Verzeichnis. Übertragen werden also nur neue Dateien und der Stand der
-Datenbank. Büro behält die eingestellte Anzahl Sicherungen und löscht Dateien
-erst, wenn keine Sicherung sie mehr nennt. Sicherungen anderer Installationen im
-selben Konto bleiben unangetastet.
+App-Ordner). Im Ordner `sicherungen/` liegen:
+
+- `dateien-….tar`: Archive mit den Originaldateien. Die erste Sicherung lädt ein
+  **Komplettarchiv** hoch (ab 4 GB in mehreren Teilen), jede weitere nur ein
+  Archiv mit den **neuen Dateien**. Alle 30 Tage beginnt das von vorn mit einem
+  neuen Komplettarchiv.
+- `buero-….tar.gz`: je Sicherung die Datenbank, `secret.key` und Vorschaubilder.
+- `….json`: Verzeichnisse dazu.
+
+Die Archive entstehen beim Hochladen und brauchen auf dem Server keinen Platz.
+Büro behält die eingestellte Anzahl Sicherungen und löscht ein Archiv erst, wenn
+keine Sicherung es mehr braucht. Deshalb liegen zeitweise zwei Komplettarchive in
+OneDrive: Plane gut das Doppelte der Dokumentgröße ein. Sicherungen anderer
+Installationen im selben Konto bleiben unangetastet.
+
+**Verschlüsselung** (optional, „Verschlüsseln …“): Büro verschlüsselt Archive und
+Dateilisten vor dem Hochladen mit AES-256-GCM; der Schlüssel entsteht per Argon2id
+aus dem Passwort. Lesbar bleiben nur Zeitpunkt, Größe und Anzahl der Dokumente.
+Auf dem Server liegt der abgeleitete Schlüssel in `/data/onedrive.json`, damit die
+Sicherung von selbst läuft. **Auf einem neuen Server braucht es das Passwort –
+ohne es ist die Sicherung verloren**, also getrennt aufbewahren. Beim Einschalten,
+Ändern oder Ausschalten lädt die nächste Sicherung wieder ein Komplettarchiv hoch;
+ältere (auch unverschlüsselte) Sicherungen bleiben, bis sie der eingestellten
+Anzahl nach gelöscht werden.
 
 „Wiederherstellen …“ listet die Sicherungen auf und spielt eine davon ein, mit
 derselben Prüfung wie beim Archiv oben. Auf einem neuen Server genügt es, Büro
-wieder mit OneDrive zu verbinden. Die Dateien in OneDrive sind nicht als tar-Backup
-einspielbar, dafür weiterhin „Backup herunterladen“ benutzen.
+wieder mit OneDrive zu verbinden. Die einzelnen Archive aus OneDrive
+lassen sich nicht über „Aus Backup wiederherstellen“ einspielen; ein eigenständiges
+Archiv liefert „Backup herunterladen“.
 
 ## Desktop-Client
 

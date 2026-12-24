@@ -4,16 +4,26 @@
 //! Automatische Sicherung nach OneDrive (Microsoft Graph) und
 //! Wiederherstellung von dort.
 //!
-//! Büro bekommt nur Zugriff auf seinen App-Ordner. Darin liegen:
+//! Büro bekommt nur Zugriff auf seinen App-Ordner. Unter `sicherungen/` liegen:
 //!
-//! - `files/<sha256>` – jede Originaldatei genau einmal
-//! - `sicherungen/buero-<Zeit>.tar.gz` – Datenbank, `secret.key`, Vorschaubilder
-//! - `sicherungen/buero-<Zeit>.json` – Verzeichnis dazu mit allen Dateien;
-//!   kommt zuletzt, erst damit gilt eine Sicherung als vollständig
+//! - `dateien-<Runde>-<Nr>.tar` – Archive mit Originaldateien (`files/ab/<sha256>`),
+//!   dazu je ein Verzeichnis `.json`
+//! - `buero-<Zeit>.tar.gz` – Datenbank, `secret.key`, Vorschaubilder
+//! - `buero-<Zeit>.json` – Verzeichnis der Sicherung: Dateien und die Archive, in
+//!   denen sie stecken; kommt zuletzt, erst damit gilt eine Sicherung als vollständig
 //!
-//! Hochgeladen werden also nur neue Dateien und der Stand der Datenbank. Alte
-//! Sicherungen werden nach der eingestellten Anzahl gelöscht, Dateien erst, wenn
-//! keine Sicherung sie mehr nennt.
+//! Eine Runde beginnt mit einem Komplettarchiv aller Dateien (ab `MAX_PACK` in
+//! mehreren Teilen); danach kommt je Sicherung nur ein Archiv mit den neuen
+//! Dateien dazu. Nach `ROUND_DAYS` beginnt eine neue Runde. Alte Sicherungen
+//! werden nach der eingestellten Anzahl gelöscht, Archive erst, wenn keine
+//! Sicherung sie mehr braucht.
+//!
+//! Die Archive entstehen beim Hochladen: Größe und Aufbau stehen vorher fest, weil
+//! sich Originaldateien nie ändern. Auf dem Server braucht es keinen Platz dafür.
+//!
+//! Auf Wunsch sind Archive und Dateilisten verschlüsselt (siehe `crypt`). Offen
+//! lesbar bleiben Zeitpunkt, Anzahl der Dokumente und Größe. Mit dem Passwort
+//! wechselt auch die Runde, damit alle Archive einer Sicherung denselben Schlüssel haben.
 //!
 //! Einstellungen und Zugang stehen in `onedrive.json` im Datenverzeichnis statt
 //! in der Datenbank: So bleibt der Zugang aus den Backups heraus und eine
@@ -22,9 +32,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{StreamExt, TryStreamExt};
 use reqwest::{header, Method, RequestBuilder, Response, StatusCode};
@@ -32,25 +44,33 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use shared::{OneDriveBackup, OneDriveLogin, OneDriveSettingsInput, OneDriveStatus};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
+use tokio_util::io::{StreamReader, SyncIoBridge};
 
 use crate::api::backup;
+use crate::crypt::{self, Key};
 use crate::state::AppState;
 use crate::util::now;
 
 const SETTINGS_FILE: &str = "onedrive.json";
 const FORMAT: &str = "buero-onedrive";
-const FORMAT_VERSION: u64 = 1;
-const FILES: &str = "files";
+/// Version 1 legte jede Datei einzeln unter `files/` ab
+const FORMAT_VERSION: u64 = 2;
+const OLD_FILES: &str = "files";
 const SETS: &str = "sicherungen";
 /// Größe der Stücke beim Hochladen (Graph verlangt Vielfache von 320 KiB)
 const FRAGMENT: usize = 32 * 320 * 1024;
 /// Bis zu dieser Größe geht eine Datei in einer einzigen Anfrage
 const SIMPLE_MAX: u64 = 4 * 1024 * 1024;
 const PARALLEL: usize = 4;
+const MIN_PASSWORD: usize = 10;
+/// Größere Komplettarchive aufteilen: Bricht die Übertragung ab, sind nur fertige Teile gesichert
+const MAX_PACK: u64 = 4 * 1024 * 1024 * 1024;
+/// So lange kommen nur Ergänzungen dazu, dann ein neues Komplettarchiv
+const ROUND_DAYS: i64 = 30;
 const ATTEMPTS: u32 = 6;
-/// Verwaiste Dateien erst nach dieser Zeit löschen: Sie könnten zu einer noch
-/// laufenden Sicherung einer anderen Installation gehören
+/// Archive ohne Verzeichnis erst nach dieser Zeit löschen: Sie könnten zu einer
+/// noch laufenden Sicherung einer anderen Installation gehören
 const ORPHAN_AGE: i64 = 2 * 86400;
 const NOT_CONNECTED: &str = "Nicht mit OneDrive verbunden";
 
@@ -75,6 +95,19 @@ struct Settings {
     last_error: String,
     /// Seit wann es ununterbrochen nicht klappt
     error_since: Option<i64>,
+    /// Laufende Runde (Teil der Archivnamen) und ihr Beginn
+    round: String,
+    round_start: i64,
+    /// Schlüssel für neue Sicherungen (`None`: unverschlüsselt)
+    key: Option<Key>,
+    /// Frühere Schlüssel, damit ältere Sicherungen einspielbar bleiben
+    old_keys: Vec<Key>,
+}
+
+impl Settings {
+    fn keys(&self) -> Vec<Key> {
+        self.key.iter().chain(&self.old_keys).cloned().collect()
+    }
 }
 
 impl Default for Settings {
@@ -93,6 +126,10 @@ impl Default for Settings {
             last_result: String::new(),
             last_error: String::new(),
             error_since: None,
+            round: String::new(),
+            round_start: 0,
+            key: None,
+            old_keys: Vec::new(),
         }
     }
 }
@@ -191,6 +228,7 @@ pub async fn status(st: &AppState) -> Result<OneDriveStatus> {
         weekly: s.weekly,
         hour: s.hour,
         keep: s.keep,
+        encrypted: s.key.is_some(),
         last_success: s.last_success,
         last_result: s.last_result,
         last_error: s.last_error,
@@ -215,7 +253,18 @@ pub async fn configure(st: &AppState, i: OneDriveSettingsInput) -> Result<()> {
     if i.keep.is_some_and(|k| !(1..=365).contains(&k)) {
         bail!("Es lassen sich 1 bis 365 Sicherungen aufbewahren");
     }
+    let key = match i.password {
+        Some(p) if p.is_empty() => Some(None),
+        Some(p) if p.chars().count() < MIN_PASSWORD => bail!("Das Passwort braucht mindestens {MIN_PASSWORD} Zeichen"),
+        Some(p) => Some(Some(tokio::task::spawn_blocking(move || Key::new(&p)).await??)),
+        None => None,
+    };
     update(st, |s| {
+        if let Some(k) = key {
+            s.old_keys.extend(std::mem::replace(&mut s.key, k));
+            // Neues Komplettarchiv mit dem neuen Schlüssel
+            s.round.clear();
+        }
         let id = client_id.unwrap_or_else(|| s.client_id.clone());
         let business = i.business.unwrap_or(s.business);
         if id != s.client_id || business != s.business {
@@ -496,6 +545,17 @@ impl Graph {
         Ok(())
     }
 
+    async fn delete_folder(&self, name: &str) -> Result<()> {
+        let Some(r) = self.send(Method::GET, &self.path(name, "?$select=id"), |b| b).await? else { return Ok(()) };
+        let v: Value = r.json().await.map_err(net_error)?;
+        self.delete(v["id"].as_str().context("Unerwartete Antwort von OneDrive")?).await
+    }
+
+    async fn json<T: serde::de::DeserializeOwned>(&self, item: &Item) -> Result<T> {
+        let b = self.get(&item.id).await?.bytes().await.map_err(net_error)?;
+        serde_json::from_slice(&b).context("Ein Verzeichnis in OneDrive ist nicht lesbar")
+    }
+
     async fn get(&self, id: &str) -> Result<Response> {
         let url = format!("{}/me/drive/items/{id}/content", self.st.config.onedrive_graph_url);
         self.send(Method::GET, &url, |b| b.timeout(Duration::from_secs(6 * 3600))).await?.context("Datei fehlt in OneDrive")
@@ -527,26 +587,22 @@ impl Graph {
     }
 
     async fn upload_bytes(&self, rel: &str, data: Vec<u8>) -> Result<()> {
-        if data.len() as u64 > SIMPLE_MAX {
-            let tmp = self.st.storage.tmp_dir().join(format!("onedrive-{:016x}", rand::random::<u64>()));
-            tokio::fs::write(&tmp, &data).await?;
-            let res = self.upload(rel, &tmp).await;
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return res;
-        }
-        let data = bytes_of(data);
-        self.send(Method::PUT, &self.path(rel, ":/content"), |b| {
-            b.header(header::CONTENT_TYPE, "application/octet-stream").body(data.clone())
-        })
-        .await?
-        .context("App-Ordner in OneDrive nicht gefunden")?;
-        Ok(())
+        self.upload(rel, Source::bytes(data), |_| {}).await
     }
 
-    async fn upload(&self, rel: &str, path: &Path) -> Result<()> {
-        let size = tokio::fs::metadata(path).await?.len();
+    /// Hochladen; `progress` bekommt die bisher übertragenen Bytes
+    async fn upload(&self, rel: &str, source: Source, progress: impl Fn(u64)) -> Result<()> {
+        let source = Arc::new(source);
+        let size = source.size;
         if size <= SIMPLE_MAX {
-            return Box::pin(self.upload_bytes(rel, tokio::fs::read(path).await?)).await;
+            let data = bytes_of(read_source(&source, 0, size as usize).await?);
+            self.send(Method::PUT, &self.path(rel, ":/content"), |b| {
+                b.header(header::CONTENT_TYPE, "application/octet-stream").body(data.clone())
+            })
+            .await?
+            .context("App-Ordner in OneDrive nicht gefunden")?;
+            progress(size);
+            return Ok(());
         }
         let body = json!({ "item": { "@microsoft.graph.conflictBehavior": "replace" } });
         let r = self
@@ -556,32 +612,33 @@ impl Graph {
         let session: Value = r.json().await.map_err(net_error)?;
         // Diese Adresse trägt ihren Zugang selbst; ein Authorization-Header wäre falsch
         let url = session["uploadUrl"].as_str().context("OneDrive hat keine Upload-Adresse geliefert")?;
-        let res = self.upload_fragments(url, path, size).await;
+        let res = self.upload_fragments(url, &source, progress).await;
         if res.is_err() {
             let _ = self.st.http.delete(url).timeout(Duration::from_secs(30)).send().await;
         }
         res
     }
 
-    async fn upload_fragments(&self, url: &str, path: &Path, size: u64) -> Result<()> {
-        use tokio::io::AsyncSeekExt;
-        let mut file = tokio::fs::File::open(path).await?;
+    async fn upload_fragments(&self, url: &str, source: &Arc<Source>, progress: impl Fn(u64)) -> Result<()> {
+        let size = source.size;
         let mut pos = 0u64;
         let mut n = 0;
         while pos < size {
-            let len = FRAGMENT.min((size - pos) as usize);
-            let mut buf = vec![0; len];
-            file.seek(std::io::SeekFrom::Start(pos)).await?;
-            file.read_exact(&mut buf).await?;
-            let range = format!("bytes {pos}-{}/{size}", pos + len as u64 - 1);
+            let len = (FRAGMENT as u64).min(size - pos);
+            let buf = read_source(source, pos, len as usize).await?;
+            let range = format!("bytes {pos}-{}/{size}", pos + len - 1);
             let res = self.st.http.put(url).header(header::CONTENT_RANGE, range).body(buf).send().await;
             n += 1;
             match res {
                 // 201/200: Datei fertig, 202: nächstes Stück
-                Ok(r) if matches!(r.status(), StatusCode::OK | StatusCode::CREATED) => return Ok(()),
+                Ok(r) if matches!(r.status(), StatusCode::OK | StatusCode::CREATED) => {
+                    progress(size);
+                    return Ok(());
+                }
                 Ok(r) if r.status().is_success() => {
-                    pos += len as u64;
+                    pos += len;
                     n = 0;
+                    progress(pos);
                     continue;
                 }
                 Ok(r) if r.status() == StatusCode::NOT_FOUND => bail!("OneDrive hat den Upload abgebrochen"),
@@ -602,6 +659,102 @@ impl Graph {
         }
         bail!("OneDrive hat den Upload nicht abgeschlossen")
     }
+}
+
+enum Part {
+    Bytes(Vec<u8>),
+    File(PathBuf),
+    /// Verschlüsselte Blöcke eines anderen Inhalts
+    Sealed(Box<Source>, crypt::FileKey),
+}
+
+/// Inhalt zum Hochladen, an jeder Stelle lesbar: Datei, Bytes oder ein tar-Archiv,
+/// das es so nirgends auf der Platte gibt
+#[derive(Default)]
+struct Source {
+    /// Anfang und Inhalt der Abschnitte, lückenlos hintereinander
+    parts: Vec<(u64, Part)>,
+    size: u64,
+}
+
+impl Source {
+    fn bytes(data: Vec<u8>) -> Source {
+        let mut s = Source::default();
+        s.push(data.len() as u64, Part::Bytes(data));
+        s
+    }
+
+    fn file(path: &Path) -> std::io::Result<Source> {
+        let mut s = Source::default();
+        s.push(std::fs::metadata(path)?.len(), Part::File(path.into()));
+        Ok(s)
+    }
+
+    /// tar-Archiv mit `files/ab/<sha>` wie im Datenverzeichnis
+    fn tar(files: &[PackFile]) -> Result<Source> {
+        let mut s = Source::default();
+        for f in files {
+            let mut h = tar::Header::new_gnu();
+            h.set_path(format!("files/{}/{}", &f.sha[..2], f.sha))?;
+            h.set_size(f.size);
+            h.set_mode(0o644);
+            h.set_mtime(0);
+            h.set_cksum();
+            s.push(512, Part::Bytes(h.as_bytes().to_vec()));
+            s.push(f.size, Part::File(f.path.clone()));
+            let pad = f.size.next_multiple_of(512) - f.size;
+            s.push(pad, Part::Bytes(vec![0; pad as usize]));
+        }
+        s.push(1024, Part::Bytes(vec![0; 1024]));
+        Ok(s)
+    }
+
+    fn sealed(self, key: Option<&Key>) -> Result<Source> {
+        let Some(key) = key else { return Ok(self) };
+        let (header, file_key) = key.begin()?;
+        let mut s = Source::bytes(header);
+        s.push(crypt::sealed_size(self.size), Part::Sealed(Box::new(self), file_key));
+        Ok(s)
+    }
+
+    fn push(&mut self, len: u64, part: Part) {
+        if len > 0 {
+            self.parts.push((self.size, part));
+            self.size += len;
+        }
+    }
+
+    fn read(&self, mut pos: u64, len: usize) -> std::io::Result<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut out = vec![0; len];
+        let mut done = 0;
+        let mut i = self.parts.partition_point(|(start, _)| *start <= pos).saturating_sub(1);
+        while done < len {
+            let (start, part) = &self.parts[i];
+            let end = self.parts.get(i + 1).map_or(self.size, |p| p.0);
+            let n = (len - done).min((end - pos) as usize);
+            let buf = &mut out[done..done + n];
+            let offset = pos - start;
+            match part {
+                Part::Bytes(b) => buf.copy_from_slice(&b[offset as usize..offset as usize + n]),
+                Part::File(p) => {
+                    let mut f = std::fs::File::open(p)?;
+                    f.seek(SeekFrom::Start(offset))?;
+                    f.read_exact(buf)?;
+                }
+                Part::Sealed(s, key) => key.read_at(offset, buf, s.size, |p, n| s.read(p, n))?,
+            }
+            done += n;
+            pos += n as u64;
+            i += 1;
+        }
+        Ok(out)
+    }
+}
+
+async fn read_source(s: &Arc<Source>, pos: u64, len: usize) -> Result<Vec<u8>> {
+    let s = s.clone();
+    Ok(tokio::task::spawn_blocking(move || s.read(pos, len)).await??)
 }
 
 fn bytes_of(v: Vec<u8>) -> axum::body::Bytes {
@@ -647,8 +800,90 @@ struct Manifest {
     app_version: String,
     created_at: i64,
     documents: i64,
-    /// SHA-256 und Größe aller Originaldateien
+    /// Größe aller Originaldateien zusammen
+    #[serde(default)]
+    size: u64,
+    /// SHA-256 und Größe aller Originaldateien (leer, wenn verschlüsselt)
     files: Vec<(String, u64)>,
+    /// Verschlüsselte Fassung von `files` (Base64)
+    #[serde(default)]
+    sealed: Option<String>,
+    /// Archive (ohne Endung), in denen sie stecken
+    #[serde(default)]
+    packs: Vec<String>,
+}
+
+/// Verzeichnis eines Archivs mit Originaldateien (`.json`)
+#[derive(Debug, Serialize, Deserialize)]
+struct PackIndex {
+    instance: String,
+    /// Größe des Archivs
+    size: u64,
+    files: Vec<String>,
+    /// Verschlüsselte Fassung von `files` (Base64)
+    #[serde(default)]
+    sealed: Option<String>,
+}
+
+fn seal_list<T: Serialize>(key: Option<&Key>, list: Vec<T>) -> Result<(Vec<T>, Option<String>)> {
+    match key {
+        Some(k) => Ok((Vec::new(), Some(BASE64.encode(k.seal(&serde_json::to_vec(&list)?)?)))),
+        None => Ok((list, None)),
+    }
+}
+
+fn open_list<T: serde::de::DeserializeOwned>(keys: &[Key], list: Vec<T>, sealed: Option<&str>) -> Result<Vec<T>> {
+    match sealed {
+        Some(s) => Ok(serde_json::from_slice(&crypt::open(keys, &BASE64.decode(s)?)?)?),
+        None => Ok(list),
+    }
+}
+
+impl Manifest {
+    /// Verschlüsselt, ohne dass einer der Schlüssel passt?
+    fn locked(&self, keys: &[Key]) -> bool {
+        let header = self.sealed.as_ref().and_then(|s| BASE64.decode(s).ok());
+        self.sealed.is_some() && !header.is_some_and(|h| matches!(crypt::find(keys, &h), Ok(Some(_))))
+    }
+}
+
+struct PackFile {
+    sha: String,
+    path: PathBuf,
+    size: u64,
+}
+
+/// Feste Links auf Dateien im `tmp`-Ordner: So bleiben sie lesbar, auch wenn ein
+/// Dokument während der Sicherung gelöscht wird.
+struct Links(Vec<PathBuf>);
+
+impl Drop for Links {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Auf Archive von höchstens `max` Bytes verteilen (größere Dateien allein)
+fn split_packs(files: Vec<PackFile>, max: u64) -> Vec<Vec<PackFile>> {
+    let mut out: Vec<Vec<PackFile>> = Vec::new();
+    let mut sum = 0;
+    for f in files {
+        if out.is_empty() || sum + f.size > max {
+            out.push(Vec::new());
+            sum = 0;
+        }
+        sum += f.size;
+        out.last_mut().unwrap().push(f);
+    }
+    out
+}
+
+/// Zeitstempel für Namen in OneDrive (deutsche Zeit)
+fn stamp(ts: i64) -> String {
+    let (date, time) = crate::blink::local_date_time(ts);
+    format!("{date}-{}", time.replace(':', ""))
 }
 
 fn is_sha(s: &str) -> bool {
@@ -725,9 +960,38 @@ async fn backup_with(st: &AppState, busy: &Busy, g: &Graph, archive: &Path) -> R
     }
 
     busy.phase("Dateien vergleichen");
-    let remote = g.list(FILES).await?;
+    let mut own = load(st).await?;
+    if own.round.is_empty() || created_at - own.round_start >= ROUND_DAYS * 86400 {
+        // Gleich merken: Nach einem Abbruch geht es in derselben Runde weiter
+        own = update(st, |s| {
+            s.round = stamp(created_at);
+            s.round_start = created_at;
+        })
+        .await?;
+    }
+    let prefix = format!("dateien-{}-", own.round);
+    let sets = g.list(SETS).await?;
+    // Was schon in Archiven dieser Runde steckt
+    let mut held: HashMap<String, String> = HashMap::new();
+    let mut number = 0;
+    for name in sets.keys().filter_map(|n| n.strip_suffix(".tar")).filter(|n| n.starts_with(&prefix)) {
+        number = number.max(name[prefix.len()..].parse::<u32>().unwrap_or(0));
+        let Some(item) = sets.get(&format!("{name}.json")) else { continue };
+        let index: PackIndex = g.json(item).await?;
+        if sets[&format!("{name}.tar")].size == index.size {
+            // Nicht lesbar: Dateien lieber noch einmal hochladen
+            match open_list(&own.keys(), index.files, index.sealed.as_deref()) {
+                Ok(files) => held.extend(files.into_iter().map(|f| (f, name.to_string()))),
+                Err(e) => tracing::warn!("OneDrive: Archiv {name}: {e:#}"),
+            }
+        }
+    }
+    let full = held.is_empty();
+
     let mut files = Vec::new();
+    let mut packs = HashSet::new();
     let mut todo = Vec::new();
+    let mut links = Links(Vec::new());
     let mut missing = 0;
     for sha in shas.into_iter().filter(|s| is_sha(s)) {
         let path = st.storage.file_path(&sha);
@@ -736,48 +1000,56 @@ async fn backup_with(st: &AppState, busy: &Busy, g: &Graph, archive: &Path) -> R
             missing += 1;
             continue;
         };
-        if remote.get(&sha).map(|r| r.size) != Some(m.len()) {
-            todo.push((sha.clone(), path, m.len()));
+        files.push((sha.clone(), m.len()));
+        if let Some(pack) = held.get(&sha) {
+            packs.insert(pack.clone());
+            continue;
         }
-        files.push((sha, m.len()));
+        let link = st.storage.tmp_dir().join(format!("onedrive-{:016x}", rand::random::<u64>()));
+        let path = if tokio::fs::hard_link(&path, &link).await.is_ok() {
+            links.0.push(link.clone());
+            link
+        } else {
+            path
+        };
+        todo.push(PackFile { sha, path, size: m.len() });
     }
-    let bytes: u64 = todo.iter().map(|t| t.2).sum();
+    let bytes: u64 = todo.iter().map(|t| t.size).sum();
     let count = todo.len();
-    let mut gone = HashSet::new();
-    let (mut done, mut sent) = (0, 0);
-    let mut uploads = futures_util::stream::iter(todo.into_iter().map(|(sha, path, size)| async move {
-        let r = g.upload(&format!("{FILES}/{sha}"), &path).await;
-        // Während der Sicherung gelöscht
-        if r.is_err() && !tokio::fs::try_exists(&path).await.unwrap_or(true) {
-            return Ok((sha, size, true));
-        }
-        r.map(|_| (sha, size, false))
-    }))
-    .buffer_unordered(PARALLEL);
-    while let Some((sha, size, deleted)) = uploads.try_next().await? {
-        done += 1;
-        sent += size;
-        if deleted {
-            gone.insert(sha);
-        }
-        busy.phase(format!("{done} von {count} Dateien ({} von {})", mb(sent), mb(bytes)));
+    let mut sent = 0;
+    for part in split_packs(todo, MAX_PACK) {
+        number += 1;
+        let name = format!("{prefix}{number:03}");
+        let source = Source::tar(&part)?.sealed(own.key.as_ref())?;
+        let size = source.size;
+        let what = if full { "Komplettarchiv" } else { "Neue Dateien" };
+        g.upload(&format!("{SETS}/{name}.tar"), source, |n| busy.phase(format!("{what}: {} von {}", mb(sent + n), mb(bytes)))).await?;
+        let (files, sealed) = seal_list(own.key.as_ref(), part.iter().map(|f| f.sha.clone()).collect())?;
+        let index = PackIndex { instance: own.instance.clone(), size, files, sealed };
+        g.upload_bytes(&format!("{SETS}/{name}.json"), serde_json::to_vec(&index)?).await?;
+        sent += part.iter().map(|f| f.size).sum::<u64>();
+        packs.insert(name);
     }
-    drop(uploads);
-    missing += gone.len();
-    files.retain(|(s, _)| !gone.contains(s));
+    drop(links);
 
     busy.phase("Datenbank hochladen");
-    let (date, time) = crate::blink::local_date_time(created_at);
-    let name = format!("buero-{date}-{}", time.replace(':', ""));
-    g.upload(&format!("{SETS}/{name}.tar.gz"), archive).await?;
+    let name = format!("buero-{}", stamp(created_at));
+    g.upload(&format!("{SETS}/{name}.tar.gz"), Source::file(archive)?.sealed(own.key.as_ref())?, |_| {}).await?;
+    let mut packs: Vec<String> = packs.into_iter().collect();
+    packs.sort();
+    let size = files.iter().map(|f| f.1).sum();
+    let (files, sealed) = seal_list(own.key.as_ref(), files)?;
     let manifest = Manifest {
         format: FORMAT.into(),
         format_version: FORMAT_VERSION,
-        instance: g.settings.instance.clone(),
+        instance: own.instance,
         app_version: crate::api::server_version().to_string(),
         created_at,
         documents,
+        size,
         files,
+        sealed,
+        packs,
     };
     g.upload_bytes(&format!("{SETS}/{name}.json"), serde_json::to_vec(&manifest)?).await?;
 
@@ -786,7 +1058,8 @@ async fn backup_with(st: &AppState, busy: &Busy, g: &Graph, archive: &Path) -> R
     if let Err(e) = clean_up(st, g).await {
         tracing::warn!("OneDrive: Aufräumen fehlgeschlagen: {e:#}");
     }
-    let mut text = format!("{documents} Dokumente, {count} neue Dateien ({})", mb(bytes));
+    let what = if full { "Komplettarchiv mit" } else { "Ergänzung mit" };
+    let mut text = format!("{documents} Dokumente, {what} {count} Dateien ({})", mb(bytes));
     if missing > 0 {
         text.push_str(&format!(", {missing} Dateien fehlten auf dem Server"));
     }
@@ -798,52 +1071,69 @@ fn mb(b: u64) -> String {
 }
 
 async fn read_manifest(g: &Graph, item: &Item) -> Result<Manifest> {
-    let b = g.get(&item.id).await?.bytes().await.map_err(net_error)?;
-    let m: Manifest = serde_json::from_slice(&b).context("Verzeichnis der Sicherung ist nicht lesbar")?;
+    let m: Manifest = g.json(item).await?;
     if m.format != FORMAT || m.format_version > FORMAT_VERSION {
         bail!("Die Sicherung stammt von einer neueren Büro-Version");
     }
     Ok(m)
 }
 
-/// Eigene Sicherungen über der gewünschten Anzahl löschen, danach Dateien, die
-/// keine Sicherung mehr nennt. Lässt sich ein Verzeichnis nicht lesen, bleiben
-/// alle Dateien liegen.
+/// Eigene Sicherungen über der gewünschten Anzahl löschen, danach eigene Archive,
+/// die keine Sicherung mehr nennt. Lässt sich ein Verzeichnis nicht lesen, bleibt
+/// alles liegen.
 async fn clean_up(st: &AppState, g: &Graph) -> Result<()> {
-    let keep = load(st).await?.keep.max(1) as usize;
+    let own = load(st).await?;
+    let keep = own.keep.max(1) as usize;
     let sets = g.list(SETS).await?;
     let mut all = Vec::new();
-    for (name, item) in sets.iter().filter(|(n, _)| n.ends_with(".json")) {
-        all.push((name.trim_end_matches(".json").to_string(), item, read_manifest(g, item).await?));
+    for (name, item) in &sets {
+        if let Some(name) = name.strip_suffix(".json").filter(|n| n.starts_with("buero-")) {
+            all.push((name, read_manifest(g, item).await?));
+        }
     }
-    all.sort_by_key(|(_, _, m)| std::cmp::Reverse(m.created_at));
-    let mut used: HashSet<String> = HashSet::new();
-    let mut own = 0;
-    for (name, item, m) in &all {
-        if m.instance == g.settings.instance {
-            own += 1;
-            if own > keep {
-                // Verzeichnis zuerst: Ohne es gilt die Sicherung nicht mehr
-                g.delete(&item.id).await?;
-                if let Some(t) = sets.get(&format!("{name}.tar.gz")) {
-                    g.delete(&t.id).await?;
-                }
+    all.sort_by_key(|(_, m)| std::cmp::Reverse(m.created_at));
+    // Verzeichnis zuerst: Ohne es gilt die Sicherung bzw. das Archiv nicht mehr
+    let remove = |name: String, ext: &'static str| {
+        let ids: Vec<String> = [".json", ext].iter().filter_map(|e| Some(sets.get(&format!("{name}{e}"))?.id.clone())).collect();
+        async move {
+            for id in ids {
+                g.delete(&id).await?;
+            }
+            anyhow::Ok(())
+        }
+    };
+    let mut used: HashSet<&str> = HashSet::new();
+    let mut count = 0;
+    let mut foreign_old = false;
+    for (name, m) in &all {
+        if m.instance == own.instance {
+            count += 1;
+            // Sicherungen im alten Aufbau (Dateien einzeln) ersetzt die neue
+            if count > keep || m.format_version < 2 {
+                remove(name.to_string(), ".tar.gz").await?;
                 continue;
             }
         }
-        used.extend(m.files.iter().map(|(s, _)| s.clone()));
+        foreign_old |= m.format_version < 2;
+        used.extend(m.packs.iter().map(String::as_str));
+    }
+    let round = format!("dateien-{}-", own.round);
+    for (file, item) in &sets {
+        let Some(name) = file.strip_suffix(".json").filter(|n| n.starts_with("dateien-")) else { continue };
+        // Archive der laufenden Runde braucht die nächste Sicherung noch
+        if !used.contains(name) && !name.starts_with(&round) && g.json::<PackIndex>(item).await?.instance == own.instance {
+            remove(name.to_string(), ".tar").await?;
+        }
     }
     // Reste abgebrochener Sicherungen
-    let old = now() - ORPHAN_AGE;
-    for (name, item) in &sets {
-        if name.strip_suffix(".tar.gz").is_some_and(|n| !sets.contains_key(&format!("{n}.json"))) && item.modified < old {
+    for (file, item) in &sets {
+        let Some(name) = file.strip_suffix(".tar.gz").or(file.strip_suffix(".tar")) else { continue };
+        if !sets.contains_key(&format!("{name}.json")) && item.modified < now() - ORPHAN_AGE {
             g.delete(&item.id).await?;
         }
     }
-    for (name, item) in g.list(FILES).await? {
-        if is_sha(&name) && !used.contains(&name) && item.modified < old {
-            g.delete(&item.id).await?;
-        }
+    if !foreign_old {
+        g.delete_folder(OLD_FILES).await?;
     }
     Ok(())
 }
@@ -856,17 +1146,22 @@ pub async fn backups(st: &AppState) -> Result<Vec<OneDriveBackup>> {
     let sizes: HashMap<String, u64> = sets.iter().map(|(n, i)| (n.clone(), i.size)).collect();
     let sizes = &sizes;
     let mut out: Vec<OneDriveBackup> =
-        futures_util::stream::iter(sets.into_iter().filter(|(n, _)| n.ends_with(".json")).map(|(n, item)| async move {
+        futures_util::stream::iter(sets.into_iter().filter(|(n, _)| n.starts_with("buero-") && n.ends_with(".json")).map(|(n, item)| async move {
             let name = n.trim_end_matches(".json").to_string();
             let archive = *sizes.get(&format!("{name}.tar.gz"))?;
             // Nicht lesbare Verzeichnisse nicht anbieten
             let m = read_manifest(g, &item).await.map_err(|e| tracing::warn!("OneDrive: {n}: {e:#}")).ok()?;
+            if m.format_version < 2 {
+                return None;
+            }
             Some(OneDriveBackup {
                 name,
                 created_at: m.created_at,
                 documents: m.documents,
-                size: archive + m.files.iter().map(|f| f.1).sum::<u64>(),
+                size: archive + m.size,
                 own: m.instance == g.settings.instance,
+                encrypted: m.sealed.is_some(),
+                locked: m.locked(&g.settings.keys()),
             })
         }))
         .buffer_unordered(PARALLEL)
@@ -881,11 +1176,26 @@ pub async fn backups(st: &AppState) -> Result<Vec<OneDriveBackup>> {
 // Wiederherstellung
 
 /// Sicherung im Hintergrund holen und prüfen; danach startet der Server neu.
-pub async fn start_restore(st: &AppState, name: String) -> Result<()> {
+pub async fn start_restore(st: &AppState, name: String, password: Option<String>) -> Result<()> {
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         bail!("Ungültiger Name der Sicherung");
     }
     let busy = Busy::start("restore", "Wiederherstellung aus OneDrive")?;
+    // Passwort gleich prüfen, damit die Meldung sofort kommt
+    let g = Graph::open(st).await?;
+    let sets = g.list(SETS).await?;
+    let index = sets.get(&format!("{name}.json")).context("Die Sicherung gibt es in OneDrive nicht mehr")?;
+    let mut manifest = read_manifest(&g, index).await?;
+    let mut keys = g.settings.keys();
+    if manifest.locked(&keys) {
+        let Some(p) = password.filter(|p| !p.is_empty()) else { bail!("Diese Sicherung ist verschlüsselt – bitte das Passwort angeben") };
+        let data = BASE64.decode(manifest.sealed.as_deref().unwrap_or_default())?;
+        keys = vec![tokio::task::spawn_blocking(move || Key::for_data(&p, &data)).await??];
+        if crypt::open(&keys, &BASE64.decode(manifest.sealed.as_deref().unwrap_or_default())?).is_err() {
+            bail!("Das Passwort stimmt nicht");
+        }
+    }
+    manifest.files = open_list(&keys, std::mem::take(&mut manifest.files), manifest.sealed.as_deref())?;
     if st.restoring.swap(true, Ordering::SeqCst) {
         bail!("Eine Wiederherstellung läuft bereits");
     }
@@ -893,7 +1203,7 @@ pub async fn start_restore(st: &AppState, name: String) -> Result<()> {
     let st = st.clone();
     tokio::spawn(async move {
         let tmp = st.config.data_dir.join(backup::RESTORE_TMP);
-        match restore_inner(&st, &busy, &name, &tmp).await {
+        match restore_inner(&st, &busy, &g, &sets, manifest, &keys, &name, &tmp).await {
             Ok(()) => {
                 drop(busy);
                 st.restart.cancel();
@@ -909,13 +1219,19 @@ pub async fn start_restore(st: &AppState, name: String) -> Result<()> {
     Ok(())
 }
 
-async fn restore_inner(st: &AppState, busy: &Busy, name: &str, tmp: &Path) -> Result<()> {
-    let g = Graph::open(st).await?;
-    let sets = g.list(SETS).await?;
-    let (Some(index), Some(archive)) = (sets.get(&format!("{name}.json")), sets.get(&format!("{name}.tar.gz"))) else {
-        bail!("Die Sicherung gibt es in OneDrive nicht mehr");
-    };
-    let manifest = read_manifest(&g, index).await?;
+#[allow(clippy::too_many_arguments)]
+async fn restore_inner(
+    st: &AppState,
+    busy: &Busy,
+    g: &Graph,
+    sets: &HashMap<String, Item>,
+    manifest: Manifest,
+    keys: &[Key],
+    name: &str,
+    tmp: &Path,
+) -> Result<()> {
+    let archive = sets.get(&format!("{name}.tar.gz")).context("Die Sicherung ist in OneDrive unvollständig")?;
+    let encrypted = manifest.sealed.is_some();
     let _ = tokio::fs::remove_dir_all(tmp).await;
     tokio::fs::create_dir_all(tmp).await?;
 
@@ -923,48 +1239,136 @@ async fn restore_inner(st: &AppState, busy: &Busy, name: &str, tmp: &Path) -> Re
     let packed = tmp.join("sicherung.tar.gz");
     g.download(&archive.id, &packed).await?;
     let dest = tmp.to_path_buf();
-    let src = packed.clone();
-    tokio::task::spawn_blocking(move || backup::unpack(flate2::read::GzDecoder::new(std::fs::File::open(src)?), &dest)).await??;
+    let (src, k) = (packed.clone(), keys.to_vec());
+    tokio::task::spawn_blocking(move || backup::unpack(flate2::read::GzDecoder::new(maybe_open(std::fs::File::open(src)?, encrypted, &k)?), &dest)).await??;
     tokio::fs::remove_file(&packed).await?;
 
-    let remote = g.list(FILES).await?;
+    // Was unverändert noch auf dem Server liegt, muss nicht übertragen werden
+    busy.phase("Vorhandene Dateien prüfen");
     let count = manifest.files.len();
-    let (g, remote) = (&g, &remote);
-    let mut jobs = futures_util::stream::iter(manifest.files.into_iter().map(|f| f.0).filter(|s| is_sha(s)).map(|sha| async move {
+    let mut wanted: HashSet<String> = futures_util::stream::iter(manifest.files.into_iter().map(|f| f.0).filter(|s| is_sha(s)).map(|sha| async move {
         let dir = tmp.join("files").join(&sha[..2]);
         tokio::fs::create_dir_all(&dir).await?;
-        fetch_file(st, g, remote, &sha, dir.join(&sha)).await
+        anyhow::Ok((!take_local(st, &sha, &dir.join(&sha)).await?).then_some(sha))
     }))
-    .buffer_unordered(PARALLEL);
-    let mut done = 0;
-    while jobs.try_next().await?.is_some() {
-        done += 1;
-        busy.phase(format!("{done} von {count} Dateien"));
+    .buffer_unordered(PARALLEL)
+    .try_filter_map(|x| async move { Ok(x) })
+    .try_collect()
+    .await?;
+
+    for pack in &manifest.packs {
+        if wanted.is_empty() {
+            break;
+        }
+        let (Some(index), Some(archive)) = (sets.get(&format!("{pack}.json")), sets.get(&format!("{pack}.tar"))) else {
+            bail!("Das Archiv {pack}.tar fehlt in OneDrive");
+        };
+        let index: PackIndex = g.json(index).await?;
+        if open_list(keys, index.files, index.sealed.as_deref())?.iter().any(|f| wanted.contains(f)) {
+            busy.phase(format!("{} von {count} Dateien", count - wanted.len()));
+            wanted = fetch_pack(g, busy, archive, encrypted.then_some(keys), wanted, count, tmp).await.with_context(|| format!("Archiv {pack}.tar"))?;
+        }
     }
-    drop(jobs);
+    if !wanted.is_empty() {
+        bail!("{} Dateien fehlen in den Archiven in OneDrive", wanted.len());
+    }
 
     busy.phase("Prüfen");
     backup::finish_prepare(st, tmp).await.map_err(|e| anyhow!(e.message))?;
     Ok(())
 }
 
-/// Eine Originaldatei bereitlegen: vom Server selbst, wenn sie dort (unverändert)
-/// noch liegt, sonst aus OneDrive. Fehlt sie auch dort, zählt die Prüfung sie.
-async fn fetch_file(st: &AppState, g: &Graph, remote: &HashMap<String, Item>, sha: &str, dest: PathBuf) -> Result<()> {
+/// Originaldatei vom Server selbst übernehmen, wenn sie dort unverändert liegt
+async fn take_local(st: &AppState, sha: &str, dest: &Path) -> Result<bool> {
     let local = st.storage.file_path(sha);
-    if hash_file(&local).await.is_ok_and(|h| h == sha) {
-        // Fester Link spart Platz und Zeit; sonst kopieren
-        if tokio::fs::hard_link(&local, &dest).await.is_err() {
-            tokio::fs::copy(&local, &dest).await?;
-        }
-        return Ok(());
+    if !hash_file(&local).await.is_ok_and(|h| h == sha) {
+        return Ok(false);
     }
-    let Some(item) = remote.get(sha) else {
-        tracing::warn!("OneDrive: Datei {sha} fehlt in der Sicherung");
-        return Ok(());
-    };
-    if g.download(&item.id, &dest).await? != sha {
-        bail!("Eine Datei in OneDrive ist beschädigt ({sha})");
+    // Fester Link spart Platz und Zeit; sonst kopieren
+    if tokio::fs::hard_link(&local, dest).await.is_err() {
+        tokio::fs::copy(&local, dest).await?;
+    }
+    Ok(true)
+}
+
+/// Gesuchte Dateien aus einem Archiv holen (ohne es zwischenzuspeichern); liefert,
+/// was danach noch fehlt.
+async fn fetch_pack(
+    g: &Graph,
+    busy: &Busy,
+    archive: &Item,
+    keys: Option<&[Key]>,
+    wanted: HashSet<String>,
+    count: usize,
+    tmp: &Path,
+) -> Result<HashSet<String>> {
+    // Außerhalb des Lesers, damit ein neuer Versuch dort weitermacht
+    let wanted = Arc::new(Mutex::new(wanted));
+    let mut n = 0;
+    loop {
+        n += 1;
+        let body = g.get(&archive.id).await?.bytes_stream().map_err(|e| std::io::Error::other(net_error(e)));
+        let reader = SyncIoBridge::new(StreamReader::new(Box::pin(body)));
+        let (open, dir) = (wanted.clone(), tmp.join("files"));
+        let keys = keys.map(<[Key]>::to_vec);
+        let job = tokio::task::spawn_blocking(move || {
+            let reader = maybe_open(reader, keys.is_some(), keys.as_deref().unwrap_or_default())?;
+            unpack_files(reader, &open, &dir)
+        });
+        let progress = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                busy.phase(format!("{} von {count} Dateien", count - wanted.lock().unwrap().len()));
+            }
+        };
+        let res = tokio::select! {
+            r = job => r?,
+            _ = progress => unreachable!(),
+        };
+        match res {
+            Ok(()) => return Ok(std::mem::take(&mut *wanted.lock().unwrap())),
+            // Verbindung mitten in der Übertragung abgerissen
+            Err(e) if n < 3 && !e.is::<Damaged>() => {
+                tracing::warn!("OneDrive: Archiv wird neu geholt: {e:#}");
+                tokio::time::sleep(backoff(n, None)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn maybe_open<R: std::io::Read + 'static>(r: R, encrypted: bool, keys: &[Key]) -> Result<Box<dyn std::io::Read>> {
+    Ok(if encrypted { Box::new(crypt::Opener::new(r, keys)?) } else { Box::new(r) })
+}
+
+#[derive(Debug)]
+struct Damaged(String);
+
+impl std::fmt::Display for Damaged {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Eine Datei in OneDrive ist beschädigt ({})", self.0)
+    }
+}
+
+impl std::error::Error for Damaged {}
+
+fn unpack_files(reader: impl std::io::Read, wanted: &Mutex<HashSet<String>>, dir: &Path) -> Result<()> {
+    let mut ar = tar::Archive::new(reader);
+    for entry in ar.entries()? {
+        let mut e = entry?;
+        // Nur der Name zählt, das Ziel ergibt sich aus dem Hash
+        let Some(sha) = e.path()?.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
+        if !wanted.lock().unwrap().contains(&sha) {
+            continue;
+        }
+        let dest = dir.join(&sha[..2]).join(&sha);
+        std::io::copy(&mut e, &mut std::fs::File::create(&dest)?)?;
+        let mut h = Sha256::new();
+        std::io::copy(&mut std::fs::File::open(&dest)?, &mut h)?;
+        if hex::encode(h.finalize()) != sha {
+            return Err(Damaged(sha).into());
+        }
+        wanted.lock().unwrap().remove(&sha);
     }
     Ok(())
 }
@@ -1027,7 +1431,6 @@ mod tests {
     use axum::body::{to_bytes, Body};
     use axum::extract::{Request, State};
     use axum::response::{IntoResponse, Response as Reply};
-    use std::sync::Arc;
 
     /// Nachgebaute Microsoft-Dienste: Anmeldung und App-Ordner im Speicher
     #[derive(Default)]
@@ -1111,6 +1514,9 @@ mod tests {
             return f.files[&name].0.clone().into_response();
         }
         let rest = path.strip_prefix("/graph/me/drive/special/approot:/").unwrap();
+        if rest == OLD_FILES {
+            return if f.files.contains_key(OLD_FILES) { reply(200, json!({"id": OLD_FILES})) } else { reply(404, json!({})) };
+        }
         let (name, action) = rest.split_once(":/").unwrap();
         match action {
             "children" => {
@@ -1208,7 +1614,10 @@ mod tests {
             assert_eq!(m.permissions().mode() & 0o777, 0o600);
         }
 
-        // Erste Sicherung: kleine und große (stückweise) Datei, trotz Drosselung und abgelaufenem Schlüssel
+        // Rest des alten Aufbaus (Dateien einzeln); der Ordner steht hier als Eintrag
+        f.lock().unwrap().files.insert(OLD_FILES.into(), (vec![], "2026-01-01T00:00:00Z".into()));
+
+        // Erste Sicherung: Komplettarchiv in Stücken, trotz Drosselung und abgelaufenem Schlüssel
         let small = add_document(&st, "klein.txt", b"klein".to_vec()).await;
         let big: Vec<u8> = (0..FRAGMENT * 2 + 12345).map(|i| (i % 251) as u8).collect();
         add_document(&st, "gross.txt", big.clone()).await;
@@ -1217,30 +1626,40 @@ mod tests {
             f.throttle = 2;
             f.reject = 1;
         }
+        let packs = || -> Vec<String> {
+            let mut v: Vec<String> = f.lock().unwrap().files.keys().filter(|k| k.ends_with(".tar")).cloned().collect();
+            v.sort();
+            v
+        };
         let s = backup_now(&st).await;
         assert_eq!(s.last_error, "");
-        assert!(s.last_result.starts_with("2 Dokumente, 2 neue Dateien"), "{}", s.last_result);
-        assert!(f.lock().unwrap().files.values().any(|(d, _)| *d == big));
-        assert_eq!(f.lock().unwrap().uploads, 4);
+        assert!(s.last_result.starts_with("2 Dokumente, Komplettarchiv mit 2 Dateien"), "{}", s.last_result);
+        // Archiv mit Verzeichnis, Datenbank mit Verzeichnis – der alte Ordner ist weg
+        assert_eq!(f.lock().unwrap().files.len(), 4);
+        let full = packs();
+        assert_eq!(full.len(), 1);
+        let tar_bytes = f.lock().unwrap().files[&full[0]].0.clone();
+        let mut ar = tar::Archive::new(tar_bytes.as_slice());
+        let sizes: Vec<u64> = ar.entries().unwrap().map(|e| e.unwrap().size()).collect();
+        assert_eq!(sizes.iter().sum::<u64>(), big.len() as u64 + 5);
+        // Keine festen Links zurückgelassen
+        assert_eq!(std::fs::read_dir(st.storage.tmp_dir()).unwrap().count(), 0);
 
-        // Zweite: nur Datenbank und Verzeichnis
+        // Nichts Neues: kein weiteres Archiv. Neues Dokument: nur dieses.
         let first = backups(&st).await.unwrap();
         assert_eq!((first.len(), first[0].documents, first[0].own), (1, 2, true));
         backup_now(&st).await;
-        assert_eq!(f.lock().unwrap().uploads, 6);
-        let with_small = backups(&st).await.unwrap()[0].name.clone();
-
-        // Dokument gelöscht: Datei bleibt, solange eine Sicherung sie nennt
-        let sha: String = sqlx::query_scalar("SELECT sha256 FROM documents WHERE id = ?").bind(small).fetch_one(&st.pool).await.unwrap();
-        sqlx::query("DELETE FROM documents WHERE id = ?").bind(small).execute(&st.pool).await.unwrap();
-        st.storage.remove(&sha).await;
-        let remote = format!("{FILES}/{sha}");
+        assert_eq!(packs().len(), 1);
+        add_document(&st, "neu.txt", b"neu".to_vec()).await;
         let s = backup_now(&st).await;
-        assert!(s.last_result.starts_with("1 Dokumente, 0 neue"), "{}", s.last_result);
+        assert!(s.last_result.starts_with("3 Dokumente, Ergänzung mit 1 Dateien"), "{}", s.last_result);
+        assert_eq!(packs().len(), 2);
+        let extra = packs()[1].clone();
+        assert!(f.lock().unwrap().files[&extra].0.len() < 4096);
         let list = backups(&st).await.unwrap();
         assert_eq!(list.len(), 2);
         assert!(!list.iter().any(|b| b.name == first[0].name));
-        assert!(f.lock().unwrap().files.contains_key(&remote));
+        let with_all = list[0].name.clone();
 
         // Voller Speicher: verständliche Meldung, der letzte Erfolg bleibt stehen
         f.lock().unwrap().full = true;
@@ -1249,47 +1668,116 @@ mod tests {
         assert!(s.error_since.is_some() && s.last_success.is_some());
         f.lock().unwrap().full = false;
 
-        // Wiederherstellen: beschädigte Datei fällt auf und ändert nichts
-        let good = f.lock().unwrap().files.insert(remote.clone(), (b"kaput".to_vec(), String::new())).unwrap();
-        start_restore(&st, with_small.clone()).await.unwrap();
+        // Dateien fehlen auf dem Server, das Archiv ist beschädigt: fällt auf und ändert nichts
+        let sha: String = sqlx::query_scalar("SELECT sha256 FROM documents WHERE id = ?").bind(small).fetch_one(&st.pool).await.unwrap();
+        sqlx::query("DELETE FROM documents WHERE id = ?").bind(small).execute(&st.pool).await.unwrap();
+        st.storage.remove(&sha).await;
+        let good = f.lock().unwrap().files[&full[0]].clone();
+        {
+            let mut f = f.lock().unwrap();
+            let d = &mut f.files.get_mut(&full[0]).unwrap().0;
+            let at = d.windows(5).position(|w| w == b"klein").unwrap();
+            d[at] = b'K';
+        }
+        start_restore(&st, with_all.clone(), None).await.unwrap();
         let s = idle(&st).await;
         assert!(s.restore_error.contains("beschädigt"), "{}", s.restore_error);
         assert!(!st.restart.is_cancelled() && !st.restoring.load(Ordering::SeqCst));
         assert!(!st.config.data_dir.join("restore").exists());
-        f.lock().unwrap().files.insert(remote.clone(), good);
+        f.lock().unwrap().files.insert(full[0].clone(), good);
 
-        // Aufräumen: danach nennt keine eigene Sicherung die Datei mehr. Fremde
-        // Sicherungen bleiben samt ihren Dateien liegen.
-        let foreign = "f".repeat(64);
-        let m = json!({"format": FORMAT, "format_version": 1, "instance": "andere", "app_version": "", "created_at": 5, "documents": 1, "files": [[foreign, 1]]});
-        let keep = {
+        // Neue Runde: wieder ein Komplettarchiv. Die alten Archive verschwinden mit
+        // der letzten Sicherung, die sie nennt; fremde bleiben liegen.
+        let before = {
             let mut f = f.lock().unwrap();
-            let old = |d: Vec<u8>| (d, "2026-01-01T00:00:00Z".to_string());
-            f.files.insert(format!("{FILES}/{foreign}"), old(vec![1]));
-            f.files.insert(format!("{SETS}/buero-alt.json"), old(serde_json::to_vec(&m).unwrap()));
-            f.files.insert(format!("{SETS}/buero-alt.tar.gz"), old(vec![1]));
+            let old = |d: Value| (serde_json::to_vec(&d).unwrap(), "2026-01-01T00:00:00Z".to_string());
+            let m = json!({"format": FORMAT, "format_version": 2, "instance": "andere", "app_version": "", "created_at": 5, "documents": 1, "files": [], "packs": []});
+            f.files.insert(format!("{SETS}/buero-alt.json"), old(m));
+            f.files.insert(format!("{SETS}/buero-alt.tar.gz"), old(json!(1)));
+            f.files.insert(format!("{SETS}/dateien-alt-001.json"), old(json!({"instance": "andere", "size": 1, "files": []})));
+            f.files.insert(format!("{SETS}/dateien-alt-001.tar"), old(json!(1)));
             f.files.clone()
         };
-        configure(&st, set(1)).await.unwrap();
+        update(&st, |s| s.round_start -= ROUND_DAYS * 86400).await.unwrap();
+        let s = backup_now(&st).await;
+        assert!(s.last_result.starts_with("2 Dokumente, Komplettarchiv mit 2 Dateien"), "{}", s.last_result);
+        assert_eq!(packs().len(), 4);
         backup_now(&st).await;
+        let left = packs();
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert!(!left.contains(&full[0]) && left.iter().any(|p| p.contains("dateien-alt")));
+        assert!(f.lock().unwrap().files.contains_key(&format!("{SETS}/buero-alt.tar.gz")));
+        f.lock().unwrap().files = before;
+
+        // Verschlüsselt: neues Komplettarchiv, nichts Lesbares darin
+        let pw = |p: &str| OneDriveSettingsInput { password: Some(p.into()), ..Default::default() };
+        assert!(configure(&st, pw("kurz")).await.is_err());
+        configure(&st, pw("ein gutes Passwort")).await.unwrap();
+        configure(&st, set(5)).await.unwrap();
+        let s = backup_now(&st).await;
+        assert!(s.encrypted && s.last_result.contains("Komplettarchiv mit 2 Dateien"), "{s:?}");
+        assert!(backup_now(&st).await.last_result.contains("Ergänzung mit 0 Dateien"));
+        let secret = backups(&st).await.unwrap()[0].clone();
+        assert!(secret.encrypted && !secret.locked && secret.documents == 2);
         {
-            let mut f = f.lock().unwrap();
-            assert!(!f.files.contains_key(&remote));
-            assert!(f.files.contains_key(&format!("{FILES}/{foreign}")));
-            assert!(f.files.contains_key(&format!("{SETS}/buero-alt.tar.gz")));
-            assert_eq!(f.files.keys().filter(|k| k.starts_with(SETS)).count(), 4);
-            f.files = keep;
+            let f = f.lock().unwrap();
+            let neu: String = hex::encode(Sha256::digest(b"neu"));
+            let round = load(&st).await.unwrap().round;
+            let set: Vec<_> = f.files.iter().filter(|(k, _)| k.contains(&round) || k.contains(&secret.name)).collect();
+            assert_eq!(set.len(), 6);
+            for (k, (d, _)) in set {
+                for word in [&b"neu.txt"[..], neu.as_bytes(), b"ustar", b"SQLite"] {
+                    assert!(!d.windows(word.len()).any(|w| w == word), "{k}");
+                }
+            }
         }
 
-        // Wiederherstellen des Stands mit beiden Dokumenten
-        start_restore(&st, with_small).await.unwrap();
+        // Neuer Server ohne Schlüssel: Passwort nötig, ein falsches fällt gleich auf
+        let mine = load(&st).await.unwrap();
+        update(&st, |s| {
+            s.key = None;
+            s.round.clear();
+        })
+        .await
+        .unwrap();
+        assert!(backups(&st).await.unwrap()[0].locked);
+        assert!(start_restore(&st, secret.name.clone(), None).await.unwrap_err().to_string().contains("verschlüsselt"));
+        assert_eq!(start_restore(&st, secret.name.clone(), Some("falsch".into())).await.unwrap_err().to_string(), "Das Passwort stimmt nicht");
+        assert!(!status(&st).await.unwrap().restoring && !st.restoring.load(Ordering::SeqCst));
+        let tmp = st.config.data_dir.join("probe");
+        {
+            // Bis vor den Neustart: alles aus den verschlüsselten Archiven holen
+            let g = Graph::open(&st).await.unwrap();
+            let sets = g.list(SETS).await.unwrap();
+            let m = read_manifest(&g, &sets[&format!("{}.json", secret.name)]).await.unwrap();
+            let key = Key::for_data("ein gutes Passwort", &BASE64.decode(m.sealed.as_ref().unwrap()).unwrap()).unwrap();
+            assert_eq!(Some(&key), mine.key.as_ref());
+            let files: Vec<(String, u64)> = open_list(&[key.clone()], vec![], m.sealed.as_deref()).unwrap();
+            let mut wanted: HashSet<String> = files.into_iter().map(|x| x.0).collect();
+            for sha in &wanted {
+                std::fs::create_dir_all(tmp.join("files").join(&sha[..2])).unwrap();
+            }
+            let busy = Busy::start("restore", "Test").unwrap();
+            for p in &m.packs {
+                wanted = fetch_pack(&g, &busy, &sets[&format!("{p}.tar")], Some(&[key.clone()]), wanted, 2, &tmp).await.unwrap();
+            }
+            assert!(wanted.is_empty());
+            // Vollständige Wiederherstellung samt Datenbank
+            let m = Manifest { files: open_list(&[key.clone()], vec![], m.sealed.as_deref()).unwrap(), ..m };
+            restore_inner(&st, &busy, &g, &sets, m, &[key], &secret.name, &tmp).await.unwrap();
+            assert!(st.config.data_dir.join("restore/buero.db").exists());
+        }
+        std::fs::remove_dir_all(st.config.data_dir.join("restore")).unwrap();
+
+        // Wiederherstellen des Stands mit allen drei Dokumenten
+        start_restore(&st, with_all, None).await.unwrap();
         tokio::time::timeout(Duration::from_secs(20), st.restart.cancelled()).await.unwrap();
         let data = st.config.data_dir.clone();
         st.pool.close().await;
         assert!(backup::apply_pending(&data).await.unwrap());
         let pool = crate::db::connect(&data).await.unwrap();
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM documents").fetch_one(&pool).await.unwrap();
-        assert_eq!(n, 2);
+        assert_eq!(n, 3);
         pool.close().await;
         assert_eq!(std::fs::read(st.storage.file_path(&sha)).unwrap(), b"klein");
         // Verbindung und Einstellungen überstehen die Wiederherstellung
@@ -1316,6 +1804,20 @@ mod tests {
         let failed = Settings { last_error: "x".into(), ..s };
         assert!(!due(&failed, t + 3599));
         assert!(due(&failed, t + 3600));
+    }
+
+    #[test]
+    fn packs() {
+        let file = |size| PackFile { sha: "ab".repeat(32), path: "/nirgends".into(), size };
+        let sizes = |v: Vec<Vec<PackFile>>| v.iter().map(|p| p.iter().map(|f| f.size).collect::<Vec<_>>()).collect::<Vec<_>>();
+        assert_eq!(sizes(split_packs(vec![file(4), file(6), file(1), file(20), file(2)], 10)), [vec![4, 6], vec![1], vec![20], vec![2]]);
+        assert!(split_packs(vec![], 10).is_empty());
+        // Lesen über Abschnittsgrenzen hinweg
+        let mut s = Source::bytes(vec![1, 2, 3]);
+        s.push(0, Part::Bytes(vec![]));
+        s.push(2, Part::Bytes(vec![4, 5]));
+        assert_eq!((s.size, s.read(0, 5).unwrap(), s.read(2, 2).unwrap()), (5, vec![1, 2, 3, 4, 5], vec![3, 4]));
+        assert_eq!(s.read(3, 2).unwrap(), [4, 5]);
     }
 
     #[test]

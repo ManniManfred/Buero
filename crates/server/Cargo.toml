@@ -41,6 +41,7 @@ base64 = "0.22"
 tar = { version = "0.4", default-features = false }
 flate2 = "1"
 argon2 = "0.5"
+ring = "0.17"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "stream", "json"] }
 mail-parser = "0.11"
 async-imap = { version = "0.10", default-features = false, features = ["runtime-tokio"] }

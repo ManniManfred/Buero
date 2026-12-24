@@ -5,7 +5,7 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::{OneDriveBackup, OneDriveLogin, OneDriveSettingsInput, OneDriveStatus};
+use shared::{OneDriveBackup, OneDriveLogin, OneDriveRestoreInput, OneDriveSettingsInput, OneDriveStatus};
 
 use crate::components::settings::wait_and_reload;
 use crate::dialog;
@@ -29,6 +29,9 @@ pub fn OneDriveSection() -> impl IntoView {
     let busy = RwSignal::new(false);
     // Von hier aus gestartet: nach dem Ende neu laden bzw. Fehler melden
     let restoring = RwSignal::new(false);
+    // Formular für das Passwort neuer Sicherungen; Sicherung, deren Passwort gefragt ist
+    let set_password = RwSignal::new(false);
+    let unlock = RwSignal::new(None::<OneDriveBackup>);
 
     let load = move || async move {
         match c.api.get::<OneDriveStatus>("/api/onedrive").await {
@@ -124,7 +127,7 @@ pub fn OneDriveSection() -> impl IntoView {
             busy.set(false);
         });
     };
-    let restore = move |b: OneDriveBackup| {
+    let restore = move |b: OneDriveBackup, password: Option<String>| {
         spawn_local(async move {
             let msg = format!(
                 "Alle Dokumente, Sammlungen, Schlagwörter und Freigaben werden durch den Stand vom {} ({} Dokumente) ersetzt.\n\
@@ -135,8 +138,11 @@ pub fn OneDriveSection() -> impl IntoView {
             if !dialog::confirm("Sicherung einspielen?", msg).ok("Einspielen").danger().ask_ok().await {
                 return;
             }
-            match c.api.send_empty::<()>("POST", &format!("/api/onedrive/backups/{}/restore", b.name), None).await {
-                Ok(()) => restoring.set(true),
+            match c.api.send_empty("POST", &format!("/api/onedrive/backups/{}/restore", b.name), Some(&OneDriveRestoreInput { password })).await {
+                Ok(()) => {
+                    unlock.set(None);
+                    restoring.set(true);
+                }
                 Err(e) => c.notify(e, true),
             }
             load().await;
@@ -224,6 +230,40 @@ pub fn OneDriveSection() -> impl IntoView {
                     </select>
                 </label>
             </div>
+            <div class="onedrive-crypt small">
+                <Icon name="lock" class="sm" />
+                <span class="grow">{if s.encrypted { "Neue Sicherungen werden verschlüsselt" } else { "Sicherungen sind nicht verschlüsselt" }}</span>
+                <button class="link" disabled=working on:click=move |_| set_password.update(|v| *v = !*v)>
+                    {if s.encrypted { "Passwort ändern" } else { "Verschlüsseln …" }}
+                </button>
+                {s.encrypted.then(|| view! {
+                    <button class="link" disabled=working on:click=move |_| {
+                        spawn_local(async move {
+                            let text = "Die nächste Sicherung lädt alle Dateien noch einmal unverschlüsselt hoch. Wer Zugriff auf das Microsoft-Konto hat, kann sie lesen.";
+                            if dialog::confirm("Verschlüsselung ausschalten?", text).ok("Ausschalten").danger().ask_ok().await {
+                                save(OneDriveSettingsInput { password: Some(String::new()), ..Default::default() });
+                            }
+                        });
+                    }>"Ausschalten"</button>
+                })}
+            </div>
+            {move || set_password.get().then(|| view! {
+                <p class="muted small">
+                    "Bewahre das Passwort außerhalb von Büro auf: Ohne es lässt sich die Sicherung auf einem neuen Server nicht einspielen, "
+                    "auch nicht mit fremder Hilfe. Die nächste Sicherung lädt alle Dateien noch einmal hoch. "
+                    "Vorhandene Sicherungen bleiben, wie sie sind, bis sie nach und nach gelöscht werden."
+                </p>
+                <PasswordForm label="Neues Passwort (mindestens 10 Zeichen)".to_string() ok="Verschlüsseln" repeat=true
+                    on_cancel=move |_| set_password.set(false)
+                    on_ok=move |p| {
+                        spawn_local(async move {
+                            match c.api.send::<_, OneDriveStatus>("PATCH", "/api/onedrive", &OneDriveSettingsInput { password: Some(p), ..Default::default() }).await {
+                                Ok(s) => { set_password.set(false); status.set(Some(s)); }
+                                Err(e) => c.notify(e, true),
+                            }
+                        });
+                    } />
+            })}
             <p class="small">
                 {match s.last_success {
                     Some(t) => format!("Letzte Sicherung: {} – {}", format_ts(t), s.last_result),
@@ -241,6 +281,10 @@ pub fn OneDriveSection() -> impl IntoView {
                 <button disabled=move || working || busy.get() on:click=show_backups><Icon name="download" />"Wiederherstellen …"</button>
                 <button class="link" disabled=working on:click=move |_| disconnect(true)>"Trennen"</button>
             </div>
+            {move || unlock.get().map(|b| view! {
+                <PasswordForm label=format!("Passwort der Sicherung vom {}", format_ts(b.created_at)) ok="Weiter" repeat=false
+                    on_cancel=move |_| unlock.set(None) on_ok=move |p| restore(b.clone(), Some(p)) />
+            })}
             {move || backups.get().map(|v| if v.is_empty() {
                 view! { <p class="muted small">"In OneDrive liegen noch keine Sicherungen."</p> }.into_any()
             } else {
@@ -252,9 +296,10 @@ pub fn OneDriveSection() -> impl IntoView {
                                 <li>
                                     <span class="grow">
                                         {format!("{} · {} Dokumente · {}", format_ts(b.created_at), b.documents, format_size(b.size as i64))}
+                                        {b.encrypted.then(|| view! { <span class="muted">" · verschlüsselt"</span> })}
                                         {(!b.own).then(|| view! { <span class="muted">" · andere Installation"</span> })}
                                     </span>
-                                    <button disabled=working on:click=move |_| restore(b2.clone())>"Einspielen"</button>
+                                    <button disabled=working on:click=move |_| if b2.locked { unlock.set(Some(b2.clone())) } else { restore(b2.clone(), None) }>"Einspielen"</button>
                                 </li>
                             }
                         }).collect_view()}
@@ -267,8 +312,9 @@ pub fn OneDriveSection() -> impl IntoView {
     view! {
         <h4>"Automatisch nach OneDrive"</h4>
         <p class="muted small">
-            "Büro sichert in einen eigenen Ordner in OneDrive („Apps“) und lädt jede Datei nur einmal hoch. "
-            "Die Sicherung ist nicht verschlüsselt: Wer Zugriff auf das Microsoft-Konto hat, kann die Dokumente lesen."
+            "Büro sichert in einen eigenen Ordner in OneDrive („Apps“): zuerst alles in einem Archiv, danach nur neue Dateien, "
+            "alle 30 Tage wieder alles. Dafür sollte in OneDrive gut das Doppelte der Dokumentgröße frei sein. "
+            "Ohne Verschlüsselung kann jeder mit Zugriff auf das Microsoft-Konto die Dokumente lesen."
         </p>
         {move || status.with(|s| match s {
             None => view! { <p class="muted small">"Lade …"</p> }.into_any(),
@@ -278,6 +324,46 @@ pub fn OneDriveSection() -> impl IntoView {
                 None => account(s).into_any(),
             },
         })}
+    }
+}
+
+#[component]
+fn PasswordForm(
+    label: String,
+    ok: &'static str,
+    /// Zur Sicherheit zweimal eingeben
+    repeat: bool,
+    #[prop(into)] on_ok: Callback<String>,
+    #[prop(into)] on_cancel: Callback<()>,
+) -> impl IntoView {
+    let c = ctx();
+    let first = RwSignal::new(String::new());
+    let second = RwSignal::new(String::new());
+    view! {
+        <form class="onedrive-password" on:submit=move |ev| {
+            ev.prevent_default();
+            let p = first.get_untracked();
+            if repeat && p != second.get_untracked() {
+                c.notify("Die Passwörter stimmen nicht überein", true);
+            } else if !p.is_empty() {
+                on_ok.run(p);
+            }
+        }>
+            <label>{label}
+                <input type="password" autocomplete="new-password" prop:value=move || first.get()
+                    on:input=move |ev| first.set(event_target_value(&ev)) />
+            </label>
+            {repeat.then(|| view! {
+                <label>"Wiederholen"
+                    <input type="password" autocomplete="new-password" prop:value=move || second.get()
+                        on:input=move |ev| second.set(event_target_value(&ev)) />
+                </label>
+            })}
+            <div class="button-row">
+                <button type="submit" class="primary">{ok}</button>
+                <button type="button" on:click=move |_| on_cancel.run(())>"Abbrechen"</button>
+            </div>
+        </form>
     }
 }
 
