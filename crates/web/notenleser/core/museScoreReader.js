@@ -163,7 +163,7 @@ class Reader {
 				staff.barLineToNext = intValue(child(staffElement, 'barLineSpan'), 0) > (this.version < 3 ? 1 : 0)
 				context.fifths = this.concertPitch ? 0 : transposeFifths(context.transposeChromatic, context.transposeDiatonic)
 				staff.clef = context.defaultClef
-				staff.transposition = transposition(context)
+				staff.transposition = transposition(context, this.concertPitch)
 				score.staves.push(staff); this.contexts.push(context)
 			}
 			partIndex++
@@ -173,7 +173,7 @@ class Reader {
 		while (score.staves.length < staffContents.length) {
 			const staff = newStaff(); staff.part = score.staves.length
 			const context = { transposeChromatic: 0, transposeDiatonic: 0, fifths: 0, defaultClef: 'G' }
-			staff.transposition = transposition(context)
+			staff.transposition = transposition(context, this.concertPitch)
 			score.staves.push(staff)
 			this.contexts.push(context)
 		}
@@ -597,15 +597,16 @@ class Reader {
 	readKey(element, context) {
 		if (child(element, 'custom') && !child(element, 'concertKey') && !child(element, 'accidental')) return 0
 		const concert = child(element, 'concertKey')
+		// Notes are shown as written also for scores saved in concert pitch, so their key must be, too.
+		const written = this.concertPitch ? transposeFifths(context.transposeChromatic, context.transposeDiatonic) : 0
 		let key
 		if (concert) {
 			const concertKey = intValue(concert, 0)
 			const actual = child(element, 'actualKey')
-			key = this.concertPitch ? concertKey : actual ? intValue(actual, concertKey) : concertKey + context.fifths
+			key = this.concertPitch ? concertKey + written : actual ? intValue(actual, concertKey) : concertKey + context.fifths
 		} else {
-			// Older files store the key as displayed for the transposing instrument.
-			const written = intValue(child(element, 'accidental'), intValue(child(element, 'subtype'), 0))
-			key = this.concertPitch ? written - transposeFifths(context.transposeChromatic, context.transposeDiatonic) : written
+			// Older files store the key as displayed: for the transposing instrument, or in concert pitch.
+			key = intValue(child(element, 'accidental'), intValue(child(element, 'subtype'), 0)) + written
 		}
 		while (key > 7) key -= 12
 		while (key < -7) key += 12
@@ -821,11 +822,12 @@ export function transposeFifths(chromatic, diatonic) {
 /**
  * How written notes of a staff relate to the stored ones, as the reader converts them:
  * stored pitch = written pitch + pitch; stored tpc = written tpc - fifths; tpc2 holds the written spelling.
+ * concertPitch: the score is shown in concert pitch in MuseScore; keys are then stored without transposition.
  */
-function transposition(context) {
+function transposition(context, concertPitch) {
 	const transposed = context.fifths !== 0 || context.transposeChromatic % 12 !== 0
 	return {
-		transposed,
+		transposed, concertPitch,
 		pitch: transposed ? context.transposeChromatic : 0,
 		fifths: transposed ? transposeFifths(context.transposeChromatic, context.transposeDiatonic) : 0,
 	}

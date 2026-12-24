@@ -205,7 +205,7 @@ export function formDialog(root, title, fields, extra = []) {
 	])))
 	const result = dialog(root, title, form, close => {
 		form.addEventListener('submit', e => { e.preventDefault(); close(values()) })
-		form.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); close(values()) } })
+		form.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) { e.preventDefault(); close(values()) } })
 		return [
 			...extra.map(([value, label]) => el('button', { class: 'nl-button', type: 'button', onclick: () => close(value) }, label)),
 			el('button', { class: 'nl-button', type: 'button', onclick: () => close(null) }, 'Abbrechen'),

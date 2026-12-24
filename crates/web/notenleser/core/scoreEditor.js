@@ -1119,8 +1119,11 @@ export class ScoreEditor {
 				const old = this.leadingSign(measures[from], 'KeySig')
 				if (old) detach(old)
 				if (key !== (from > 0 ? this.keyAt(staff, from - 1) : 0)) {
-					const children = [['concertKey', concert]]
-					if (this.transposition(staff).transposed) children.push(['actualKey', key])
+					// MuseScore 3 only stores the key as displayed there, MuseScore 4 also the one in concert pitch.
+					const { transposed, concertPitch } = this.transposition(staff)
+					const version3 = parseFloat(this.xml.documentElement.getAttribute('version')) < 4
+					const children = version3 ? [['accidental', concertPitch ? concert : key]] : [['concertKey', concert]]
+					if (!version3 && transposed && !concertPitch) children.push(['actualKey', key])
 					this.insertSign(measures[from], create(this.xml, 'KeySig', children))
 				}
 				// Accidentals follow from pitch and key; only those set by hand (role 1) stay.

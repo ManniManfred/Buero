@@ -19,6 +19,8 @@ const PLAYBACK_SPEEDS = [50, 75, 100, 125]
 const PAGE_CACHE = 8
 const QUIET_OTHERS = 0.35
 
+const isInput = target => !!target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
+
 /** Name for comparing part names: lower case, only letters and digits. */
 function partKey(name) { return String(name).toLowerCase().normalize('NFC').replace(/[^\p{L}\p{N}]/gu, '') }
 
@@ -359,6 +361,7 @@ export class Reader {
 		this.keyHandler = e => this.onKey(e)
 		// Capture phase: the reader lies above Büro, whose own shortcuts must not see these keys.
 		document.addEventListener('keydown', this.keyHandler, true)
+		this.root.addEventListener('keydown', e => { if (isInput(e.target)) e.stopPropagation() })
 		this.resizeObserver = new ResizeObserver(() => {
 			this.root.style.setProperty('--nl-editbar', (this.editing ? this.editBar.offsetHeight : 0) + 'px')
 			if (this.doc) this.render()
@@ -471,9 +474,10 @@ export class Reader {
 		if (!this.root.isConnected) return
 		// The reader covers Büro: its shortcuts (search, close, …) must not react underneath.
 		// The reader's own dialogs listen on the document as well and still get the key.
+		// Input fields handle their keys themselves; the event then ends at the reader's root.
+		if (isInput(e.target) && this.root.contains(e.target)) return
 		e.stopPropagation()
-		const target = e.target
-		if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return
+		if (isInput(e.target)) return
 		if (this.root.querySelector('.nl-dialog')) return
 		if (this.editing && this.doc && this.onEditKey(e)) { e.preventDefault(); return }
 		if (e.ctrlKey || e.metaKey || e.altKey) return
@@ -1460,7 +1464,7 @@ export class Reader {
 		const info = this.editor.info()
 		const field = (name, label, type) => ({ name, label, value: info[name], type })
 		const values = await formDialog(this.root, 'Titel und Angaben', [
-			field('title', 'Titel', 'lines'), field('subtitle', 'Untertitel', 'lines'), field('composer', 'Komponist', 'lines'),
+			field('title', 'Titel (neue Zeile mit Umschalt + Enter)', 'lines'), field('subtitle', 'Untertitel', 'lines'), field('composer', 'Komponist', 'lines'),
 			field('lyricist', 'Textdichter', 'lines'), field('arranger', 'Bearbeiter (nur in den Dateiangaben)'),
 			field('copyright', 'Copyright (nur in den Dateiangaben)'),
 		])
