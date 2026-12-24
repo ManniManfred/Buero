@@ -61,9 +61,74 @@ export function reveal_cursor(ta) {
   document.body.appendChild(m);
   const top = mark.offsetTop, height = mark.offsetHeight;
   m.remove();
-  if (top < ta.scrollTop || top + height > ta.scrollTop + ta.clientHeight) {
+  // Eine Zeile Abstand zum Rand
+  if (top < ta.scrollTop || top + 2 * height > ta.scrollTop + ta.clientHeight) {
     ta.scrollTop = Math.max(0, top - ta.clientHeight / 2);
   }
+}
+
+// Vollbild-Ebene über der Bildschirmtastatur enden lassen. Die Browser verkleinern sonst nur den
+// sichtbaren Ausschnitt: Die Ebene reicht unter die Tastatur, und beim Schreiben verschiebt sich alles.
+// Klasse `keyboard`, solange die Tastatur offen ist.
+let unfit = null;
+export function keyboard_fit(el) {
+  keyboard_unfit();
+  // Chrome und Firefox (Android) können das selbst, Safari nicht (dort über visualViewport)
+  const meta = document.querySelector("meta[name=viewport]"), old = meta && meta.content;
+  if (meta && !old.includes("interactive-widget")) meta.content = old + ", interactive-widget=resizes-content";
+  const vv = window.visualViewport;
+  const height = () => (vv ? vv.height : window.innerHeight);
+  let width = window.innerWidth, tallest = height(), last = tallest, timer = 0;
+  const update = () => {
+    if (vv && Math.abs(vv.scale - 1) > 0.01) return; // mit zwei Fingern vergrößert
+    const h = height();
+    if (window.innerWidth !== width) { width = window.innerWidth; tallest = h; } // gedreht
+    tallest = Math.max(tallest, h);
+    // Kleinere Unterschiede macht die Adressleiste
+    el.classList.toggle("keyboard", tallest - h > 120);
+    const covered = vv && document.documentElement.clientHeight - h > 120;
+    el.style.top = covered ? vv.offsetTop + "px" : "";
+    el.style.bottom = covered ? "auto" : "";
+    el.style.height = covered ? h + "px" : "";
+    if (h < last - 1) {
+      // Erst wenn die Tastatur ganz offen ist
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const a = document.activeElement;
+        if (a instanceof HTMLTextAreaElement && el.contains(a)) reveal_cursor(a);
+      }, 150);
+    }
+    last = h;
+  };
+  const targets = vv ? [[vv, "resize"], [vv, "scroll"], [window, "resize"]] : [[window, "resize"]];
+  for (const [t, e] of targets) t.addEventListener(e, update);
+  unfit = () => {
+    clearTimeout(timer);
+    for (const [t, e] of targets) t.removeEventListener(e, update);
+    if (meta) meta.content = old;
+  };
+}
+
+export function keyboard_unfit() {
+  if (unfit) unfit();
+  unfit = null;
+}
+
+// HTML einsetzen, dabei nur die geänderten Blöcke ersetzen: schnell auch bei langen Texten, und
+// Scrollposition und Bilder bleiben
+export function patch_html(el, html) {
+  const t = document.createElement("template");
+  t.innerHTML = html;
+  const old = Array.from(el.childNodes), neu = Array.from(t.content.childNodes);
+  const max = Math.min(old.length, neu.length);
+  let a = 0, z = 0;
+  while (a < max && old[a].isEqualNode(neu[a])) a++;
+  while (z < max - a && old[old.length - 1 - z].isEqualNode(neu[neu.length - 1 - z])) z++;
+  const after = z ? old[old.length - z] : null;
+  for (const n of old.slice(a, old.length - z)) n.remove();
+  const f = document.createDocumentFragment();
+  f.append(...neu.slice(a, neu.length - z));
+  el.insertBefore(f, after);
 }
 
 export function copy_text(t) {
@@ -373,6 +438,9 @@ export function office_close() {
 }
 "#)]
 extern "C" {
+    pub fn keyboard_fit(overlay: &web_sys::Element);
+    pub fn keyboard_unfit();
+    pub fn patch_html(el: &web_sys::Element, html: &str);
     pub fn reveal_cursor(textarea: &web_sys::HtmlTextAreaElement);
     fn copy_text(t: &str) -> js_sys::Promise;
     pub fn drop_entries(dt: &web_sys::DataTransfer) -> js_sys::Promise;

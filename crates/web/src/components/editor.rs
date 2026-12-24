@@ -10,6 +10,8 @@
 //! Markdown zeigt auf Wunsch daneben (oder statt des Textes) eine Vorschau;
 //! die gewählte Ansicht steht in der Adresse (`ansicht=vorschau`).
 
+use std::time::Duration;
+
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use shared::{DocumentDetail, DocumentSummary};
@@ -52,8 +54,27 @@ fn is_markdown(d: &DocumentSummary) -> bool {
     d.kind == "markdown"
 }
 
-/// Wartezeit nach der letzten Eingabe, bis der Entwurf im Browser gespeichert wird
-const DRAFT_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
+/// Wartezeit, bis die Cursorposition im Browser gespeichert wird
+const CURSOR_DELAY: Duration = Duration::from_millis(400);
+/// Wartezeit nach `SYNC_DELAY`, bis der Entwurf im Browser gespeichert wird; große Texte seltener
+const DRAFT_DELAY: Duration = Duration::from_millis(100);
+const DRAFT_DELAY_LARGE: Duration = Duration::from_millis(1500);
+/// Tipp-Pause, nach der Vorschau und Entwurf den neuen Text bekommen
+const SYNC_DELAY: Duration = Duration::from_millis(250);
+
+type Timer = StoredValue<Option<TimeoutHandle>>;
+
+fn stop_timer(timer: Timer) {
+    if let Some(t) = timer.try_update_value(Option::take).flatten() {
+        t.clear();
+    }
+}
+
+/// `f` nach `delay` ausführen; ein noch laufender Aufruf wird dadurch verschoben
+fn start_timer(timer: Timer, delay: Duration, f: impl FnOnce() + 'static) {
+    stop_timer(timer);
+    timer.set_value(set_timeout_with_handle(f, delay).ok());
+}
 
 /// Dateiinhalt als Blob (UTF-8)
 fn blob(text: &str, mime: &str) -> Option<web_sys::Blob> {
@@ -85,6 +106,8 @@ pub fn TextEditor(id: i64) -> impl IntoView {
     let changed = RwSignal::new(false);
     // Markdown: leer (nur Text) | beides | vorschau
     let mode = c.text_view;
+    // `content` von außen geändert (geladen, verworfen): ins Textfeld einsetzen
+    let refill = RwSignal::new(0u32);
     let area = NodeRef::<leptos::html::Textarea>::new();
     // Version, auf der der Text beruht (bei einem älteren Entwurf nicht die neueste)
     let basis = RwSignal::new(0i64);
@@ -132,27 +155,61 @@ pub fn TextEditor(id: i64) -> impl IntoView {
                 saved.set(t);
                 latest.set_value(d.version);
                 doc.set(Some(d));
+                refill.update(|n| *n += 1);
             }
             Err(e) => error.set(Some(e)),
         }
     });
 
-    let dirty = move || content.with(|a| saved.with(|b| a != b));
+    // Getippter Text wird erst nach einer kurzen Pause aus dem Textfeld übernommen (`sync`): Ihn bei
+    // jedem Buchstaben zu kopieren, macht große Dateien zäh, vor allem auf dem Smartphone.
+    // Bis dahin steht hier das Textfeld; es behält seinen Text auch, wenn es schon ausgeblendet ist.
+    let typed = StoredValue::new_local(None::<web_sys::HtmlTextAreaElement>);
+    let typing = RwSignal::new(false);
+    let differs = Memo::new(move |_| content.with(|a| saved.with(|b| a != b)));
+    let dirty = move || typing.get() || differs.get();
+    let sync_timer = StoredValue::new(None::<TimeoutHandle>);
+    let sync = move || {
+        stop_timer(sync_timer);
+        if let Some(a) = typed.try_update_value(Option::take).flatten() {
+            content.try_set(a.value());
+            typing.try_set(false);
+        }
+    };
+    let on_typed = move |a: web_sys::HtmlTextAreaElement| {
+        typed.set_value(Some(a));
+        if !typing.get_untracked() {
+            typing.set(true);
+        }
+        start_timer(sync_timer, SYNC_DELAY, sync);
+    };
 
-    // Entwurf und Cursorposition im Browser festhalten
-    let timer = StoredValue::new(None::<TimeoutHandle>);
+    // Cursorposition und Entwurf im Browser festhalten
+    let cursor_timer = StoredValue::new(None::<TimeoutHandle>);
+    let draft_timer = StoredValue::new(None::<TimeoutHandle>);
     let had_draft = StoredValue::new(false);
     let warned = StoredValue::new(false);
-    let store = move || {
-        if let Some(t) = timer.try_update_value(Option::take).flatten() {
-            t.clear();
+    // Steht der Cursor im Textfeld schon an seiner Stelle?
+    let placed = StoredValue::new(false);
+    let store_cursor = move || {
+        stop_timer(cursor_timer);
+        let Some(Some(d)) = doc.try_get_untracked() else { return };
+        if let Some(a) = area.try_get_untracked().flatten().filter(|_| placed.get_value()) {
+            let pos = |p: Result<Option<u32>, _>| p.ok().flatten().unwrap_or(0);
+            let now = Cursor { start: pos(a.selection_start()), end: pos(a.selection_end()), scroll: a.scroll_top() };
+            if cursor.get_value() != Some(now) {
+                cursor.set_value(Some(now));
+                draft::store_cursor(&server.get_value(), &d, now);
+            }
         }
+    };
+    let remember_cursor = move || start_timer(cursor_timer, CURSOR_DELAY, store_cursor);
+    let store_draft = move || {
+        sync();
+        stop_timer(draft_timer);
         let Some(Some(d)) = doc.try_get_untracked() else { return };
         let server = server.get_value();
-        if let Some(p) = cursor.get_value() {
-            draft::store_cursor(&server, &d, p);
-        }
-        if untrack(dirty) {
+        if differs.get_untracked() {
             had_draft.set_value(true);
             if !draft::store(&server, &d, basis.get_untracked(), content.get_untracked()) && !warned.get_value() {
                 warned.set_value(true);
@@ -163,11 +220,9 @@ pub fn TextEditor(id: i64) -> impl IntoView {
             draft::remove(&server, d.id);
         }
     };
-    let store_soon = move || {
-        if let Some(t) = timer.try_update_value(Option::take).flatten() {
-            t.clear();
-        }
-        timer.set_value(set_timeout_with_handle(store, DRAFT_DELAY).ok());
+    let store = move || {
+        store_cursor();
+        store_draft();
     };
     Effect::new(move |_| {
         content.track();
@@ -176,7 +231,8 @@ pub fn TextEditor(id: i64) -> impl IntoView {
             if restored.with_untracked(Option::is_some) {
                 had_draft.set_value(true);
             }
-            store_soon();
+            let delay = if content.with_untracked(String::len) > 300_000 { DRAFT_DELAY_LARGE } else { DRAFT_DELAY };
+            start_timer(draft_timer, delay, store_draft);
         }
     });
     // Fenster wird geschlossen, neu geladen oder (Smartphone) in den Hintergrund gelegt
@@ -186,22 +242,31 @@ pub fn TextEditor(id: i64) -> impl IntoView {
         on_hide.remove();
         on_visibility.remove();
         store();
+        // Das Übernehmen kann noch einen Timer gestartet haben
+        stop_timer(draft_timer);
+        crate::js::keyboard_unfit();
     });
 
-    let remember_cursor = move || {
-        let Some(a) = area.get_untracked() else { return };
-        let pos = |p: Result<Option<u32>, _>| p.ok().flatten().unwrap_or(0);
-        let now = Cursor { start: pos(a.selection_start()), end: pos(a.selection_end()), scroll: a.scroll_top() };
-        if cursor.get_value() != Some(now) {
-            cursor.set_value(Some(now));
-            store_soon();
+    // Bildschirmtastatur: der Editor endet darüber
+    let overlay = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        if let Some(el) = overlay.get() {
+            crate::js::keyboard_fit(&el);
         }
-    };
-    // Textfeld neu da (geladen oder zurück aus der Vorschau): Cursor wieder an seine Stelle,
-    // erst nachdem der Text eingesetzt ist
+    });
+
     let loaded = Memo::new(move |_| doc.with(Option::is_some));
     Effect::new(move |_| {
+        refill.track();
+        let Some(a) = area.get() else { return };
+        sync();
+        content.with_untracked(|t| a.set_value(t));
+    });
+    // Textfeld neu da (geladen oder zurück aus der Vorschau): Cursor wieder an seine Stelle,
+    // erst nachdem der Text eingesetzt ist
+    Effect::new(move |_| {
         let Some(a) = area.get().filter(|_| loaded.get()) else { return };
+        placed.set_value(false);
         request_animation_frame(move || {
             let p = cursor.try_get_value().flatten().unwrap_or_default();
             let _ = a.focus();
@@ -209,8 +274,23 @@ pub fn TextEditor(id: i64) -> impl IntoView {
             a.set_scroll_top(p.scroll);
             // Das Feld kann kleiner sein als zuletzt (Hinweis oben, anderes Fenster)
             crate::js::reveal_cursor(&a);
+            placed.try_update_value(|p| *p = true);
         });
     });
+
+    // Vorschau
+    let preview = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        if let Some(el) = preview.get() {
+            crate::js::patch_html(&el, &content.with(|t| crate::markdown::to_html(t)));
+        }
+    });
+    let set_mode = move |m: &str| {
+        // Solange das Textfeld noch da ist
+        store_cursor();
+        sync();
+        mode.set(m.to_string());
+    };
 
     let discard_draft = move || {
         crate::dialog::confirm_then(
@@ -218,16 +298,19 @@ pub fn TextEditor(id: i64) -> impl IntoView {
                 .ok("Verwerfen")
                 .danger(),
             move || {
+                sync();
                 restored.set(None);
                 basis.set(latest.get_value());
                 content.set(saved.get_untracked());
-                store();
+                refill.update(|n| *n += 1);
+                store_draft();
             },
         );
     };
 
     let save = move || {
-        if saving.get_untracked() || !dirty() {
+        sync();
+        if saving.get_untracked() || !differs.get_untracked() {
             return;
         }
         let Some(d) = doc.get_untracked() else { return };
@@ -255,7 +338,7 @@ pub fn TextEditor(id: i64) -> impl IntoView {
                     restored.set(None);
                     doc.set(Some(s));
                     saved.set(text);
-                    store();
+                    store_draft();
                     changed.set(true);
                     c.detail_refresh.update(|n| *n += 1);
                     c.reload();
@@ -268,8 +351,10 @@ pub fn TextEditor(id: i64) -> impl IntoView {
 
     let close_now = move || {
         // Geschlossen ohne Speichern: der Entwurf ist damit verworfen
+        store_cursor();
+        sync();
         content.set(saved.get_untracked());
-        store();
+        store_draft();
         c.text_doc.set(None);
         // Das nächste Dokument öffnet wieder nur mit Text
         c.text_view.set(String::new());
@@ -278,7 +363,8 @@ pub fn TextEditor(id: i64) -> impl IntoView {
         }
     };
     let close = move || {
-        if dirty() {
+        sync();
+        if differs.get_untracked() {
             crate::dialog::confirm_then(
                 crate::dialog::confirm("Ungespeicherte Änderungen", "Die Änderungen wurden noch nicht gespeichert. Trotzdem schließen?")
                     .ok("Schließen ohne Speichern")
@@ -303,7 +389,7 @@ pub fn TextEditor(id: i64) -> impl IntoView {
             let _ = a.set_range_text(indent);
             let pos = a.selection_end().ok().flatten().unwrap_or(0) + indent.encode_utf16().count() as u32;
             let _ = a.set_selection_range(pos, pos);
-            content.set(a.value());
+            on_typed(a);
             remember_cursor();
         } else if ev.key() == "Escape" {
             ev.prevent_default();
@@ -316,7 +402,7 @@ pub fn TextEditor(id: i64) -> impl IntoView {
     let show_preview = move || is_md() && mode.with(|m| !m.is_empty());
 
     view! {
-        <div class="office-overlay text-editor">
+        <div class="office-overlay text-editor" node_ref=overlay>
             <div class="office-bar">
                 <Icon name="file-pen" />
                 <span class="grow ellipsis">
@@ -325,15 +411,15 @@ pub fn TextEditor(id: i64) -> impl IntoView {
                 </span>
                 <Show when=is_md>
                     <div class="segmented" role="group" aria-label="Ansicht">
-                        <button class:active=move || mode.with(|m| m.is_empty()) on:click=move |_| mode.set(String::new())>"Text"</button>
-                        <button class:active=move || mode.with(|m| m == "beides") on:click=move |_| mode.set("beides".into())>"Beides"</button>
-                        <button class:active=move || mode.with(|m| m == "vorschau") on:click=move |_| mode.set("vorschau".into())>"Vorschau"</button>
+                        <button class:active=move || mode.with(|m| m.is_empty()) on:click=move |_| set_mode("")>"Text"</button>
+                        <button class:active=move || mode.with(|m| m == "beides") on:click=move |_| set_mode("beides")>"Beides"</button>
+                        <button class:active=move || mode.with(|m| m == "vorschau") on:click=move |_| set_mode("vorschau")>"Vorschau"</button>
                     </div>
                 </Show>
-                <button on:click=move |_| save() disabled=move || saving.get() || !dirty() title="Als neue Version speichern (Strg+S)">
-                    <Icon name="save" />{move || if saving.get() { "Speichert …" } else { "Speichern" }}
+                <button on:click=move |_| save() disabled=move || saving.get() || !dirty() title="Als neue Version speichern (Strg+S)" aria-label="Speichern">
+                    <Icon name="save" /><span class="bar-label">{move || if saving.get() { "Speichert …" } else { "Speichern" }}</span>
                 </button>
-                <button class="primary" on:click=move |_| close()><Icon name="x" />"Schließen"</button>
+                <button class="primary" title="Schließen" on:click=move |_| close()><Icon name="x" /><span class="bar-label">"Schließen"</span></button>
             </div>
             {move || error.get().map(|e| view! { <div class="notice bad">{e}</div> })}
             {move || restored.get().map(|t| view! {
@@ -346,9 +432,8 @@ pub fn TextEditor(id: i64) -> impl IntoView {
             <div class="editor-body" class:split=move || show_text() && show_preview()>
                 <Show when=show_text>
                     <textarea node_ref=area class="editor-text" spellcheck="true"
-                        prop:value=move || content.get()
                         on:input=move |ev| {
-                            content.set(event_target_value(&ev));
+                            on_typed(event_target(&ev));
                             remember_cursor();
                         }
                         on:keyup=move |_| remember_cursor()
@@ -359,8 +444,7 @@ pub fn TextEditor(id: i64) -> impl IntoView {
                         disabled=move || doc.with(|d| d.is_none())></textarea>
                 </Show>
                 <Show when=show_preview>
-                    <div class="editor-preview markdown" on:click=link_click
-                        inner_html=move || crate::markdown::to_html(&content.get())></div>
+                    <div class="editor-preview markdown" node_ref=preview on:click=link_click></div>
                 </Show>
             </div>
         </div>

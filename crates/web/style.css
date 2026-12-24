@@ -879,6 +879,8 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
   width: 100%; height: 100%; box-sizing: border-box; resize: none; border: none; border-radius: 0;
   padding: 16px 20px; font: 14px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   tab-size: 4; background: var(--panel); color: var(--text);
+  /* Platz unter der letzten Zeile, damit man nicht ganz am Rand schreibt */
+  padding-bottom: 30vh; scroll-padding-bottom: 3em; overscroll-behavior: contain;
 }
 .editor-text:focus { outline: none; }
 .editor-body.split .editor-text { border-right: 1px solid var(--border); }
@@ -887,6 +889,15 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 @media (max-width: 760px) {
   .editor-body.split { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
   .editor-body.split .editor-text { border-right: none; border-bottom: 1px solid var(--border); }
+  /* Smartphone: Knöpfe nur mit Symbol, damit alle Ansichten erreichbar sind */
+  .text-editor .bar-label { display: none; }
+  .text-editor .segmented { flex: none; }
+  .text-editor .office-bar { gap: 8px; }
+}
+/* Tastatur offen: der wenige Platz gehört dem Text */
+@media (max-width: 760px) and (hover: none) {
+  .keyboard .editor-body.split { grid-template-rows: 1fr; }
+  .keyboard .editor-body.split .editor-preview, .keyboard > .draft-notice { display: none; }
 }
 
 /* Gerendertes Markdown */

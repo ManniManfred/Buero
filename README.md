@@ -53,6 +53,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   sind sie beim nächsten Bearbeiten wieder da (mit Hinweis und „Verwerfen“),
   ebenso die Cursorposition. „Schließen ohne Speichern“ verwirft sie, Abmelden
   löscht sie nach Rückfrage.
+  Auf dem Smartphone endet der Editor über der Bildschirmtastatur; solange sie
+  offen ist, zeigt „Beides“ nur den Text.
   Markdown-Dateien erscheinen in der Detailansicht formatiert und haben einen
   eigenen Dateiart-Filter.
 - **Scannen mit der Handy-Kamera** direkt im Browser (Knopf „Scannen“, Kamera-Symbol):
