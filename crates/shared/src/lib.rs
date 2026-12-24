@@ -682,6 +682,65 @@ pub struct RestoreResult {
     pub created_at: Option<i64>,
 }
 
+/// Stand der Sicherung nach OneDrive
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct OneDriveStatus {
+    /// Anwendungs-ID (Client) der eigenen App-Registrierung bei Microsoft
+    pub client_id: String,
+    /// Firmen-/Schulkonto statt privatem Microsoft-Konto
+    pub business: bool,
+    pub connected: bool,
+    /// Automatisch sichern: täglich bzw. wöchentlich ab `hour` Uhr
+    pub enabled: bool,
+    pub weekly: bool,
+    pub hour: i64,
+    /// So viele Sicherungen bleiben erhalten
+    pub keep: i64,
+    pub last_success: Option<i64>,
+    pub last_result: String,
+    pub last_error: String,
+    pub error_since: Option<i64>,
+    /// Laufende Anmeldung
+    pub login: Option<OneDriveLogin>,
+    pub login_error: String,
+    pub running: bool,
+    pub restoring: bool,
+    /// Aktueller Schritt
+    pub phase: String,
+    pub restore_error: String,
+}
+
+/// Anmeldung bei Microsoft: `code` auf der Seite `url` eingeben
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct OneDriveLogin {
+    pub code: String,
+    pub url: String,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OneDriveSettingsInput {
+    pub client_id: Option<String>,
+    pub business: Option<bool>,
+    pub enabled: Option<bool>,
+    pub weekly: Option<bool>,
+    pub hour: Option<i64>,
+    pub keep: Option<i64>,
+}
+
+/// Eine Sicherung in OneDrive
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct OneDriveBackup {
+    pub name: String,
+    pub created_at: i64,
+    pub documents: i64,
+    /// Datenbank und alle Dateien (Dateien teilen sich die Sicherungen)
+    pub size: u64,
+    /// Von dieser Installation
+    pub own: bool,
+}
+
 // ---------------------------------------------------------------------------
 // KI-Zugang (MCP)
 // ---------------------------------------------------------------------------

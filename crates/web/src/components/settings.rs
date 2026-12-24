@@ -417,11 +417,12 @@ fn BackupSection() -> impl IntoView {
             {move || if busy.get() { "Wird eingespielt …" } else { "Aus Backup wiederherstellen" }}
         </button>
         <input type="file" accept=".tar,application/x-tar" style="display:none" node_ref=input on:change=restore />
+        <crate::components::onedrive::OneDriveSection />
     }
 }
 
 /// Wartet, bis der Server nach dem Neustart wieder antwortet, und lädt dann neu.
-fn wait_and_reload(api: crate::api::Api) {
+pub(crate) fn wait_and_reload(api: crate::api::Api) {
     spawn_local(async move {
         let url = api.url("/api/health");
         for _ in 0..120 {

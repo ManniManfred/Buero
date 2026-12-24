@@ -40,6 +40,10 @@ pub struct Config {
     pub craft_dir: PathBuf,
     /// Abstand der Suche nach neuen Releases der Web-Anwendungen; `None` = aus
     pub webapp_updates: Option<std::time::Duration>,
+    /// Microsoft-Anmeldung und Graph für die Sicherung nach OneDrive (abweichend
+    /// nur für nationale Clouds und Tests)
+    pub onedrive_login_url: String,
+    pub onedrive_graph_url: String,
     /// Feste Versionen bzw. abgeschaltete Web-Anwendungen (`wordcraft=0.21.0,deckcraft=off`)
     pub webapp_pins: std::collections::HashMap<String, String>,
 }
@@ -91,6 +95,12 @@ impl Config {
             },
             craft_dir: env("BUERO_CRAFT_DIR").unwrap_or_else(|| "./craft".into()).into(),
             webapp_updates: parse_updates(env("BUERO_WEBAPP_UPDATES").as_deref()),
+            onedrive_login_url: env("BUERO_ONEDRIVE_LOGIN_URL")
+                .map(|u| u.trim_end_matches('/').to_string())
+                .unwrap_or_else(|| "https://login.microsoftonline.com".into()),
+            onedrive_graph_url: env("BUERO_ONEDRIVE_GRAPH_URL")
+                .map(|u| u.trim_end_matches('/').to_string())
+                .unwrap_or_else(|| "https://graph.microsoft.com/v1.0".into()),
             webapp_pins: parse_pins(env("BUERO_WEBAPP_PIN").as_deref().unwrap_or("")),
         }
     }

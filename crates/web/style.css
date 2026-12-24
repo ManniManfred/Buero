@@ -827,6 +827,10 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 /* Kameras (Blink) */
 .blink-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px 10px; margin-bottom: 4px; }
 .blink-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.onedrive-help summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+.onedrive-help ol { margin: 6px 0; padding-left: 20px; line-height: 1.6; }
+.onedrive-list { flex-shrink: 0; }
+.onedrive-code code { font-size: 22px; letter-spacing: .08em; user-select: all; }
 .mail-folders-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .mail-folders { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow: auto; }
 .mail-folders li { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 6px; font-size: 13px; }

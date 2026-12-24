@@ -36,11 +36,12 @@ use crate::util::now;
 const FORMAT: &str = "buero-backup";
 const FORMAT_VERSION: u64 = 1;
 const RESTORE_DIR: &str = "restore";
-const RESTORE_TMP: &str = "restore.tmp";
+pub(crate) const RESTORE_TMP: &str = "restore.tmp";
 pub const PREVIOUS_DIR: &str = "vor-wiederherstellung";
 /// Teile des Datenverzeichnisses, die gesichert und beim Wiederherstellen ersetzt werden
 const PARTS: [&str; 4] = ["buero.db", "secret.key", "files", "thumbs"];
 const CHUNK: usize = 256 * 1024;
+const ALL_SHAS: &str = "SELECT sha256 FROM documents UNION SELECT sha256 FROM document_versions";
 
 // ---------------------------------------------------------------------------
 // Backup
@@ -90,29 +91,52 @@ fn date_string(ts: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-pub async fn backup(State(st): State<AppState>) -> AppResult<Response> {
-    let data = st.config.data_dir.clone();
-    let snapshot = st.storage.tmp_dir().join(format!("backup-{:016x}.db", rand::random::<u64>()));
-    sqlx::query("VACUUM INTO ?")
-        .bind(snapshot.to_string_lossy().into_owned())
-        .execute(&st.pool)
-        .await?;
-    let documents: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM documents").fetch_one(&st.pool).await?;
-    let created_at = now();
-    let manifest = serde_json::to_vec_pretty(&serde_json::json!({
+/// Konsistente Kopie der Datenbank; wird beim Fallenlassen gelöscht.
+pub(crate) struct Snapshot {
+    db: std::path::PathBuf,
+    manifest: Vec<u8>,
+    pub created_at: i64,
+    pub documents: i64,
+    /// Hashes aller Originaldateien dieses Stands
+    pub shas: Vec<String>,
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.db);
+    }
+}
+
+pub(crate) async fn snapshot(st: &AppState) -> AppResult<Snapshot> {
+    let db = st.storage.tmp_dir().join(format!("backup-{:016x}.db", rand::random::<u64>()));
+    let mut snap = Snapshot { db, manifest: Vec::new(), created_at: now(), documents: 0, shas: Vec::new() };
+    sqlx::query("VACUUM INTO ?").bind(snap.db.to_string_lossy().into_owned()).execute(&st.pool).await?;
+    // Aus der Kopie lesen, damit Liste und Datenbank zusammenpassen
+    let opts = SqliteConnectOptions::new().filename(&snap.db).read_only(true);
+    let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await?;
+    snap.documents = sqlx::query_scalar("SELECT COUNT(*) FROM documents").fetch_one(&pool).await?;
+    snap.shas = sqlx::query_scalar(ALL_SHAS).fetch_all(&pool).await?;
+    pool.close().await;
+    snap.manifest = serde_json::to_vec_pretty(&serde_json::json!({
         "format": FORMAT,
         "format_version": FORMAT_VERSION,
         "app_version": super::desktop::server_version(),
-        "created_at": created_at,
-        "documents": documents,
+        "created_at": snap.created_at,
+        "documents": snap.documents,
     }))
     .map_err(anyhow::Error::from)?;
+    Ok(snap)
+}
+
+pub async fn backup(State(st): State<AppState>) -> AppResult<Response> {
+    let data = st.config.data_dir.clone();
+    let snap = snapshot(&st).await?;
+    let (created_at, documents) = (snap.created_at, snap.documents);
 
     let (tx, mut rx) = mpsc::channel::<io::Result<Bytes>>(8);
     tokio::task::spawn_blocking(move || {
         let mut w = ChanWriter { tx: tx.clone(), buf: Vec::with_capacity(CHUNK) };
-        let res = write_archive(&mut w, &data, &snapshot, &manifest, created_at);
-        let _ = std::fs::remove_file(&snapshot);
+        let res = write_archive(&mut w, &data, &snap, &PARTS[1..]).map(|_| ());
         if let Err(e) = res {
             tracing::warn!("Backup abgebrochen: {e:#}");
             // Fehler im Strom bricht den Download ab, statt ein unvollständiges Archiv zu liefern
@@ -135,16 +159,17 @@ pub async fn backup(State(st): State<AppState>) -> AppResult<Response> {
         .into_response())
 }
 
-fn write_archive(w: &mut ChanWriter, data: &Path, snapshot: &Path, manifest: &[u8], mtime: i64) -> anyhow::Result<()> {
+/// Archiv mit der Datenbankkopie und den genannten Teilen des Datenverzeichnisses
+pub(crate) fn write_archive<W: Write>(w: W, data: &Path, snap: &Snapshot, parts: &[&str]) -> anyhow::Result<W> {
     let mut tar = tar::Builder::new(w);
     tar.follow_symlinks(false);
     let mut h = tar::Header::new_gnu();
-    h.set_size(manifest.len() as u64);
+    h.set_size(snap.manifest.len() as u64);
     h.set_mode(0o644);
-    h.set_mtime(mtime as u64);
-    tar.append_data(&mut h, "manifest.json", manifest)?;
-    tar.append_path_with_name(snapshot, "buero.db")?;
-    for part in &PARTS[1..] {
+    h.set_mtime(snap.created_at as u64);
+    tar.append_data(&mut h, "manifest.json", snap.manifest.as_slice())?;
+    tar.append_path_with_name(&snap.db, "buero.db")?;
+    for part in parts {
         let p = data.join(part);
         if p.is_dir() {
             tar.append_dir_all(part, &p)?;
@@ -152,8 +177,9 @@ fn write_archive(w: &mut ChanWriter, data: &Path, snapshot: &Path, manifest: &[u
             tar.append_path_with_name(&p, part)?;
         }
     }
-    tar.into_inner()?.flush()?;
-    Ok(())
+    let mut w = tar.into_inner()?;
+    w.flush()?;
+    Ok(w)
 }
 
 // ---------------------------------------------------------------------------
@@ -192,7 +218,11 @@ async fn prepare(st: &AppState, body: Body, tmp: &Path) -> AppResult<RestoreResu
     tokio::task::spawn_blocking(move || unpack(reader, &dest))
         .await?
         .map_err(|e| AppError::bad_request(format!("Backup nicht lesbar: {e:#}")))?;
+    finish_prepare(st, tmp).await
+}
 
+/// Entpacktes Backup in `tmp` prüfen und für den Neustart bereitlegen
+pub(crate) async fn finish_prepare(st: &AppState, tmp: &Path) -> AppResult<RestoreResult> {
     let manifest: serde_json::Value = tokio::fs::read(tmp.join("manifest.json"))
         .await
         .ok()
@@ -216,7 +246,7 @@ async fn prepare(st: &AppState, body: Body, tmp: &Path) -> AppResult<RestoreResu
 }
 
 /// Entpackt nur bekannte Bestandteile (normale Dateien und Ordner) ins Zielverzeichnis.
-fn unpack<R: Read>(reader: R, dest: &Path) -> anyhow::Result<()> {
+pub(crate) fn unpack<R: Read>(reader: R, dest: &Path) -> anyhow::Result<()> {
     let mut ar = tar::Archive::new(reader);
     ar.set_preserve_permissions(false);
     ar.set_preserve_mtime(true);
@@ -282,10 +312,7 @@ async fn check_database(st: &AppState, dir: &Path) -> AppResult<(i64, i64)> {
                 .await?;
         }
 
-        let shas: Vec<String> =
-            sqlx::query_scalar("SELECT sha256 FROM documents UNION SELECT sha256 FROM document_versions")
-                .fetch_all(&pool)
-                .await?;
+        let shas: Vec<String> = sqlx::query_scalar(ALL_SHAS).fetch_all(&pool).await?;
         let mut missing = 0;
         for sha in shas.iter().filter(|s| s.len() > 2) {
             if !tokio::fs::try_exists(dir.join("files").join(&sha[..2]).join(sha)).await.unwrap_or(false) {

@@ -343,6 +343,7 @@ fn Main() -> impl IntoView {
             <Sidebar />
             <main class="main">
                 <crate::components::farm_io::HitNotice />
+                <crate::components::onedrive::BackupNotice />
                 <Show when=move || !c.dashboard.get()
                     fallback=move || if c.farm_dashboard.get() {
                         view! { <crate::components::farm_dashboard::FarmDashboardView /> }.into_any()

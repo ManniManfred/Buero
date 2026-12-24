@@ -203,7 +203,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   hängen; die Sperre einer Sammlung lässt sich per MCP nicht ändern.
   Die Sammlungsauswahl eines Schlüssels ist ein aufklappbarer Baum mit Suchfeld.
 - **Datensicherung**: Backup als tar-Archiv herunterladen und wieder einspielen,
-  direkt in der Oberfläche.
+  direkt in der Oberfläche; auf Wunsch automatisch täglich oder wöchentlich nach
+  **OneDrive** (siehe [Sicherung nach OneDrive](#sicherung-nach-onedrive)).
 - **Landwirtschaft: Schläge und Tiere** (Bereich „Betrieb“; einschalten unter
   Einstellungen → Betrieb, standardmäßig aus): Dokumente lassen sich **Schlägen** (Feldstücke mit Feldblock/FLIK,
   Fläche und Kultur) und **Tieren** (Ohrmarke, Tierart/Rasse, Geschlecht,
@@ -467,7 +468,9 @@ Minuten und ca. 2–4 GB RAM).
 - **Docker**: Der Server läuft als Benutzer `buero`, nicht als root. Beim
   ersten Start nach dem Update übernimmt er den Datenordner (`chown`).
 - **Backups** enthalten alle Dokumente und `secret.key` unverschlüsselt – so
-  sicher aufbewahren wie den Server selbst.
+  sicher aufbewahren wie den Server selbst. Das gilt auch für die Sicherung nach
+  OneDrive. Der Zugang dazu liegt nur in `/data/onedrive.json` und gehört nicht
+  zum Backup.
 
 ### Euro-Office anbinden
 
@@ -677,6 +680,39 @@ curl -fH "Authorization: Bearer $TOKEN" --data-binary @backup.tar https://buero.
 Alternativ genügt es, `buero.db*`, `files/` und `secret.key` bei gestopptem
 Server zu kopieren. Fehlt der Suchindex, wird er beim Start automatisch neu
 aufgebaut.
+
+#### Sicherung nach OneDrive
+
+Einstellungen → Datensicherung → „Automatisch nach OneDrive“: täglich oder
+wöchentlich ab der gewählten Uhrzeit (deutsche Zeit), „Jetzt sichern“ geht
+jederzeit. Schlägt eine Sicherung fehl, versucht Büro es stündlich neu und zeigt
+über der Dokumentliste einen Hinweis.
+
+Einmalig braucht es eine eigene App-Registrierung bei Microsoft:
+
+1. Unter <https://entra.microsoft.com> → App-Registrierungen → „Neue
+   Registrierung“ eine App anlegen (Name z. B. „Büro“). Microsoft verlangt dafür
+   unter Umständen ein (kostenloses) Verzeichnis bzw. Azure-Konto.
+2. Als Kontotyp die Auswahl nehmen, die **persönliche Microsoft-Konten**
+   einschließt; für Firmenkonten „Konten in einem beliebigen
+   Organisationsverzeichnis“. Eine Umleitungs-Adresse ist nicht nötig.
+3. Unter „Authentifizierung“ **„Öffentliche Clientflows zulassen“** einschalten.
+4. Die **Anwendungs-ID (Client)** in Büro eintragen, „Mit OneDrive verbinden“
+   wählen und den angezeigten Code auf der Microsoft-Seite eingeben.
+
+Bei privaten Konten bekommt Büro nur Zugriff auf seinen eigenen App-Ordner, bei
+Firmenkonten auf die Dateien des Kontos (benutzt wird auch dort nur der
+App-Ordner). Darin liegen `files/` mit jeder Originaldatei genau einmal und
+`sicherungen/` mit je einem Archiv (Datenbank, `secret.key`, Vorschaubilder) und
+einem Verzeichnis. Übertragen werden also nur neue Dateien und der Stand der
+Datenbank. Büro behält die eingestellte Anzahl Sicherungen und löscht Dateien
+erst, wenn keine Sicherung sie mehr nennt. Sicherungen anderer Installationen im
+selben Konto bleiben unangetastet.
+
+„Wiederherstellen …“ listet die Sicherungen auf und spielt eine davon ein, mit
+derselben Prüfung wie beim Archiv oben. Auf einem neuen Server genügt es, Büro
+wieder mit OneDrive zu verbinden. Die Dateien in OneDrive sind nicht als tar-Backup
+einspielbar, dafür weiterhin „Backup herunterladen“ benutzen.
 
 ## Desktop-Client
 
@@ -898,6 +934,8 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `POST` | `/api/admin/reindex` · `/api/admin/reprocess-failed` | Wartung |
 | `GET` | `/api/admin/backup` | Backup als tar-Archiv |
 | `POST` | `/api/admin/restore` | Backup einspielen (Archiv als Anfragekörper), danach Neustart |
+| `GET/PATCH` | `/api/onedrive` · `POST/DELETE /api/onedrive/connection` | Sicherung nach OneDrive: Stand und Einstellungen · verbinden, trennen |
+| `GET/POST` | `/api/onedrive/backups` · `POST /api/onedrive/backups/{name}/restore` | Sicherungen auflisten, jetzt sichern · einspielen, danach Neustart |
 
 Ohne Anmeldung erreichbar (über Token, Passwort-Schlüssel bzw. signierte
 Links geschützt): `/api/public/shares/{token}…` für Freigabelinks (Seite

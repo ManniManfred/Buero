@@ -24,6 +24,7 @@ pub(crate) mod dashboard;
 pub(crate) mod farm;
 mod farm_hit;
 pub use farm_hit::spawn as farm_hit_spawn;
+pub use desktop::server_version;
 mod farm_io;
 pub(crate) mod links;
 mod mail;
@@ -31,6 +32,7 @@ mod mcp;
 mod desktop;
 pub(crate) mod documents;
 pub(crate) mod office;
+mod onedrive;
 mod shares;
 mod sync;
 mod tags;
@@ -103,6 +105,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/auth/logout-all", post(auth::logout_all))
         .route("/api/auth/file-key", get(auth::file_key))
         .route("/api/admin/backup-link", post(auth::backup_link))
+        .route("/api/onedrive", get(onedrive::status).patch(onedrive::update))
+        .route("/api/onedrive/connection", post(onedrive::connect).delete(onedrive::disconnect))
+        .route("/api/onedrive/backups", get(onedrive::backups).post(onedrive::backup))
+        .route("/api/onedrive/backups/{name}/restore", post(onedrive::restore))
         .route("/api/blink", get(blink::status).patch(blink::update))
         .route("/api/blink/key", post(blink::create_key).delete(blink::delete_key))
         .route("/api/blink/helper-key", post(blink::create_helper_key).delete(blink::delete_helper_key))
