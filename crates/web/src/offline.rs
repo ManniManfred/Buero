@@ -106,6 +106,35 @@ export function offline_clear() {
   });
 }
 
+// Anzahl der ohne Verbindung gespeicherten, noch nicht hochgeladenen Dokumente
+async function pendingCount() {
+  if (!("caches" in window) || !(await caches.has("buero-pending"))) return 0;
+  return (await (await caches.open("buero-pending")).keys()).length;
+}
+
+export function offline_pending() {
+  return pendingCount().catch(() => 0);
+}
+
+// Solange etwas vorgemerkt ist: nachsehen, ob der Server wieder da ist, und dann onReady() aufrufen.
+// Nötig, weil der Browser nur den Ausfall des Netzes meldet, nicht den des Servers. Klappt das
+// Hochladen trotz Server nicht (z. B. abgemeldet), werden die Abstände länger.
+export function offline_watch(base, onReady) {
+  const FIRST = 15000, LONGEST = 600000;
+  let wait = FIRST;
+  const check = async () => {
+    try {
+      if (!(await pendingCount())) wait = FIRST;
+      else if (navigator.onLine !== false && (await fetch(base + "/api/health", { cache: "no-store" })).ok) {
+        onReady();
+        wait = Math.min(wait * 2, LONGEST);
+      }
+    } catch (e) { /* Server noch nicht erreichbar */ }
+    setTimeout(check, wait);
+  };
+  setTimeout(check, wait);
+}
+
 export function offline_usage() {
   if (!navigator.storage || !navigator.storage.estimate) return Promise.resolve("{}");
   return navigator.storage.estimate().then((e) => JSON.stringify({ usage: e.usage || 0, quota: e.quota || 0 }), () => "{}");
@@ -269,6 +298,8 @@ extern "C" {
     fn offline_pin(kind: &str, id: f64, on: bool) -> js_sys::Promise;
     fn offline_clear() -> js_sys::Promise;
     fn offline_usage() -> js_sys::Promise;
+    fn offline_pending() -> js_sys::Promise;
+    fn offline_watch(base: &str, on_ready: &js_sys::Function);
     fn offline_sync(base: &str, token: &str, on_progress: &js_sys::Function) -> js_sys::Promise;
 }
 
@@ -380,6 +411,9 @@ pub fn start(c: Ctx) {
         }
         on
     });
+    let ready = Closure::<dyn Fn()>::new(move || sync(c, true));
+    offline_watch(&c.api.base.get_untracked(), ready.as_ref().unchecked_ref());
+    ready.forget();
 }
 
 /// Abgleich starten. `quiet`: ohne Meldung, wenn nichts zu tun war.
@@ -395,13 +429,18 @@ pub fn sync(c: Ctx, quiet: bool) {
             if let Some(s) = js_json::<State>(offline_state()).await {
                 let any = !s.pinned_docs.is_empty() || !s.pinned_collections.is_empty() || !s.docs.is_empty();
                 o.state.set(s);
-                if any {
-                    sync(c, true);
+                if any || pending().await > 0 {
+                    run_sync(c, true);
                 }
             }
         });
         return;
     }
+    run_sync(c, quiet);
+}
+
+fn run_sync(c: Ctx, quiet: bool) {
+    let o = offline();
     if o.progress.get_untracked().is_some() {
         o.again.set(true);
         return;
@@ -481,6 +520,29 @@ pub async fn clear() {
     }
     let _ = wasm_bindgen_futures::JsFuture::from(offline_clear()).await;
     o.state.set(State::default());
+}
+
+/// Ohne Verbindung gespeicherte Dokumente, die noch nicht hochgeladen sind
+async fn pending() -> u32 {
+    let n = wasm_bindgen_futures::JsFuture::from(offline_pending()).await;
+    n.ok().and_then(|v| v.as_f64()).unwrap_or(0.0) as u32
+}
+
+/// Warnung, wenn beim Löschen der Offline-Daten noch nicht Hochgeladenes verloren ginge
+async fn pending_warning() -> Option<String> {
+    match pending().await {
+        0 => None,
+        1 => Some("Eine ohne Verbindung gespeicherte Änderung ist noch nicht hochgeladen und ginge verloren.".into()),
+        n => Some(format!("{n} ohne Verbindung gespeicherte Änderungen sind noch nicht hochgeladen und gingen verloren.")),
+    }
+}
+
+/// Vor dem Abmelden: nachfragen, falls dabei noch nicht Hochgeladenes verloren ginge
+pub async fn confirm_logout() -> bool {
+    match pending_warning().await {
+        None => true,
+        Some(w) => crate::dialog::confirm("Trotzdem abmelden?", w).ok("Abmelden und verwerfen").danger().ask_ok().await,
+    }
 }
 
 /// Belegter und verfügbarer Speicher des Browsers für diese Seite (Bytes)
@@ -586,7 +648,11 @@ pub fn OfflineSection() -> impl IntoView {
                 </button>
                 <button class="danger" disabled=move || o.progress.get().is_some() on:click=move |_| {
                     spawn_local(async move {
-                        if crate::dialog::confirm("Alle Offline-Daten löschen?", "Die Dokumente bleiben auf dem Server, nur die Kopien in diesem Browser werden entfernt.")
+                        let mut text = "Die Dokumente bleiben auf dem Server, nur die Kopien in diesem Browser werden entfernt.".to_string();
+                        if let Some(w) = pending_warning().await {
+                            text = format!("{w} {text}");
+                        }
+                        if crate::dialog::confirm("Alle Offline-Daten löschen?", text)
                             .ok("Löschen")
                             .danger()
                             .ask_ok()

@@ -51,17 +51,24 @@ function withLock(f) {
   return f();
 }
 
+// Server nicht erreichbar: 503 vom Service Worker, 502–504 vom Proxy davor (z. B. beim Neustart)
+export function unreachable(res) {
+  return (res.status >= 502 && res.status <= 504) || !!res.headers.get("X-Buero-Offline");
+}
+
 // Vorgemerktes hochladen. base: Adresse des Servers ("" = eigene), token: Sitzung (oder "").
-// Ergebnis: {uploaded, failed, error}
+// Ergebnis: {uploaded, failed, error, offline, versions: {Dokument: Version}}. Neue Versionen gehen
+// auch an den Kanal „buero-pending“, damit ein offener Editor weiß, worauf er aufbaut.
 export function flush(base, token) {
-  if (!supported()) return Promise.resolve({ uploaded: 0, failed: 0, error: "" });
+  if (!supported()) return Promise.resolve({ uploaded: 0, failed: 0, error: "", offline: false, versions: {} });
   return withLock(() => run(base || "", token || ""));
 }
 
 async function run(base, token) {
   const cache = await caches.open(PENDING);
   const keys = (await cache.keys()).sort((a, b) => (a.url < b.url ? -1 : 1));
-  let uploaded = 0, failed = 0, error = "";
+  let uploaded = 0, failed = 0, error = "", offline = false;
+  const versions = {};
   for (const key of keys) {
     const r = await cache.match(key);
     if (!r) continue;
@@ -77,20 +84,29 @@ async function run(base, token) {
       if (res.status === 404 && kind === "version") res = await upload(base, token, { doc, name, kind: "new", collections }, blob);
     } catch (e) {
       error = "Server nicht erreichbar";
+      offline = true;
       break;
     }
     if (res.ok) {
       await cache.delete(key);
       uploaded++;
-    } else if (res.status === 401 || res.status === 503 || res.headers.get("X-Buero-Offline")) {
-      error = res.status === 401 ? "Nicht angemeldet" : "Server nicht erreichbar";
+      const saved = kind === "version" ? await res.json().catch(() => null) : null;
+      if (saved && saved.id === doc && saved.version) versions[doc] = saved.version;
+    } else if (res.status === 401 || unreachable(res)) {
+      offline = res.status !== 401;
+      error = offline ? "Server nicht erreichbar" : "Nicht angemeldet";
       break;
     } else {
       failed++;
       error = `${name}: ${await message(res)}`;
     }
   }
-  return { uploaded, failed, error };
+  if (Object.keys(versions).length && "BroadcastChannel" in self) {
+    const channel = new BroadcastChannel(PENDING);
+    channel.postMessage(versions);
+    channel.close();
+  }
+  return { uploaded, failed, error, offline, versions };
 }
 
 async function message(res) {

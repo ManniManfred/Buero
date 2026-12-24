@@ -33,6 +33,7 @@ let currentName = ""; // Dateiname, unter dem der Editor „Speichern“ meldet
 let currentDoc = docId;
 let basis = null; // Version, auf der die Bearbeitung beruht
 let dirty = false;
+let unsaved = false; // Speichern ist fehlgeschlagen – der Editor hält das Dokument trotzdem für gespeichert
 let saving = Promise.resolve(); // Speicherungen nacheinander: jede braucht die Version der vorigen
 
 const APPS = {
@@ -150,15 +151,33 @@ function sameName(a, b) {
   return a.localeCompare(b, undefined, { sensitivity: "accent" }) === 0;
 }
 
+// Auf welcher Version die Bearbeitung beruht, nachdem Vorgemerktes hochgeladen wurde (hier oder von der Oberfläche)
+function uploaded(versions) {
+  const v = versions[currentDoc];
+  if (v && basis !== null) basis = Math.max(basis, v);
+}
+
+if ("BroadcastChannel" in window) {
+  new BroadcastChannel("buero-pending").addEventListener("message", (e) => uploaded(e.data || {}));
+}
+
 async function save({ name, saveAs, bytes, export: isExport }) {
   name = String(name || "Dokument");
   const blob = new Blob([bytes]);
+  // Früher Vorgemerktes zuerst, sonst würde die ältere Fassung später zur neuesten Version
+  const earlier = (await pending.count().catch(() => 0)) ? await pending.flush("", token).catch(() => null) : null;
+  if (earlier) uploaded(earlier.versions);
   // Speichern des geöffneten Dokuments: neue Version; alles andere: neues Dokument
   const asVersion = !saveAs && !isExport && sameName(name, currentName);
   const meta = asVersion
     ? { doc: currentDoc, name, kind: "version", basis }
     : { doc: currentDoc, name, kind: "new", collections: doc.collection_ids || [] };
+  const failed = (text) => {
+    if (!isExport) unsaved = true;
+    fail(`Speichern fehlgeschlagen: ${text}`);
+  };
   try {
+    if (earlier && earlier.offline) throw new TypeError("offline");
     let r = await pending.upload("", token, meta, blob);
     let conflict = false;
     if (r.status === 409 && asVersion) {
@@ -166,13 +185,15 @@ async function save({ name, saveAs, bytes, export: isExport }) {
       conflict = true;
       r = await pending.upload("", token, { ...meta, basis: null }, blob);
     }
-    if (r.status === 503 || r.headers.get("X-Buero-Offline")) throw new TypeError("offline");
+    if (pending.unreachable(r)) throw new TypeError("offline");
     if (!r.ok) {
       let msg = `Fehler ${r.status}`;
       try { msg = (await r.json()).error || msg; } catch (e) { /* kein JSON */ }
-      return fail(`Speichern fehlgeschlagen: ${msg}`);
+      return failed(msg);
     }
     const res = await r.json();
+    if (!isExport) unsaved = false;
+    show("");
     if (asVersion) {
       basis = res.version;
       tell("gespeichert", conflict
@@ -190,13 +211,15 @@ async function save({ name, saveAs, bytes, export: isExport }) {
         : `„${name}“ als neues Dokument gespeichert`);
     }
   } catch (e) {
-    if (!(e instanceof TypeError) || !pending.supported()) return fail(`Speichern fehlgeschlagen: ${e.message || e}`);
+    if (!(e instanceof TypeError) || !pending.supported()) return failed(e.message || e);
     // Keine Verbindung: vormerken
     try {
       await pending.queue(meta, bytes);
+      if (!isExport) unsaved = false;
+      show("");
       tell("vorgemerkt", `Keine Verbindung – „${name}“ wird hochgeladen, sobald der Server wieder erreichbar ist`);
     } catch (err) {
-      fail(`Keine Verbindung, und vormerken ging nicht: ${err.message || err}`);
+      failed(`keine Verbindung, und vormerken ging nicht: ${err.message || err}`);
     }
   }
 }
@@ -217,8 +240,8 @@ window.addEventListener("message", (e) => {
     return;
   }
   if (e.source === window.parent && d.quelle === "buero" && d.art === "geaendert?") {
-    const status = (open) => tell("status", "", { geaendert: dirty || open });
-    if (dirty) status(false);
+    const status = (open) => tell("status", "", { geaendert: dirty || unsaved || open });
+    if (dirty || unsaved) status(false);
     else {
       // Die Oberfläche wartet 800 ms; antwortet der Editor nicht rechtzeitig, lieber nachfragen
       const late = new Promise((resolve) => setTimeout(resolve, 500, true));
@@ -228,7 +251,7 @@ window.addEventListener("message", (e) => {
 });
 
 window.addEventListener("beforeunload", (e) => {
-  if (dirty && window.parent === window) e.preventDefault();
+  if ((dirty || unsaved) && window.parent === window) e.preventDefault();
 });
 
 start();

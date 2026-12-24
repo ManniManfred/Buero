@@ -141,6 +141,9 @@ fn GeneralPane() -> impl IntoView {
         <div class="button-row">
             <button on:click=move |_| {
                 spawn_local(async move {
+                    if !crate::offline::confirm_logout().await {
+                        return;
+                    }
                     let _ = c.api.send_empty::<()>("POST", "/api/auth/logout", None).await;
                     if is_desktop() {
                         crate::components::drive::sync(c, false);
@@ -157,6 +160,9 @@ fn GeneralPane() -> impl IntoView {
                         .ask_ok()
                         .await
                     {
+                        return;
+                    }
+                    if !crate::offline::confirm_logout().await {
                         return;
                     }
                     match c.api.send_empty::<()>("POST", "/api/auth/logout-all", None).await {
