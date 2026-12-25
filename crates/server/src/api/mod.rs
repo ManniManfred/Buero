@@ -34,6 +34,7 @@ mod desktop;
 pub(crate) mod documents;
 pub(crate) mod office;
 mod onedrive;
+mod push;
 mod shares;
 mod sync;
 mod tags;
@@ -138,6 +139,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/logout-all", post(auth::logout_all))
         .route("/api/auth/file-key", get(auth::file_key))
+        .route("/api/push", get(push::status))
+        .route("/api/push/device", axum::routing::put(push::register).delete(push::unregister))
+        .route("/api/push/test", post(push::test))
         .merge(admin)
         .route_layer(middleware::from_fn_with_state(state.clone(), crate::auth::require_auth));
 
@@ -145,6 +149,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/health", get(|| async { "ok" }))
         .route("/api/public/branding", get(branding::get))
         .route("/api/public/branding/logo", get(branding::logo))
+        .route("/api/public/manifest", get(push::manifest))
         .route("/api/public/web-files", get(web_files))
         .route("/api/public/webapp-versions", get(crate::webapps::versions))
         .route("/api/auth/status", get(auth::status))

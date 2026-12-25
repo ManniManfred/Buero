@@ -159,7 +159,9 @@ pub async fn update(
     }
     // Neues Passwort oder gesperrt: überall abmelden
     if hash.is_some() || i.active == Some(false) {
-        sqlx::query("DELETE FROM sessions WHERE user_id = ?").bind(id).execute(&mut *tx).await?;
+        for sql in ["DELETE FROM sessions WHERE user_id = ?", "DELETE FROM push_devices WHERE user_id = ?"] {
+            sqlx::query(sql).bind(id).execute(&mut *tx).await?;
+        }
     }
     tx.commit().await?;
     Ok(Json(get_one(&st, id).await?))
@@ -197,11 +199,10 @@ pub async fn change_password(
     let token = headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
     let mut tx = st.pool.begin().await?;
     sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?").bind(hash).bind(me.id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?")
-        .bind(me.id)
-        .bind(hash_token(token.unwrap_or_default().trim()))
-        .execute(&mut *tx)
-        .await?;
+    let current = hash_token(token.unwrap_or_default().trim());
+    for sql in ["DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?", "DELETE FROM push_devices WHERE user_id = ? AND session_hash <> ?"] {
+        sqlx::query(sql).bind(me.id).bind(&current).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

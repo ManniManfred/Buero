@@ -97,6 +97,21 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   [Craft-Editoren](#craft-editoren-wordcraft-gridcraft-deckcraft)). Abmelden
   löscht die Offline-Daten (auch noch nicht hochgeladene Speicherungen). Braucht
   HTTPS (oder `localhost`); im Desktop-Client gibt es dafür den Sync-Ordner.
+- **Benachrichtigungen (Push)**: Büro meldet sich auf Handy und PC, auch wenn es
+  nicht geöffnet ist – bei neuen Blink-Aufnahmen, neuen Dokumenten und
+  fehlgeschlagener Sicherung nach OneDrive (beim ersten Fehler, dann einmal am
+  Tag). Antippen öffnet das Dokument. Einschalten je Gerät unter Einstellungen →
+  Benachrichtigungen, dort auch Auswahl der Anlässe und „Test senden“. Neue
+  Dokumente werden nach der Texterkennung gemeldet, mehrere in einer Nachricht;
+  das Gerät, das sie hochgeladen hat, bekommt keine. Benutzer bekommen nur gemeldet, was
+  sie sehen dürfen, Sicherungsfehler nur Verwalter. Braucht HTTPS; auf **iPhone
+  und iPad** (ab iOS 16.4) muss Büro vorher über „Teilen → Zum Home-Bildschirm“
+  installiert sein. Im Desktop-Client gibt es keine Benachrichtigungen.
+- **Suche in den Einstellungen**: findet Abschnitte auch über Stichwörter
+  (z. B. „imap“, „backup“, „logo“) und springt zur passenden Stelle; Eingabe
+  öffnet den ersten Treffer.
+- **Als App installierbar** (PWA): im Browser-Menü „App installieren“ bzw. „Zum
+  Home-Bildschirm“; der Name kommt aus Einstellungen → Erscheinungsbild.
 - **Zurück-Taste und Lesezeichen**: Die Ansicht steht in der Adresse
   (z. B. `#/sammlung/12/dokument/345?q=rechnung`). Die Zurück- und Vor-Taste
   des Browsers (auf dem Handy die Zurück-Geste) wechseln zwischen Sammlungen,
@@ -529,6 +544,10 @@ Minuten und ca. 2–4 GB RAM).
   Office-Dateien.
 - **Browser**: Content-Security-Policy, Einbetten nur durch die eigene Seite,
   API-Aufrufe aus fremden Webseiten (CORS) nur für den Desktop-Client.
+- **Benachrichtigungen** laufen über den Push-Dienst des jeweiligen Browsers
+  (Google, Apple, Mozilla, Microsoft), den der Server per HTTPS erreichen muss.
+  Der Inhalt ist für das Gerät verschlüsselt (RFC 8291). Abmelden, „Überall
+  abmelden“, Sperren und ein geändertes Passwort beenden sie auf den betroffenen Geräten.
 - **Docker**: Der Server läuft als Benutzer `buero`, nicht als root. Beim
   ersten Start nach dem Update übernimmt er den Datenordner (`chown`).
 - **Backups** enthalten alle Dokumente und `secret.key` unverschlüsselt – so
@@ -1026,6 +1045,8 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `POST` | `/api/admin/restore` | Backup einspielen (Archiv als Anfragekörper), danach Neustart |
 | `GET/PATCH` | `/api/onedrive` · `POST/DELETE /api/onedrive/connection` | Sicherung nach OneDrive: Stand und Einstellungen · verbinden, trennen |
 | `GET/POST` | `/api/onedrive/backups` · `POST /api/onedrive/backups/{name}/restore` | Sicherungen auflisten, jetzt sichern · einspielen, danach Neustart |
+| `GET` | `/api/push` | Benachrichtigungen: öffentlicher Schlüssel (VAPID) und eigene angemeldete Geräte |
+| `PUT/DELETE` | `/api/push/device` · `POST /api/push/test` | Gerät anmelden bzw. Anlässe ändern, abmelden · Test-Benachrichtigung (`{ "endpoint" }`) |
 
 Ohne Anmeldung erreichbar (über Token, Passwort-Schlüssel bzw. signierte
 Links geschützt): `/api/public/shares/{token}…` für Freigabelinks (Seite

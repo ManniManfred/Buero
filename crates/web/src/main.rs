@@ -14,6 +14,7 @@ mod js;
 mod markdown;
 mod nav;
 mod offline;
+mod push;
 mod servers;
 mod state;
 mod util;
@@ -58,6 +59,7 @@ fn App() -> impl IntoView {
     provide_context(c);
     player::provide();
     offline::provide();
+    push::provide();
     let phase = RwSignal::new(Phase::Loading);
 
     let check = move || {
@@ -242,6 +244,8 @@ fn Main() -> impl IntoView {
     nav::init(c);
     // Offline gespeicherte Dokumente auf Stand bringen
     offline::start(c);
+    // Benachrichtigungen dieses Geräts erneuern
+    push::start(c);
 
     // Filter/Sortierung geändert -> sofort suchen; Suchtext -> kurz entprellt
     Effect::new(move |_| {

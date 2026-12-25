@@ -9,7 +9,7 @@
 //! nie in einer URL – und damit in Protokollen oder im Verlauf – landet.
 
 use axum::extract::{Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use axum::Extension;
@@ -48,7 +48,16 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 pub fn token_from_request(req: &Request) -> Option<String> {
-    let v = req.headers().get(header::AUTHORIZATION)?.to_str().ok()?;
+    token_from_headers(req.headers())
+}
+
+/// Kennung der Anmeldung, über die eine Anfrage kommt (wie in `sessions`)
+pub fn session_hash(headers: &HeaderMap) -> Option<String> {
+    token_from_headers(headers).map(|t| hash_token(&t))
+}
+
+fn token_from_headers(headers: &HeaderMap) -> Option<String> {
+    let v = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     v.strip_prefix("Bearer ").map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
 }
 

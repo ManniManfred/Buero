@@ -26,6 +26,7 @@ pub mod public;
 pub mod results;
 pub mod scan;
 pub mod settings;
+mod settings_search;
 pub mod share;
 pub mod sidebar;
 pub mod splitter;

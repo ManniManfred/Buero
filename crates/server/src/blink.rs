@@ -22,6 +22,7 @@ use tokio::io::AsyncReadExt;
 
 use shared::BlinkCamera;
 
+use crate::push::Message;
 use crate::state::AppState;
 use crate::util::now;
 
@@ -234,6 +235,9 @@ async fn upload_inner(st: &AppState, job: u64, ts: &std::path::Path) -> Result<i
     let _ = tokio::fs::remove_file(&out).await;
     let id = res?;
     tracing::info!("Blink: Aufnahme von {camera} als Dokument {id} abgelegt");
+    let (_, time) = local_date_time(e.started);
+    let msg = Message::new(&format!("Kamera {camera}"), &format!("Neue Aufnahme von {} Uhr", &time[..5]), format!("/#/dokument/{id}"), "");
+    crate::push::notify(st, crate::push::Kind::Blink(id), msg).await;
     Ok(id)
 }
 
@@ -314,6 +318,7 @@ async fn store(st: &AppState, camera: &str, path: &std::path::Path, started: i64
         title: Some(format!("{} – {d}.{m}.{y} {time}", camera)),
         date: Some(date.clone()),
         always_new: true,
+        silent: true,
         ..Default::default()
     };
     let res = crate::api::documents::store_uploads(st, form).await.map_err(|e| anyhow!(e.message))?;

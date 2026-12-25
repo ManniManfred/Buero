@@ -910,8 +910,9 @@ async fn run_backup(st: &AppState, busy: Busy) {
         // Kein Fehler: Nach dem Neustart geht es weiter, Hochgeladenes bleibt
         _ = st.restart.cancelled() => return,
     };
+    let mut report = false;
     let saved = update(st, |s| {
-        s.last_attempt = Some(started);
+        let before = s.last_attempt.replace(started);
         match &res {
             Ok(text) => {
                 s.last_success = Some(started);
@@ -921,6 +922,7 @@ async fn run_backup(st: &AppState, busy: Busy) {
             }
             Err(e) => {
                 s.last_error = format!("{e:#}");
+                report = report_failure(s.error_since, before, started);
                 s.error_since.get_or_insert(started);
             }
         }
@@ -928,10 +930,25 @@ async fn run_backup(st: &AppState, busy: Busy) {
     .await;
     match res {
         Ok(text) => tracing::info!("Sicherung nach OneDrive: {text}"),
-        Err(e) => tracing::warn!("Sicherung nach OneDrive fehlgeschlagen: {e:#}"),
+        Err(e) => {
+            tracing::warn!("Sicherung nach OneDrive fehlgeschlagen: {e:#}");
+            if report {
+                let msg = crate::push::Message::new("Sicherung fehlgeschlagen", &format!("OneDrive: {e:#}"), "/#/einstellungen".into(), "backup");
+                crate::push::notify(st, crate::push::Kind::Backup, msg).await;
+            }
+        }
     }
     if let Err(e) = saved {
         tracing::warn!("OneDrive: Stand nicht gespeichert: {e:#}");
+    }
+}
+
+/// Fehler als Benachrichtigung melden? Beim ersten Mal und dann einmal am Tag,
+/// solange es nicht klappt – nicht bei jedem stündlichen Versuch.
+fn report_failure(since: Option<i64>, before: Option<i64>, now: i64) -> bool {
+    match (since, before) {
+        (Some(since), Some(before)) => (now - since) / 86400 > (before - since) / 86400,
+        _ => true,
     }
 }
 
@@ -1804,6 +1821,17 @@ mod tests {
         let failed = Settings { last_error: "x".into(), ..s };
         assert!(!due(&failed, t + 3599));
         assert!(due(&failed, t + 3600));
+    }
+
+    #[test]
+    fn failures_are_reported_daily() {
+        let day = 86400;
+        assert!(report_failure(None, None, 100));
+        assert!(report_failure(None, Some(50), 100));
+        assert!(!report_failure(Some(100), Some(100), 100 + 3600));
+        assert!(!report_failure(Some(100), Some(100 + 22 * 3600), 100 + 23 * 3600));
+        assert!(report_failure(Some(100), Some(100 + 23 * 3600), 100 + day));
+        assert!(!report_failure(Some(100), Some(100 + day), 100 + day + 3600));
     }
 
     #[test]

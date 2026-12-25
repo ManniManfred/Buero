@@ -22,3 +22,6 @@ CREATE INDEX idx_todos_assignee ON todos(assignee_id) WHERE assignee_id IS NOT N
 -- todo_days.user_id kennt auch 0 (Hauptanmeldung), daher ohne Fremdschlüssel
 CREATE TRIGGER users_delete AFTER DELETE ON users
 BEGIN DELETE FROM todo_days WHERE user_id = OLD.id; END;
+
+-- Wem das Gerät gehört; NULL = Hauptanmeldung
+ALTER TABLE push_devices ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;

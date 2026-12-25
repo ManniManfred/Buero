@@ -3,7 +3,7 @@
 
 use axum::body::Body;
 use axum::extract::{Multipart, Path, Query, Request, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use std::collections::HashMap;
@@ -144,6 +144,10 @@ pub(crate) struct UploadForm {
     pub same_name_version: bool,
     /// Wer hochlädt: Ein vorhandenes Dokument gleichen Inhalts zählt nur, wenn er es ändern darf
     pub rights: Rights,
+    /// Neue Dokumente nicht als Push-Benachrichtigung melden (der Aufrufer meldet selbst)
+    pub silent: bool,
+    /// Anmeldung, über die hochgeladen wird: Dieses Gerät bekommt keine Benachrichtigung
+    pub session: Option<String>,
 }
 
 /// Multipart-Formular lesen: beliebig viele Felder `file`, optional
@@ -242,7 +246,7 @@ fn parse_mtime(s: &str) -> Option<i64> {
     s.trim().parse::<i64>().ok().filter(|t| *t > 0)
 }
 
-pub async fn upload(State(st): State<AppState>, rights: Rights, mut mp: Multipart) -> AppResult<Json<Vec<UploadResult>>> {
+pub async fn upload(State(st): State<AppState>, rights: Rights, headers: HeaderMap, mut mp: Multipart) -> AppResult<Json<Vec<UploadResult>>> {
     let mut form = read_upload_form(&st, &mut mp, st.config.max_upload_bytes, true).await?;
     if let Err(e) = rights.check_target(&form.collections) {
         for u in &form.uploads {
@@ -251,12 +255,15 @@ pub async fn upload(State(st): State<AppState>, rights: Rights, mut mp: Multipar
         return Err(e);
     }
     form.rights = rights;
+    form.session = crate::auth::session_hash(&headers);
     Ok(Json(store_uploads(&st, form).await?))
 }
 
 /// Gestagte Dateien als Dokumente anlegen (Duplikate werden erkannt).
 pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<Vec<UploadResult>> {
-    let UploadForm { uploads, collections, tags, title, date, file_mtime, link_duplicates, always_new, same_name_version, rights, .. } =
+    let UploadForm {
+        uploads, collections, tags, title, date, file_mtime, link_duplicates, always_new, same_name_version, rights, silent, session, ..
+    } =
         form;
     let single = uploads.len() == 1;
     let mut results = Vec::with_capacity(uploads.len());
@@ -361,6 +368,9 @@ pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<
         }
         touched.push(id);
         if !duplicate {
+            if !silent {
+                st.push.add(id, session.clone());
+            }
             let _ = st.jobs.send(id);
         }
         results.push((id, duplicate, false, linked));
@@ -462,7 +472,12 @@ pub struct NewDocument {
 }
 
 /// Neues, leeres Dokument anlegen (Word, Excel, PowerPoint, Text, Markdown)
-pub async fn create_blank(State(st): State<AppState>, rights: Rights, Json(n): Json<NewDocument>) -> AppResult<Json<DocumentSummary>> {
+pub async fn create_blank(
+    State(st): State<AppState>,
+    rights: Rights,
+    headers: HeaderMap,
+    Json(n): Json<NewDocument>,
+) -> AppResult<Json<DocumentSummary>> {
     rights.check_target(&n.collection_ids)?;
     let mut title = n.title.trim().to_string();
     let ext = crate::templates::NEW_TYPES
@@ -491,6 +506,7 @@ pub async fn create_blank(State(st): State<AppState>, rights: Rights, Json(n): J
         link_duplicates: true,
         always_new: true,
         rights,
+        session: crate::auth::session_hash(&headers),
         ..Default::default()
     };
     let r = store_uploads(&st, form).await?;
