@@ -23,6 +23,7 @@ use shared::{PublicDocument, PublicShare, Share, ShareInput, ShareKey, ShareUnlo
 use super::documents::{read_upload_form, serve, serve_document, store_uploads};
 use crate::auth::constant_time_eq;
 use crate::db;
+use crate::rights::Rights;
 use crate::security;
 use crate::error::{AppError, AppResult};
 use crate::sign;
@@ -30,7 +31,7 @@ use crate::state::AppState;
 use crate::util::now;
 
 #[derive(FromRow, Clone)]
-struct ShareRow {
+pub(super) struct ShareRow {
     id: i64,
     token: String,
     document_id: Option<i64>,
@@ -104,16 +105,8 @@ pub struct ListParams {
     collection_id: Option<i64>,
 }
 
-pub async fn list(State(st): State<AppState>, Query(p): Query<ListParams>) -> AppResult<Json<Vec<Share>>> {
-    let rows: Vec<ShareRow> = sqlx::query_as(&format!(
-        "SELECT {SHARE_COLS} FROM shares WHERE (?1 IS NULL OR document_id = ?1) AND (?2 IS NULL OR collection_id = ?2) \
-         AND (document_id IS NULL OR document_id IN (SELECT id FROM active_documents)) \
-         ORDER BY created_at DESC"
-    ))
-    .bind(p.document_id)
-    .bind(p.collection_id)
-    .fetch_all(&st.pool)
-    .await?;
+pub async fn list(State(st): State<AppState>, rights: Rights, Query(p): Query<ListParams>) -> AppResult<Json<Vec<Share>>> {
+    let rows = visible(&st, &rights, p.document_id, p.collection_id).await?;
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
         out.push(to_share(&st, r).await?);
@@ -121,12 +114,32 @@ pub async fn list(State(st): State<AppState>, Query(p): Query<ListParams>) -> Ap
     Ok(Json(out))
 }
 
-pub async fn create(State(st): State<AppState>, Json(i): Json<ShareInput>) -> AppResult<Json<Share>> {
+/// Freigaben, die der Benutzer verwalten darf: nur für Dokumente und
+/// Sammlungen, die er bearbeiten darf (der Link kann Hochladen erlauben)
+pub(super) async fn visible(st: &AppState, rights: &Rights, document: Option<i64>, collection: Option<i64>) -> AppResult<Vec<ShareRow>> {
+    let rows: Vec<ShareRow> = sqlx::query_as(&format!(
+        "SELECT {SHARE_COLS} FROM shares WHERE (?1 IS NULL OR document_id = ?1) AND (?2 IS NULL OR collection_id = ?2) \
+         AND (document_id IS NULL OR document_id IN (SELECT id FROM active_documents)) \
+         ORDER BY created_at DESC"
+    ))
+    .bind(document)
+    .bind(collection)
+    .fetch_all(&st.pool)
+    .await?;
+    let docs: Vec<i64> = rows.iter().filter_map(|r| r.document_id).collect();
+    let docs = rights.editable(&st.pool, &docs).await?;
+    let ok = |r: &ShareRow| r.document_id.is_none_or(|d| docs.contains(&d)) && r.collection_id.is_none_or(|c| rights.can_write(c));
+    Ok(rows.into_iter().filter(ok).collect())
+}
+
+pub async fn create(State(st): State<AppState>, rights: Rights, Json(i): Json<ShareInput>) -> AppResult<Json<Share>> {
     match (i.document_id, i.collection_id) {
         (Some(d), None) => {
+            rights.check_edit(&st.pool, &[d]).await?;
             db::get_doc(&st.pool, d).await?.ok_or_else(AppError::not_found)?;
         }
         (None, Some(c)) => {
+            rights.check_collections(&[c])?;
             let exists: Option<i64> =
                 sqlx::query_scalar("SELECT id FROM collections WHERE id = ?").bind(c).fetch_optional(&st.pool).await?;
             exists.ok_or_else(AppError::not_found)?;
@@ -166,7 +179,10 @@ pub async fn create(State(st): State<AppState>, Json(i): Json<ShareInput>) -> Ap
     Ok(Json(to_share(&st, row).await?))
 }
 
-pub async fn delete(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<StatusCode> {
+pub async fn delete(State(st): State<AppState>, rights: Rights, Path(id): Path<i64>) -> AppResult<StatusCode> {
+    if !rights.is_full() && !visible(&st, &rights, None, None).await?.iter().any(|s| s.id == id) {
+        return Err(AppError::not_found());
+    }
     let n = sqlx::query("DELETE FROM shares WHERE id = ?").bind(id).execute(&st.pool).await?.rows_affected();
     if n == 0 {
         return Err(AppError::not_found());

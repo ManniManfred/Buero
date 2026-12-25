@@ -416,7 +416,7 @@ pub async fn upload_version_multipart(
 async fn get_links(st: &AppState, lock: &Access, args: &Value) -> Result<Value, String> {
     let id = need(args, "id")?;
     need_doc(st, lock, id).await?;
-    let l = links::get(State(st.clone()), Path(id)).await.map_err(msg)?.0;
+    let l = links::get(State(st.clone()), crate::rights::Rights::full(), Path(id)).await.map_err(msg)?.0;
     let brief = |d: &DocumentSummary| {
         json!({ "id": d.id, "title": d.title, "filename": d.original_filename, "kind": d.kind, "document_date": d.document_date })
     };
@@ -447,7 +447,7 @@ async fn link(st: &AppState, lock: &Access, args: &Value) -> Result<Value, Strin
             return Err("Das Unterdokument hängt schon unter einem Dokument, das dieser Zugang nicht sieht".into());
         }
     }
-    links::add(State(st.clone()), Path(id), Json(LinkInput { target, kind })).await.map_err(msg)?;
+    links::add(State(st.clone()), crate::rights::Rights::full(), Path(id), Json(LinkInput { target, kind })).await.map_err(msg)?;
     get_links(st, lock, args).await
 }
 
@@ -455,7 +455,7 @@ async fn unlink(st: &AppState, lock: &Access, args: &Value) -> Result<Value, Str
     let (id, target) = (need(args, "id")?, need(args, "target_id")?);
     need_doc(st, lock, id).await?;
     need_doc(st, lock, target).await?;
-    links::remove(State(st.clone()), Path((id, target))).await.map_err(msg)?;
+    links::remove(State(st.clone()), crate::rights::Rights::full(), Path((id, target))).await.map_err(msg)?;
     get_links(st, lock, args).await
 }
 
@@ -503,7 +503,7 @@ async fn update_collection(st: &AppState, lock: &Access, args: &Value) -> Result
     if input.name.is_none() && input.parent_id.is_none() && input.color.is_none() {
         return Err("Nichts zu ändern angegeben".into());
     }
-    let c = collections::update(State(st.clone()), Path(id), Json(input)).await.map_err(name_msg)?.0;
+    let c = collections::update(State(st.clone()), crate::rights::Rights::full(), Path(id), Json(input)).await.map_err(name_msg)?.0;
     let tree = db::collection_tree(&st.pool).await.map_err(err)?;
     Ok(json!({ "id": id, "path": paths(&tree, &[id]).remove(0), "color": c.color }))
 }
@@ -536,7 +536,7 @@ async fn delete_collection(st: &AppState, lock: &Access, args: &Value) -> Result
         }
     }
     let path = paths(&tree, &[id]).remove(0);
-    collections::delete(State(st.clone()), Path(id)).await.map_err(msg)?;
+    collections::delete(State(st.clone()), crate::rights::Rights::full(), Path(id)).await.map_err(msg)?;
     Ok(json!({ "deleted": path, "collections": subtree.len(), "documents_kept": docs.len() }))
 }
 
@@ -607,7 +607,7 @@ async fn update_tag(st: &AppState, lock: &Access, args: &Value) -> Result<Value,
     if input.name.is_none() && input.color.is_none() {
         return Err("Nichts zu ändern angegeben".into());
     }
-    let t = tags::update(State(st.clone()), Path(id), Json(input)).await.map_err(name_msg)?.0;
+    let t = tags::update(State(st.clone()), crate::rights::Rights::full(), Path(id), Json(input)).await.map_err(name_msg)?.0;
     Ok(json!({ "id": id, "name": t.name, "color": t.color }))
 }
 
@@ -616,7 +616,7 @@ async fn delete_tag(st: &AppState, lock: &Access, args: &Value) -> Result<Value,
     let name = need_tag(st, lock, id).await?;
     let docs = db::docs_with_tag(&st.pool, id).await.map_err(err)?;
     no_hidden_docs(st, lock, &docs).await?;
-    tags::delete(State(st.clone()), Path(id)).await.map_err(msg)?;
+    tags::delete(State(st.clone()), crate::rights::Rights::full(), Path(id)).await.map_err(msg)?;
     Ok(json!({ "deleted": name, "documents_kept": docs.len() }))
 }
 
@@ -642,7 +642,7 @@ fn farm_json(o: &FarmObject, documents: usize) -> Value {
 }
 
 async fn all_farm(st: &AppState) -> Result<Vec<FarmObject>, String> {
-    Ok(farm::list(State(st.clone())).await.map_err(msg)?.0)
+    Ok(farm::list(State(st.clone()), crate::rights::Rights::full()).await.map_err(msg)?.0)
 }
 
 /// Zugeordnete Schläge und Tiere eines Dokuments (für `get_document`)
@@ -691,7 +691,7 @@ async fn list_farm(st: &AppState, lock: &Access, args: &Value) -> Result<Value, 
 
 async fn farm_overview(st: &AppState) -> Result<Value, String> {
     // Ohne die Dokumentlisten der Übersicht: Sie enthielten auch gesperrte Dokumente
-    let d = farm::dashboard(State(st.clone())).await.map_err(msg)?.0;
+    let d = farm::dashboard(State(st.clone()), crate::rights::Rights::full()).await.map_err(msg)?.0;
     Ok(json!({
         "fields": d.fields,
         "area": (d.area * 10_000.0).round() / 10_000.0,
@@ -774,7 +774,7 @@ async fn assign_farm(st: &AppState, lock: &Access, args: &Value) -> Result<Value
     }
     let n = docs.len();
     let input = BulkUpdate { ids: docs, add_farm: add.clone(), remove_farm: remove.clone(), ..Default::default() };
-    documents::bulk(State(st.clone()), Json(input)).await.map_err(msg)?;
+    documents::bulk(State(st.clone()), crate::rights::Rights::full(), Json(input)).await.map_err(msg)?;
     Ok(json!({ "documents": n, "added": add, "removed": remove }))
 }
 

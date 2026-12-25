@@ -12,13 +12,14 @@ use shared::{DocumentLinks, LinkInput};
 
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::rights::Rights;
 use crate::state::AppState;
 use crate::util::now;
 
-pub async fn get(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<Json<DocumentLinks>> {
-    let doc = db::get_doc(&st.pool, id).await?.ok_or_else(AppError::not_found)?;
+pub async fn get(State(st): State<AppState>, rights: Rights, Path(id): Path<i64>) -> AppResult<Json<DocumentLinks>> {
+    let doc = rights.doc(&st.pool, id).await?;
     let parent = match doc.parent_id {
-        Some(p) => db::summary(&st.pool, p).await?,
+        Some(p) => rights.summaries(&st.pool, &[p]).await?.into_iter().next(),
         None => None,
     };
     let child_ids: Vec<i64> = sqlx::query_scalar(
@@ -37,8 +38,8 @@ pub async fn get(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<J
     .await?;
     Ok(Json(DocumentLinks {
         parent,
-        children: db::summaries(&st.pool, &child_ids).await?,
-        related: db::summaries(&st.pool, &related_ids).await?,
+        children: rights.summaries(&st.pool, &child_ids).await?,
+        related: rights.summaries(&st.pool, &related_ids).await?,
     }))
 }
 
@@ -87,7 +88,8 @@ pub async fn relate(st: &AppState, a: i64, b: i64) -> AppResult<()> {
     Ok(())
 }
 
-pub async fn add(State(st): State<AppState>, Path(id): Path<i64>, Json(i): Json<LinkInput>) -> AppResult<StatusCode> {
+pub async fn add(State(st): State<AppState>, rights: Rights, Path(id): Path<i64>, Json(i): Json<LinkInput>) -> AppResult<StatusCode> {
+    rights.check_edit(&st.pool, &[id, i.target]).await?;
     for d in [id, i.target] {
         db::get_doc(&st.pool, d).await?.ok_or_else(AppError::not_found)?;
     }
@@ -102,7 +104,8 @@ pub async fn add(State(st): State<AppState>, Path(id): Path<i64>, Json(i): Json<
 }
 
 /// Verknüpfung zwischen zwei Dokumenten lösen (Unterdokument oder Verweis)
-pub async fn remove(State(st): State<AppState>, Path((id, target)): Path<(i64, i64)>) -> AppResult<StatusCode> {
+pub async fn remove(State(st): State<AppState>, rights: Rights, Path((id, target)): Path<(i64, i64)>) -> AppResult<StatusCode> {
+    rights.check_edit(&st.pool, &[id, target]).await?;
     sqlx::query("UPDATE documents SET parent_id = NULL WHERE (id = ? AND parent_id = ?) OR (id = ? AND parent_id = ?)")
         .bind(id)
         .bind(target)

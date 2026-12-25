@@ -9,28 +9,48 @@ use shared::{Tag, TagInput};
 
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::rights::Rights;
 use crate::state::AppState;
 
-pub async fn list(State(st): State<AppState>) -> AppResult<Json<Vec<Tag>>> {
-    let rows: Vec<(i64, String, Option<String>, i64)> = sqlx::query_as(
-        "SELECT t.id, t.name, t.color, (SELECT COUNT(*) FROM document_tags dt JOIN active_documents d ON d.id = dt.document_id WHERE dt.tag_id = t.id) \
-         FROM tags t ORDER BY t.name COLLATE NOCASE",
-    )
-    .fetch_all(&st.pool)
-    .await?;
-    Ok(Json(
-        rows.into_iter()
-            .map(|(id, name, color, document_count)| Tag { id, name, color, document_count })
-            .collect(),
-    ))
+pub async fn list(State(st): State<AppState>, rights: Rights) -> AppResult<Json<Vec<Tag>>> {
+    let mut tags = all(&st, &rights).await?;
+    if !rights.is_full() {
+        // Tags, die nur an fremden Dokumenten hängen, nicht anbieten
+        let used: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT tag_id FROM document_tags").fetch_all(&st.pool).await?;
+        tags.retain(|t| t.document_count > 0 || !used.contains(&t.id));
+    }
+    Ok(Json(tags))
 }
 
-async fn get_one(st: &AppState, id: i64) -> AppResult<Tag> {
-    list(State(st.clone())).await?.0.into_iter().find(|t| t.id == id).ok_or_else(AppError::not_found)
+async fn all(st: &AppState, rights: &Rights) -> AppResult<Vec<Tag>> {
+    let rows: Vec<(i64, String, Option<String>, i64)> = sqlx::query_as(&format!(
+        "SELECT t.id, t.name, t.color, (SELECT COUNT(*) FROM document_tags dt JOIN {} d ON d.id = dt.document_id WHERE dt.tag_id = t.id) \
+         FROM tags t ORDER BY t.name COLLATE NOCASE",
+        rights.docs()
+    ))
+    .fetch_all(&st.pool)
+    .await?;
+    Ok(rows.into_iter().map(|(id, name, color, document_count)| Tag { id, name, color, document_count }).collect())
+}
+
+/// Umbenennen und löschen nur, wenn alle Dokumente mit dem Tag änderbar sind
+async fn check_all_editable(st: &AppState, rights: &Rights, tag: i64) -> AppResult<()> {
+    if rights.is_full() {
+        return Ok(());
+    }
+    let docs: Vec<i64> = sqlx::query_scalar("SELECT document_id FROM document_tags WHERE tag_id = ?").bind(tag).fetch_all(&st.pool).await?;
+    if rights.editable(&st.pool, &docs).await?.len() < docs.len() {
+        return Err(AppError::new(StatusCode::FORBIDDEN, "Der Tag wird auch für Dokumente verwendet, die du nicht ändern darfst"));
+    }
+    Ok(())
+}
+
+async fn get_one(st: &AppState, rights: &Rights, id: i64) -> AppResult<Tag> {
+    all(st, rights).await?.into_iter().find(|t| t.id == id).ok_or_else(AppError::not_found)
 }
 
 /// Legt einen Tag an – existiert der Name schon, wird der vorhandene geliefert.
-pub async fn create(State(st): State<AppState>, Json(i): Json<TagInput>) -> AppResult<Json<Tag>> {
+pub async fn create(State(st): State<AppState>, rights: Rights, Json(i): Json<TagInput>) -> AppResult<Json<Tag>> {
     let name = i.name.as_deref().map(str::trim).filter(|n| !n.is_empty())
         .ok_or_else(|| AppError::bad_request("Name fehlt"))?;
     sqlx::query("INSERT OR IGNORE INTO tags (name, color) VALUES (?, ?)")
@@ -42,10 +62,11 @@ pub async fn create(State(st): State<AppState>, Json(i): Json<TagInput>) -> AppR
         .bind(name)
         .fetch_one(&st.pool)
         .await?;
-    Ok(Json(get_one(&st, id).await?))
+    Ok(Json(get_one(&st, &rights, id).await?))
 }
 
-pub async fn update(State(st): State<AppState>, Path(id): Path<i64>, Json(i): Json<TagInput>) -> AppResult<Json<Tag>> {
+pub async fn update(State(st): State<AppState>, rights: Rights, Path(id): Path<i64>, Json(i): Json<TagInput>) -> AppResult<Json<Tag>> {
+    check_all_editable(&st, &rights, id).await?;
     if let Some(name) = i.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         sqlx::query("UPDATE tags SET name = ? WHERE id = ?").bind(name).bind(id).execute(&st.pool).await
             .map_err(|e| match &e {
@@ -60,10 +81,11 @@ pub async fn update(State(st): State<AppState>, Path(id): Path<i64>, Json(i): Js
     }
     let docs = db::docs_with_tag(&st.pool, id).await?;
     st.reindex(&docs).await?;
-    Ok(Json(get_one(&st, id).await?))
+    Ok(Json(get_one(&st, &rights, id).await?))
 }
 
-pub async fn delete(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<StatusCode> {
+pub async fn delete(State(st): State<AppState>, rights: Rights, Path(id): Path<i64>) -> AppResult<StatusCode> {
+    check_all_editable(&st, &rights, id).await?;
     let docs = db::docs_with_tag(&st.pool, id).await?;
     let n = sqlx::query("DELETE FROM tags WHERE id = ?").bind(id).execute(&st.pool).await?.rows_affected();
     if n == 0 {

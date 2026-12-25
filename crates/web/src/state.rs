@@ -370,6 +370,19 @@ impl Ctx {
         self.me.with_untracked(|m| m.admin)
     }
 
+    /// Sieht nur ausgewählte Sammlungen, keinen Eingang
+    pub fn is_scoped(&self) -> bool {
+        self.me.with_untracked(|m| m.scoped)
+    }
+
+    /// Darf in diese Sammlung ablegen (`None` = Eingang)?
+    pub fn can_file(&self, collection: Option<i64>) -> bool {
+        match collection {
+            Some(id) => self.collections.with(|cs| !cs.iter().any(|x| x.id == id && x.read_only)),
+            None => !self.is_scoped(),
+        }
+    }
+
     /// Stand des HI-Tier-Abrufs (für den Hinweis bei Fehlern)
     pub async fn load_hit(&self) {
         if !self.is_admin() {

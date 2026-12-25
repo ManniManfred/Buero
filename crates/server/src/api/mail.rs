@@ -252,6 +252,19 @@ pub async fn cancel(Path(id): Path<i64>) -> AppResult<StatusCode> {
     }
 }
 
-pub async fn email_info(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<Json<EmailInfo>> {
-    Ok(Json(crate::email::info(&st, id).await?))
+pub async fn email_info(State(st): State<AppState>, rights: crate::rights::Rights, Path(id): Path<i64>) -> AppResult<Json<EmailInfo>> {
+    if rights.visible(&st.pool, &[id]).await?.is_empty() {
+        return Err(AppError::not_found());
+    }
+    let mut info = crate::email::info(&st, id).await?;
+    if !rights.is_full() {
+        // Verlauf und Anhänge nur, soweit sichtbar
+        let ids: Vec<i64> = info.thread.iter().chain(&info.attached_to).map(|r| r.id).collect();
+        let seen = rights.visible(&st.pool, &ids).await?;
+        info.thread.retain(|r| seen.contains(&r.id));
+        info.attached_to.retain(|r| seen.contains(&r.id));
+        let ids: Vec<i64> = info.attachments.iter().map(|d| d.id).collect();
+        info.attachments = rights.summaries(&st.pool, &ids).await?;
+    }
+    Ok(Json(info))
 }

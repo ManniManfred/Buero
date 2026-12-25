@@ -231,13 +231,24 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   zugewiesen“, `#/aufgaben/mir`); „Mein Tag“ gilt je Person, Fälliges erscheint dort nur
   beim Zuständigen bzw. ohne Zuständigen bei allen. Listen, Aufgaben und Stern sind gemeinsam. Geladen werden alle offenen und die letzten 500 erledigten Aufgaben.
 - **Benutzer** (Einstellungen → Benutzer): Zugänge mit Namen und eigenem Passwort, dazu
-  bleibt die **Hauptanmeldung** ohne Namen mit `BUERO_PASSWORD` bestehen. Alle Benutzer
-  sehen und bearbeiten **denselben Bestand** (Dokumente, Sammlungen, Tags, Betrieb, Aufgaben,
-  Freigabelinks, Papierkorb); Rechte je Sammlung gibt es nicht. **Verwalter** – immer auch die
-  Hauptanmeldung – dürfen außerdem Benutzer, Erscheinungsbild, Postfächer, Kameras,
-  HI-Tier, KI-Zugang, Datensicherung und Wartung. Benutzer lassen sich umbenennen, sperren und
-  löschen und bekommen bei Bedarf ein neues Passwort; ihr Passwort ändern sie selbst
-  unter Einstellungen → Allgemein.
+  bleibt die **Hauptanmeldung** ohne Namen mit `BUERO_PASSWORD` bestehen. **Verwalter** –
+  immer auch die Hauptanmeldung – sehen alles und dürfen außerdem Benutzer, Erscheinungsbild,
+  Postfächer, Kameras, HI-Tier, KI-Zugang, Datensicherung und Wartung. Benutzer lassen sich
+  umbenennen, sperren und löschen und bekommen bei Bedarf ein neues Passwort; ihr Passwort
+  ändern sie selbst unter Einstellungen → Allgemein.
+- **Rechte je Sammlung**: Ein Benutzer sieht alles oder nur ausgewählte Sammlungen, jeweils
+  samt Untersammlungen, zum **Lesen** oder zum **Bearbeiten**. Mit Auswahl gilt:
+  - Sichtbar ist ein Dokument, sobald es in einer freigegebenen Sammlung liegt – auch wenn es
+    zusätzlich in anderen liegt. Der Eingang und alles Übrige bleiben unsichtbar, auch in Suche,
+    Übersicht, Verknüpfungen, Laufwerk und Sync-Ordner.
+  - Neue Dokumente kommen immer in eine bearbeitbare Sammlung. Aus der letzten Sammlung
+    lässt sich ein Dokument nicht nehmen, nur löschen; im Laufwerk und Sync-Ordner kommt es
+    dabei in den Papierkorb (Desktop-Programm aktualisieren).
+  - Löschen und wiederherstellen geht nur, wenn alle Sammlungen des Dokuments bearbeitbar
+    sind; endgültig löschen nie.
+  - Untersammlungen lassen sich anlegen und ändern, die freigegebene Sammlung selbst nicht.
+  - **Gemeinsam bleiben** Aufgaben (Titel, Notizen), Schläge und Tiere; verknüpfte Dokumente
+    erscheinen nur, wenn man sie sehen darf.
 - **Datensicherung**: Backup als tar-Archiv herunterladen und wieder einspielen,
   direkt in der Oberfläche; auf Wunsch automatisch täglich oder wöchentlich nach
   **OneDrive** (siehe [Sicherung nach OneDrive](#sicherung-nach-onedrive)).
@@ -498,7 +509,11 @@ Minuten und ca. 2–4 GB RAM).
 - **Benutzer**: eigene Passwörter (mindestens 8 Zeichen, gespeichert als Argon2-Hash) mit
   derselben Sperre nach Fehlversuchen. Sperren, Löschen oder ein neues Passwort vom
   Verwalter beenden alle Anmeldungen des Benutzers sofort; Gesperrte und Gelöschte
-  können auch mit noch offenen Datei-Links nichts mehr abrufen. Ohne `BUERO_PASSWORD` ist Büro offen, dann
+  können auch mit noch offenen Datei-Links nichts mehr abrufen. Rechte je Sammlung
+  prüft der Server bei jeder Anfrage, Änderungen gelten sofort. Bereits heruntergeladene,
+  offline gespeicherte oder in Euro-Office geöffnete Dokumente holt das nicht zurück.
+  Über die Suche lässt sich erraten, ob ein sichtbares Dokument auch in einer unsichtbaren
+  Sammlung mit einem bestimmten Namen liegt. Ohne `BUERO_PASSWORD` ist Büro offen, dann
   lassen sich keine Benutzer anlegen. Freigabelinks und KI-Schlüssel gehören keinem
   Benutzer und gelten nach dessen Löschen weiter.
 - **Abmelden**: Wird `BUERO_PASSWORD` geändert, sind beim nächsten Start alle
@@ -978,7 +993,7 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 |---|---|---|
 | `POST` | `/api/auth/login` | `{"password": "…"}` → `{"token": "…"}`; als Benutzer zusätzlich `"username"` |
 | `POST` | `/api/auth/password` | Eigenes Passwort ändern: `{ "current", "new" }` |
-| `GET/POST` | `/api/users` · `PATCH/DELETE /api/users/{id}` | Benutzer (nur Verwalter) |
+| `GET/POST` | `/api/users` · `PATCH/DELETE /api/users/{id}` | Benutzer (nur Verwalter); Rechte: `"scope": {"collections": [{"id", "write"}]}`, `null` = alle |
 | `GET` | `/api/auth/status` | Anmeldung nötig / gültig? Wer ist angemeldet, mit Verwalterrechten? |
 | `GET` | `/api/dashboard` | Übersicht: Speicherplatz (Datenträger, Belegung nach Bereichen) und Kennzahlen |
 | `GET` | `/api/desktop` · `/desktop/{datei}` | Angebotene Installationsdateien des Desktop-Clients · Download (ohne Anmeldung) |

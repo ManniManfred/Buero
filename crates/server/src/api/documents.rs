@@ -20,6 +20,7 @@ use shared::{
 use super::trash::trash_docs;
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::rights::Rights;
 use crate::search::Query_;
 use crate::state::AppState;
 use crate::storage::StagedFile;
@@ -27,12 +28,20 @@ use crate::util::{self, now, parse_ids};
 
 pub async fn list(
     State(st): State<AppState>,
+    rights: Rights,
     Query(p): Query<SearchParams>,
 ) -> AppResult<Json<ListResponse>> {
     let started = std::time::Instant::now();
+    // Fremde Sammlungen, der Eingang oder gar keine Freigabe: kein Treffer
+    let collections = parse_ids(&p.collections);
+    if let Some(roots) = rights.search_roots() {
+        if roots.is_empty() || p.unfiled || !collections.iter().all(|c| rights.sees(*c)) {
+            return Ok(Json(ListResponse { total: 0, items: Vec::new(), took_ms: 0.0, fuzzy: false }));
+        }
+    }
     let q = Query_ {
         text: p.q.chars().take(500).collect(),
-        collections: parse_ids(&p.collections),
+        collections,
         direct: p.direct,
         hide_children: p.hide_children,
         tags: parse_ids(&p.tags),
@@ -40,7 +49,7 @@ pub async fn list(
         kind: p.kind.clone(),
         unfiled: p.unfiled,
         exclude_collections: Vec::new(),
-        any_collections: Vec::new(),
+        any_collections: rights.search_roots().unwrap_or_default().to_vec(),
         sort: p.sort.clone(),
         offset: p.offset,
         limit: if p.limit == 0 { 50 } else { p.limit },
@@ -48,7 +57,7 @@ pub async fn list(
     let st2 = st.clone();
     let hits = tokio::task::spawn_blocking(move || st2.search.search(&q)).await??;
     let ids: Vec<i64> = hits.ids.iter().map(|(id, _)| *id).collect();
-    let mut items = db::summaries(&st.pool, &ids).await?;
+    let mut items = rights.summaries(&st.pool, &ids).await?;
 
     if !p.q.trim().is_empty() && !items.is_empty() {
         let texts = db::contents(&st.pool, &ids).await?;
@@ -75,9 +84,9 @@ pub async fn list(
     }))
 }
 
-pub async fn get(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<Json<DocumentDetail>> {
-    let row = db::get_doc(&st.pool, id).await?.ok_or_else(AppError::not_found)?;
-    let summary = db::summary(&st.pool, id).await?.ok_or_else(AppError::not_found)?;
+pub async fn get(State(st): State<AppState>, rights: Rights, Path(id): Path<i64>) -> AppResult<Json<DocumentDetail>> {
+    let row = rights.doc(&st.pool, id).await?;
+    let summary = rights.summary(&st.pool, id).await?;
     let content_length: i64 = sqlx::query_scalar("SELECT length(content) FROM active_documents WHERE id = ?")
         .bind(id)
         .fetch_one(&st.pool)
@@ -133,6 +142,8 @@ pub(crate) struct UploadForm {
     /// Datei dessen neue Version. Feld `same_name=version`; nur für angemeldete
     /// Benutzer, nicht für Freigabelinks und den KI-Zugang.
     pub same_name_version: bool,
+    /// Wer hochlädt: Ein vorhandenes Dokument gleichen Inhalts zählt nur, wenn er es ändern darf
+    pub rights: Rights,
 }
 
 /// Multipart-Formular lesen: beliebig viele Felder `file`, optional
@@ -231,14 +242,21 @@ fn parse_mtime(s: &str) -> Option<i64> {
     s.trim().parse::<i64>().ok().filter(|t| *t > 0)
 }
 
-pub async fn upload(State(st): State<AppState>, mut mp: Multipart) -> AppResult<Json<Vec<UploadResult>>> {
-    let form = read_upload_form(&st, &mut mp, st.config.max_upload_bytes, true).await?;
+pub async fn upload(State(st): State<AppState>, rights: Rights, mut mp: Multipart) -> AppResult<Json<Vec<UploadResult>>> {
+    let mut form = read_upload_form(&st, &mut mp, st.config.max_upload_bytes, true).await?;
+    if let Err(e) = rights.check_target(&form.collections) {
+        for u in &form.uploads {
+            st.storage.discard(&u.staged).await;
+        }
+        return Err(e);
+    }
+    form.rights = rights;
     Ok(Json(store_uploads(&st, form).await?))
 }
 
 /// Gestagte Dateien als Dokumente anlegen (Duplikate werden erkannt).
 pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<Vec<UploadResult>> {
-    let UploadForm { uploads, collections, tags, title, date, file_mtime, link_duplicates, always_new, same_name_version, .. } =
+    let UploadForm { uploads, collections, tags, title, date, file_mtime, link_duplicates, always_new, same_name_version, rights, .. } =
         form;
     let single = uploads.len() == 1;
     let mut results = Vec::with_capacity(uploads.len());
@@ -269,6 +287,16 @@ pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<
         }
         let existing: Option<i64> = if always_new {
             None
+        } else if !rights.is_full() {
+            // Fremde Dokumente weder verraten noch verknüpfen: dann ein eigenes anlegen
+            let ids: Vec<i64> = sqlx::query_scalar(
+                "SELECT DISTINCT v.document_id FROM document_versions v JOIN active_documents d ON d.id = v.document_id \
+                 WHERE v.sha256 = ? ORDER BY v.document_id",
+            )
+            .bind(&u.staged.sha256)
+            .fetch_all(&st.pool)
+            .await?;
+            rights.editable(&st.pool, &ids).await?.first().copied()
         } else {
             sqlx::query_scalar(db::DOC_WITH_SHA)
                 .bind(&u.staged.sha256)
@@ -340,7 +368,7 @@ pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<
     st.reindex(&touched).await?;
 
     let all: Vec<i64> = results.iter().map(|(id, ..)| *id).collect();
-    let summaries = db::summaries(&st.pool, &all).await?;
+    let summaries = rights.summaries(&st.pool, &all).await?;
     Ok(results
         .into_iter()
         .filter_map(|(id, duplicate, new_version, linked_collections)| {
@@ -401,6 +429,7 @@ pub(crate) async fn same_name_doc(
 /// schon? Antwort in derselben Reihenfolge, `null` wo es keines gibt.
 pub async fn same_name(
     State(st): State<AppState>,
+    rights: Rights,
     Json(items): Json<Vec<shared::SameNameItem>>,
 ) -> AppResult<Json<Vec<Option<DocumentSummary>>>> {
     if items.len() > 10_000 {
@@ -415,10 +444,11 @@ pub async fn same_name(
         }
         let filename = sanitize_filename(&it.filename);
         let name = shared::drive_file_name(&util::title_from_filename(&filename), &filename).to_lowercase();
-        found.push(by_collection[&it.collection_id].get(&name).copied());
+        let visible = it.collection_id.map_or(rights.is_full(), |c| rights.sees(c));
+        found.push(by_collection[&it.collection_id].get(&name).copied().filter(|_| visible));
     }
     let ids: Vec<i64> = found.iter().flatten().copied().collect();
-    let summaries = db::summaries(&st.pool, &ids).await?;
+    let summaries = rights.summaries(&st.pool, &ids).await?;
     Ok(Json(found.into_iter().map(|id| id.and_then(|id| summaries.iter().find(|s| s.id == id).cloned())).collect()))
 }
 
@@ -432,7 +462,8 @@ pub struct NewDocument {
 }
 
 /// Neues, leeres Dokument anlegen (Word, Excel, PowerPoint, Text, Markdown)
-pub async fn create_blank(State(st): State<AppState>, Json(n): Json<NewDocument>) -> AppResult<Json<DocumentSummary>> {
+pub async fn create_blank(State(st): State<AppState>, rights: Rights, Json(n): Json<NewDocument>) -> AppResult<Json<DocumentSummary>> {
+    rights.check_target(&n.collection_ids)?;
     let mut title = n.title.trim().to_string();
     let ext = crate::templates::NEW_TYPES
         .iter()
@@ -459,6 +490,7 @@ pub async fn create_blank(State(st): State<AppState>, Json(n): Json<NewDocument>
         title: Some(title),
         link_duplicates: true,
         always_new: true,
+        rights,
         ..Default::default()
     };
     let r = store_uploads(&st, form).await?;
@@ -481,10 +513,12 @@ pub struct VersionParams {
 
 pub async fn new_version(
     State(st): State<AppState>,
+    rights: Rights,
     Path(id): Path<i64>,
     Query(p): Query<VersionParams>,
     mut mp: Multipart,
 ) -> AppResult<Json<DocumentSummary>> {
+    rights.check_edit(&st.pool, &[id]).await?;
     let doc = db::get_doc(&st.pool, id).await?.ok_or_else(AppError::not_found)?;
     if let Some(basis) = p.basis {
         if basis != doc.version {
@@ -531,7 +565,7 @@ pub async fn new_version(
         // Eine evtl. offene Euro-Office-Sitzung bezieht sich auf die alte Fassung
         sqlx::query("UPDATE documents SET office_key = NULL WHERE id = ?").bind(id).execute(&st.pool).await?;
     }
-    db::summary(&st.pool, id).await?.map(Json).ok_or_else(AppError::not_found)
+    Ok(Json(rights.summary(&st.pool, id).await?))
 }
 
 /// Gestagte Datei als neue Version eines Dokuments speichern. Gleicher Inhalt
@@ -588,17 +622,22 @@ pub(crate) async fn add_version(
 
 pub async fn update(
     State(st): State<AppState>,
+    rights: Rights,
     Path(id): Path<i64>,
-    Json(u): Json<DocumentUpdate>,
+    Json(mut u): Json<DocumentUpdate>,
 ) -> AppResult<Json<DocumentSummary>> {
+    rights.check_edit(&st.pool, &[id]).await?;
     db::get_doc(&st.pool, id).await?.ok_or_else(AppError::not_found)?;
     // Für Unterdokumente: Sammlungen vorher, um nur die Änderung zu übertragen
     let old_collections: Vec<i64> = sqlx::query_scalar("SELECT collection_id FROM document_collections WHERE document_id = ?")
         .bind(id)
         .fetch_all(&st.pool)
         .await?;
+    if let Some(cs) = &mut u.collection_ids {
+        *cs = rights.merge_collections(&old_collections, cs)?;
+    }
     let children = if u.with_children && u.collection_ids.is_some() {
-        db::descendants_of(&st.pool, &[id]).await?
+        rights.editable(&st.pool, &db::descendants_of(&st.pool, &[id]).await?).await?
     } else {
         Vec::new()
     };
@@ -635,6 +674,7 @@ pub async fn update(
                     .bind(child).bind(c).execute(&mut *tx).await?;
             }
         }
+        rights.check_filed(&mut tx, &[children.as_slice(), &[id]].concat()).await?;
     }
     if let Some(ts) = &u.tag_ids {
         sqlx::query("DELETE FROM document_tags WHERE document_id = ?").bind(id).execute(&mut *tx).await?;
@@ -655,7 +695,7 @@ pub async fn update(
     let mut touched = children;
     touched.push(id);
     st.reindex(&touched).await?;
-    db::summary(&st.pool, id).await?.map(Json).ok_or_else(AppError::not_found)
+    Ok(Json(rights.summary(&st.pool, id).await?))
 }
 
 #[derive(Deserialize)]
@@ -665,22 +705,27 @@ pub struct DeleteParams {
 }
 
 /// In den Papierkorb verschieben (endgültig löschen: `api::trash`)
-pub async fn delete(State(st): State<AppState>, Path(id): Path<i64>, Query(p): Query<DeleteParams>) -> AppResult<StatusCode> {
+pub async fn delete(State(st): State<AppState>, rights: Rights, Path(id): Path<i64>, Query(p): Query<DeleteParams>) -> AppResult<StatusCode> {
+    rights.check_delete(&st.pool, &[id]).await?;
     let mut ids = vec![id];
     if p.with_children {
-        ids.extend(db::descendants_of(&st.pool, &[id]).await?);
+        ids.extend(rights.deletable(&st.pool, &db::descendants_of(&st.pool, &[id]).await?).await?);
     }
     trash_docs(&st, &ids).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn bulk(State(st): State<AppState>, Json(mut b): Json<BulkUpdate>) -> AppResult<StatusCode> {
+pub async fn bulk(State(st): State<AppState>, rights: Rights, Json(mut b): Json<BulkUpdate>) -> AppResult<StatusCode> {
     let children = if b.with_children { db::descendants_of(&st.pool, &b.ids).await? } else { Vec::new() };
     if b.delete {
-        b.ids.extend(children);
+        rights.check_delete(&st.pool, &b.ids).await?;
+        b.ids.extend(rights.deletable(&st.pool, &children).await?);
         trash_docs(&st, &b.ids).await?;
         return Ok(StatusCode::NO_CONTENT);
     }
+    rights.check_edit(&st.pool, &b.ids).await?;
+    rights.check_collections(&[b.add_collections.as_slice(), &b.remove_collections].concat())?;
+    let children = rights.editable(&st.pool, &children).await?;
     let mut tx = st.pool.begin().await?;
     // Sammlungen auch für Unterdokumente, Tags, Schläge und Tiere nur für die gewählten Dokumente
     for &id in b.ids.iter().chain(children.iter()) {
@@ -712,13 +757,17 @@ pub async fn bulk(State(st): State<AppState>, Json(mut b): Json<BulkUpdate>) -> 
                 .bind(id).bind(o).execute(&mut *tx).await?;
         }
     }
-    tx.commit().await?;
     b.ids.extend(children);
+    if !b.remove_collections.is_empty() {
+        rights.check_filed(&mut tx, &b.ids).await?;
+    }
+    tx.commit().await?;
     st.reindex(&b.ids).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn reprocess(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<StatusCode> {
+pub async fn reprocess(State(st): State<AppState>, rights: Rights, Path(id): Path<i64>) -> AppResult<StatusCode> {
+    rights.check_edit(&st.pool, &[id]).await?;
     let n = sqlx::query("UPDATE documents SET extract_status = 'pending', extract_error = NULL WHERE id = ? AND deleted_at IS NULL")
         .bind(id)
         .execute(&st.pool)
@@ -755,11 +804,12 @@ fn content_disposition(inline: bool, filename: &str) -> HeaderValue {
 
 pub async fn file(
     State(st): State<AppState>,
+    rights: Rights,
     Path(id): Path<i64>,
     Query(p): Query<FileParams>,
     req: Request,
 ) -> AppResult<Response> {
-    let doc = db::get_doc(&st.pool, id).await?.ok_or_else(AppError::not_found)?;
+    let doc = rights.doc(&st.pool, id).await?;
     serve_document(&st, &doc, p.version, p.download, req).await
 }
 
@@ -809,9 +859,13 @@ pub(crate) async fn serve_document(
 
 pub async fn thumbnail(
     State(st): State<AppState>,
+    rights: Rights,
     Path(id): Path<i64>,
     req: Request,
 ) -> AppResult<Response> {
+    if rights.visible(&st.pool, &[id]).await?.is_empty() {
+        return Err(AppError::not_found());
+    }
     let path = st.storage.thumb_path(id);
     if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
         return Err(AppError::not_found());
@@ -823,8 +877,8 @@ pub async fn thumbnail(
 }
 
 /// PDF-Vorschau einer Office-Datei (über Euro-Office, beim ersten Abruf erzeugt)
-pub async fn preview(State(st): State<AppState>, Path(id): Path<i64>, req: Request) -> AppResult<Response> {
-    let doc = db::get_doc(&st.pool, id).await?.ok_or_else(AppError::not_found)?;
+pub async fn preview(State(st): State<AppState>, rights: Rights, Path(id): Path<i64>, req: Request) -> AppResult<Response> {
+    let doc = rights.doc(&st.pool, id).await?;
     if !crate::preview::available(&st, &doc) {
         return Err(AppError::not_found());
     }
@@ -875,7 +929,8 @@ pub(crate) async fn serve(path: std::path::PathBuf, mime: &str, req: Request) ->
     Ok(res.map(Body::new))
 }
 
-pub async fn text(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<Response> {
+pub async fn text(State(st): State<AppState>, rights: Rights, Path(id): Path<i64>) -> AppResult<Response> {
+    rights.doc(&st.pool, id).await?;
     let content: Option<String> = sqlx::query_scalar("SELECT content FROM active_documents WHERE id = ?")
         .bind(id)
         .fetch_optional(&st.pool)
@@ -977,6 +1032,7 @@ mod tests {
         let ask = |filename: &str, collection_id: Option<i64>| shared::SameNameItem { filename: filename.into(), collection_id };
         let found = same_name(
             State(st.clone()),
+            Rights::full(),
             Json(vec![ask("fasan TOT.mscz", Some(band)), ask("Fasan tot.mscz", Some(other)), ask("Fasan tot.pdf", Some(band))]),
         )
         .await
@@ -1053,8 +1109,8 @@ mod tests {
         .0;
 
         // einzeln (Detailansicht) und per Mehrfachauswahl
-        let _ = update(State(st.clone()), Path(vet), Json(DocumentUpdate { farm_ids: Some(vec![cow.id]), ..Default::default() })).await.unwrap();
-        bulk(State(st.clone()), Json(BulkUpdate { ids: vec![soil, vet], add_farm: vec![field.id], ..Default::default() })).await.unwrap();
+        let _ = update(State(st.clone()), Rights::full(), Path(vet), Json(DocumentUpdate { farm_ids: Some(vec![cow.id]), ..Default::default() })).await.unwrap();
+        bulk(State(st.clone()), Rights::full(), Json(BulkUpdate { ids: vec![soil, vet], add_farm: vec![field.id], ..Default::default() })).await.unwrap();
         let summary = db::summary(&st.pool, vet).await.unwrap().unwrap();
         assert_eq!(summary.farm_ids, vec![field.id, cow.id]);
 
@@ -1062,7 +1118,7 @@ mod tests {
             let st = st.clone();
             async move {
                 let p = SearchParams { farm, q: q.into(), ..Default::default() };
-                let mut ids: Vec<i64> = list(State(st), Query(p)).await.unwrap().0.items.iter().map(|d| d.id).collect();
+                let mut ids: Vec<i64> = list(State(st), Rights::full(), Query(p)).await.unwrap().0.items.iter().map(|d| d.id).collect();
                 ids.sort_unstable();
                 ids
             }
@@ -1082,17 +1138,17 @@ mod tests {
         assert!(find(String::new(), "Berta").await.is_empty());
 
         // Entfernen per Mehrfachauswahl, Löschen des Schlags: Dokumente bleiben
-        bulk(State(st.clone()), Json(BulkUpdate { ids: vec![vet], remove_farm: vec![field.id], ..Default::default() })).await.unwrap();
+        bulk(State(st.clone()), Rights::full(), Json(BulkUpdate { ids: vec![vet], remove_farm: vec![field.id], ..Default::default() })).await.unwrap();
         assert_eq!(find(field.id.to_string(), "").await, vec![soil]);
         crate::api::farm::delete(State(st.clone()), Path(field.id)).await.unwrap();
         assert!(find(field.id.to_string(), "").await.is_empty());
         assert!(db::summary(&st.pool, soil).await.unwrap().unwrap().farm_ids.is_empty());
-        let objects = crate::api::farm::list(State(st.clone())).await.unwrap().0;
+        let objects = crate::api::farm::list(State(st.clone()), Rights::full()).await.unwrap().0;
         assert_eq!(objects.len(), 1);
         assert_eq!(objects[0].document_count, 1);
 
         // Betriebs-Übersicht: das Tierarzt-Dokument ist zugeordnet, die anderen neu und ohne
-        let d = crate::api::farm::dashboard(State(st.clone())).await.unwrap().0;
+        let d = crate::api::farm::dashboard(State(st.clone()), Rights::full()).await.unwrap().0;
         assert_eq!((d.animals, d.fields), (1, 0));
         assert_eq!(d.recent.iter().map(|r| (r.doc.id, r.farm_ids.clone())).collect::<Vec<_>>(), vec![(vet, vec![cow.id])]);
         let mut unassigned: Vec<i64> = d.unassigned.iter().map(|b| b.id).collect();

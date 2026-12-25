@@ -392,7 +392,7 @@ pub fn spawn(st: AppState) {
 }
 
 async fn list_all(st: &AppState) -> AppResult<Vec<FarmObject>> {
-    Ok(list(State(st.clone())).await?.0)
+    Ok(list(State(st.clone()), crate::rights::Rights::full()).await?.0)
 }
 
 #[cfg(test)]

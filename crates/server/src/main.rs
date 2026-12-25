@@ -17,6 +17,7 @@ mod mail;
 mod musescore;
 mod onedrive;
 mod preview;
+mod rights;
 mod search;
 mod security;
 mod sign;

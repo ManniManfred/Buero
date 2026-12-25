@@ -81,6 +81,7 @@ impl DocRow {
             email_sent_at: None,
             snippet: None,
             score: None,
+            read_only: false,
         }
     }
 }
@@ -111,7 +112,7 @@ fn push_ids(qb: &mut QueryBuilder<'_, Sqlite>, ids: &[i64]) {
 }
 
 /// Lädt Zuordnungen (Sammlungen, Tags) für viele Dokumente auf einmal.
-async fn memberships(
+pub async fn memberships(
     pool: &SqlitePool,
     table: &str,
     col: &str,

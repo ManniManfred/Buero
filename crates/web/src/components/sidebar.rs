@@ -219,11 +219,13 @@ pub fn Sidebar() -> impl IntoView {
                     <span class="label"><Icon name="layers" />"Alle Dokumente"</span>
                     <span class="count">{move || c.stats.get().documents}</span>
                 </div>
-                <div class="nav-item" class:active=move || !c.dashboard.get() && c.unfiled.get() on:click=select_unfiled
-                    title="Dokumente, die noch keiner Sammlung zugeordnet sind">
-                    <span class="label"><Icon name="inbox" />"Eingang"</span>
-                    <span class="count">{move || c.stats.get().unfiled}</span>
-                </div>
+                {(!c.is_scoped()).then(|| view! {
+                    <div class="nav-item" class:active=move || !c.dashboard.get() && c.unfiled.get() on:click=select_unfiled
+                        title="Dokumente, die noch keiner Sammlung zugeordnet sind">
+                        <span class="label"><Icon name="inbox" />"Eingang"</span>
+                        <span class="count">{move || c.stats.get().unfiled}</span>
+                    </div>
+                })}
                 <div class="nav-item" class:active=move || c.dashboard.get() && c.trash.get() on:click=move |_| c.open_trash()
                     title="Gelöschte Dokumente wiederherstellen oder endgültig löschen">
                     <span class="label"><Icon name="trash" />"Papierkorb"</span>
@@ -247,7 +249,9 @@ pub fn Sidebar() -> impl IntoView {
                     if let Some(id) = can_move_to(c, None) { ev.prevent_default(); move_collection(c, id, None, None); }
                 }>
                 <span>"Sammlungen"</span>
-                <button class="icon" title="Neue Sammlung" on:click=move |_| create_collection(c, None)><Icon name="plus" class="sm" /></button>
+                {(!c.is_scoped()).then(|| view! {
+                    <button class="icon" title="Neue Sammlung" on:click=move |_| create_collection(c, None)><Icon name="plus" class="sm" /></button>
+                })}
             </div>
             <Show when=move || c.collections.with(|v| v.len() > 5)>
                 <div class="tree-search">
@@ -271,7 +275,11 @@ pub fn Sidebar() -> impl IntoView {
                     }
                 }}
                 <Show when=move || c.collections.with(|v| v.is_empty())>
-                    <p class="muted small">"Noch keine Sammlungen. Ein Dokument kann in beliebig vielen Sammlungen liegen."</p>
+                    <p class="muted small">{if c.is_scoped() {
+                        "Für dich ist noch keine Sammlung freigegeben. Bitte wende dich an den Verwalter."
+                    } else {
+                        "Noch keine Sammlungen. Ein Dokument kann in beliebig vielen Sammlungen liegen."
+                    }}</p>
                 </Show>
             </div>
 
@@ -393,12 +401,13 @@ fn tree_level(
             // Bei Suche alles aufgeklappt, was passt
             let is_open = move || searching || open.with(|o| o.get(&id).copied().unwrap_or(open_by_default(depth)));
             let drag_over = RwSignal::new(false);
+            let read_only = col.read_only;
             let name = col.name.clone();
             let color = col.color.clone().unwrap_or_default();
             view! {
                 <div class="tree-node">
                     <div class="nav-item tree-row"
-                        draggable="true"
+                        draggable=if read_only { "false" } else { "true" }
                         class:active=move || c.collection.get() == Some(id)
                         class:drop-target=move || drag_over.get()
                         on:dragstart=move |ev| {
@@ -416,7 +425,7 @@ fn tree_level(
                             c.collection.set(if c.collection.get_untracked() == Some(id) { None } else { Some(id) });
                         }
                         on:dragover=move |ev| {
-                            let ok = has_type(&ev, DRAG_MIME) || (has_type(&ev, COLL_MIME) && can_move_to(c, Some(id)).is_some());
+                            let ok = !read_only && has_type(&ev, DRAG_MIME) || (has_type(&ev, COLL_MIME) && can_move_to(c, Some(id)).is_some());
                             if ok { ev.prevent_default(); drag_over.set(true); }
                         }
                         on:dragleave=move |_| drag_over.set(false)
@@ -451,8 +460,12 @@ fn tree_level(
                         {move || crate::offline::offline().state.with(|s| s.pinned_collections.contains(&id)).then(|| view! {
                             <span class="offline-mark" title="Offline verfügbar (samt Untersammlungen)"><Icon name="cloud-download" class="sm" /></span>
                         })}
+                        {read_only.then(|| view! {
+                            <span class="ai-lock" title="Diese Sammlung darfst du nur lesen"><Icon name="eye" class="sm" /></span>
+                        })}
                         <span class="count">{col.document_count}</span>
                         <span class="row-actions">
+                            {(!read_only).then(|| view! {
                             <button class="icon" title="Sammlung freigeben" on:click={
                                 let name = name.clone();
                                 move |ev| {
@@ -462,6 +475,7 @@ fn tree_level(
                             }><Icon name="link" class="sm" /></button>
                             <button class="icon" title="Untersammlung anlegen"
                                 on:click=move |ev| { ev.stop_propagation(); create_collection(c, Some(id)); }><Icon name="plus" class="sm" /></button>
+                            })}
                             <button class="icon" title="Bearbeiten" on:click={
                                 let name = name.clone();
                                 move |ev| { ev.stop_propagation(); edit_collection(c, id, name.clone()); }
@@ -486,12 +500,22 @@ fn edit_collection(c: Ctx, id: i64, name: String) {
         let lock = if locked { choice("lock", "Für KI-Zugang freigeben", "lock") } else { choice("lock", "Für KI-Zugang sperren", "lock") };
         let o = crate::offline::offline();
         let pinned = o.state.with_untracked(|s| s.pinned_collections.contains(&id));
-        let mut choices = vec![
-            choice("rename", "Umbenennen", "pencil"),
-            choice("color", "Farbe ändern", "tag"),
-            choice("move", "Verschieben", "folder"),
-            lock,
-        ];
+        // Eingeschränkte Benutzer ändern nur Untersammlungen ihrer Sammlungen
+        let scoped = c.is_scoped();
+        let inner = c.collections.with_untracked(|cs| {
+            let writable = |id: i64| cs.iter().find(|x| x.id == id).filter(|x| !x.read_only);
+            writable(id).and_then(|x| x.parent_id).and_then(writable).is_some()
+        });
+        let editable = !scoped || inner;
+        let mut choices = Vec::new();
+        if editable {
+            choices.push(choice("rename", "Umbenennen", "pencil"));
+            choices.push(choice("color", "Farbe ändern", "tag"));
+            choices.push(choice("move", "Verschieben", "folder"));
+        }
+        if !scoped {
+            choices.push(lock);
+        }
         if o.supported {
             choices.push(if pinned {
                 choice("offline", "Nicht mehr offline speichern", "cloud-download")
@@ -499,7 +523,13 @@ fn edit_collection(c: Ctx, id: i64, name: String) {
                 choice("offline", "Offline verfügbar machen", "cloud-download")
             });
         }
-        choices.push(Choice { danger: true, ..choice("delete", "Löschen", "trash") });
+        if editable {
+            choices.push(Choice { danger: true, ..choice("delete", "Löschen", "trash") });
+        }
+        if choices.is_empty() {
+            c.notify("Diese Sammlung kannst du nicht ändern", true);
+            return;
+        }
         let Some(action) = dialog::menu(format!("Sammlung „{name}“"), choices).ask().await else {
             return;
         };
@@ -561,11 +591,13 @@ fn edit_collection(c: Ctx, id: i64, name: String) {
                     }
                     let mut o: Vec<(String, String)> = cs
                         .iter()
-                        .filter(|x| !blocked.contains(&x.id))
+                        .filter(|x| !blocked.contains(&x.id) && !x.read_only)
                         .map(|x| (x.id.to_string(), crate::state::collection_path(cs, x.id)))
                         .collect();
                     o.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
-                    o.insert(0, ("0".into(), "– Oberste Ebene –".into()));
+                    if !scoped {
+                        o.insert(0, ("0".into(), "– Oberste Ebene –".into()));
+                    }
                     o
                 });
                 let current = c.collections.with_untracked(|cs| cs.iter().find(|x| x.id == id).and_then(|x| x.parent_id)).unwrap_or(0);

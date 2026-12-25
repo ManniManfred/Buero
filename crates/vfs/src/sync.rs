@@ -214,7 +214,7 @@ impl Remote for Client {
 }
 
 fn collection_of(c: SyncCollection) -> Collection {
-    Collection { id: c.id, parent_id: c.parent_id, name: c.name, color: None, document_count: 0, ai_locked: false }
+    Collection { id: c.id, parent_id: c.parent_id, name: c.name, color: None, document_count: 0, ai_locked: false, read_only: false }
 }
 
 /// Kurzform als Zusammenfassung; was der Abgleich nicht braucht, bleibt leer
@@ -244,6 +244,7 @@ fn summary_of(d: SyncDocument) -> DocumentSummary {
         email_sent_at: None,
         snippet: None,
         score: None,
+            read_only: false,
     }
 }
 
@@ -830,6 +831,7 @@ impl<R: Remote, L: LocalFs> Engine<R, L> {
                             self.remote
                                 .update_document(*d, &DocumentUpdate { collection_ids: Some(ids), ..Default::default() })
                                 .map(|_| ())
+                                .or_else(|e| if e.needs_collection() { self.remote.delete_document(*d) } else { Err(e) })
                         }
                         None => Ok(()),
                     },
@@ -1085,7 +1087,7 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FakeRemote(RefCell<FakeServer>);
+    struct FakeRemote(RefCell<FakeServer>, std::cell::Cell<bool>);
 
     fn summary(id: i64, title: &str, filename: &str, colls: Vec<i64>, version: i64, size: i64) -> DocumentSummary {
         DocumentSummary {
@@ -1113,6 +1115,7 @@ mod tests {
             email_sent_at: None,
             snippet: None,
             score: None,
+            read_only: false,
         }
     }
 
@@ -1121,7 +1124,7 @@ mod tests {
             let mut s = self.0.borrow_mut();
             s.next += 1;
             let id = s.next;
-            s.colls.insert(id, Collection { id, parent_id: parent, name: name.into(), color: None, document_count: 0, ai_locked: false });
+            s.colls.insert(id, Collection { id, parent_id: parent, name: name.into(), color: None, document_count: 0, ai_locked: false, read_only: false });
             id
         }
         fn doc(&self, title: &str, filename: &str, colls: Vec<i64>, content: &str) -> i64 {
@@ -1191,6 +1194,9 @@ mod tests {
                 d.title = t.clone();
             }
             if let Some(c) = &u.collection_ids {
+                if c.is_empty() && self.1.get() {
+                    return Err(api_err(422));
+                }
                 d.collection_ids = c.clone();
             }
             let d = d.clone();
@@ -1633,6 +1639,18 @@ mod tests {
         e.local.user_delete("Eingang/Bescheid 2024.pdf");
         e.reconcile().unwrap();
         e.reconcile().unwrap();
+        assert!(e.remote.get(doc).is_none());
+    }
+
+    /// Eingeschränkter Benutzer ohne Eingang: aus dem letzten Ordner = Papierkorb
+    #[test]
+    fn delete_without_inbox_access() {
+        let (mut e, _, doc) = setup();
+        e.remote.1.set(true);
+        e.local.user_delete("Steuer/Bescheid 2024.pdf");
+        e.reconcile().unwrap();
+        let p = e.reconcile().unwrap();
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
         assert!(e.remote.get(doc).is_none());
     }
 

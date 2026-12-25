@@ -104,6 +104,9 @@ pub struct DocumentSummary {
     /// HTML-Snippet mit `<b>`-Hervorhebungen (nur bei Suche)
     pub snippet: Option<String>,
     pub score: Option<f32>,
+    /// Der angemeldete Benutzer darf es nur lesen
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -177,6 +180,9 @@ pub struct Collection {
     /// Für den KI-Zugang (MCP) gesperrt – gilt auch für alle Untersammlungen
     #[serde(default)]
     pub ai_locked: bool,
+    /// Der angemeldete Benutzer darf sie nur lesen
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 /// Stand aller Dokumente und Sammlungen für den Sync-Ordner (`/api/sync`)
@@ -339,6 +345,9 @@ pub struct AuthStatus {
     /// Darf Einstellungen, Sicherung und Benutzer ändern (Server ohne Benutzerverwaltung: immer)
     #[serde(default = "yes")]
     pub admin: bool,
+    /// Sieht nur ausgewählte Sammlungen (und keinen Eingang)
+    #[serde(default)]
+    pub scoped: bool,
 }
 
 /// Mindestlänge der Passwörter von Benutzern
@@ -354,6 +363,25 @@ pub struct User {
     pub active: bool,
     pub created_at: i64,
     pub last_login: Option<i64>,
+    /// Freigegebene Sammlungen (samt Untersammlungen); `None` = alle.
+    /// Verwalter sehen unabhängig davon immer alles.
+    #[serde(default)]
+    pub collections: Option<Vec<UserCollection>>,
+}
+
+/// Recht eines Benutzers an einer Sammlung samt Untersammlungen
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct UserCollection {
+    pub id: i64,
+    /// Bearbeiten, sonst nur lesen
+    #[serde(default)]
+    pub write: bool,
+}
+
+/// `collections`: `None` = alle Sammlungen und der Eingang
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct UserScope {
+    pub collections: Option<Vec<UserCollection>>,
 }
 
 /// Benutzer anlegen (Name und Passwort nötig) oder ändern (nur angegebene Felder)
@@ -367,6 +395,9 @@ pub struct UserInput {
     pub admin: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<bool>,
+    /// Rechte an Sammlungen ersetzen
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<UserScope>,
 }
 
 /// Eigenes Passwort ändern (`POST /api/auth/password`)

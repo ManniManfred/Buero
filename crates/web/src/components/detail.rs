@@ -160,6 +160,8 @@ fn DetailBody(
     let c = ctx();
     let s = d.summary.clone();
     let id = s.id;
+    // Nur lesen: Felder gesperrt, nichts zum Ändern anbieten
+    let ro = s.read_only;
     let version_input = NodeRef::<leptos::html::Input>::new();
     let file_url = c.api.file_url(&format!("/api/documents/{id}/file?v={}", s.version));
     let download_url = c.api.file_url(&format!("/api/documents/{id}/file?download=1"));
@@ -284,14 +286,16 @@ fn DetailBody(
             on:click=move |_| c.noten.set(Some(id))>
             <Icon name="noten" />"Noten lesen"
         </button>
-        <button title="Noten ändern (Tonhöhen, Längen, Pausen, Takte, Titel); Speichern legt eine neue Version an"
-            on:click=move |_| { c.noten_edit.set(true); c.noten.set(Some(id)); }>
-            <Icon name="pencil" />"Bearbeiten"
-        </button>
+        {(!ro).then(|| view! {
+            <button title="Noten ändern (Tonhöhen, Längen, Pausen, Takte, Titel); Speichern legt eine neue Version an"
+                on:click=move |_| { c.noten_edit.set(true); c.noten.set(Some(id)); }>
+                <Icon name="pencil" />"Bearbeiten"
+            </button>
+        })}
     });
     let office_btn = move || {
         (c.features.get().office && shared::office_document_type(&ext).is_some()).then(|| {
-            let edit = shared::office_editable(&ext);
+            let edit = !ro && shared::office_editable(&ext);
             view! {
                 <button class="primary" title="In Euro-Office öffnen" on:click=move |_| c.office_doc.set(Some(id))>
                     <Icon name="file-pen" />{if edit { "Bearbeiten" } else { "Ansehen" }}
@@ -304,7 +308,7 @@ fn DetailBody(
     let craft_btn = move || {
         let app = shared::craft_app(&craft_ext)?;
         let f = c.features.get();
-        f.webapps.contains_key(app).then(|| {
+        (!ro && f.webapps.contains_key(app)).then(|| {
             let name = shared::craft_name(app);
             let online = crate::offline::offline().online.get();
             let label = if f.office && online { name.to_string() } else { "Bearbeiten".to_string() };
@@ -316,14 +320,14 @@ fn DetailBody(
         })
     };
     let tupfer_btn = move || {
-        (c.features.get().tupfer && tupfer_ext == "tupfer").then(|| view! {
+        (!ro && c.features.get().tupfer && tupfer_ext == "tupfer").then(|| view! {
             <button class="primary" title="Im Tupfer Designer bearbeiten" on:click=move |_| c.tupfer_doc.set(Some(id))>
                 <Icon name="file-pen" />"Bearbeiten"
             </button>
         })
     };
     let text_btn = {
-        let can = crate::components::editor::editable(&s);
+        let can = !ro && crate::components::editor::editable(&s);
         move || can.then(|| view! {
             <button class="primary" title="Im Editor bearbeiten" on:click=move |_| c.text_doc.set(Some(id))>
                 <Icon name="file-pen" />"Bearbeiten"
@@ -335,7 +339,7 @@ fn DetailBody(
 
     view! {
         <div class="detail-head">
-            <input class="title-input" prop:value=move || title.get()
+            <input class="title-input" readonly=ro prop:value=move || title.get()
                 on:input=move |ev| title.set(event_target_value(&ev))
                 on:change=move |_| save(c, id, DocumentUpdate { title: Some(title.get_untracked()), ..Default::default() }, detail) />
             <button class="icon" title="Schließen (Esc)" on:click=move |_| c.selected.set(None)><Icon name="x" /></button>
@@ -349,8 +353,10 @@ fn DetailBody(
             {text_btn}
             <button on:click=move |_| open_document(c, &open_doc, &open_url)><Icon name="external" />"Öffnen"</button>
             <button on:click=move |_| open_external(&download_url)><Icon name="download" />"Herunterladen"</button>
-            <button title="Bearbeitete Datei als neue Version hochladen"
-                on:click=move |_| { if let Some(i) = version_input.get() { i.click(); } }><Icon name="history" />"Neue Version"</button>
+            {(!ro).then(|| view! {
+                <button title="Bearbeitete Datei als neue Version hochladen"
+                    on:click=move |_| { if let Some(i) = version_input.get() { i.click(); } }><Icon name="history" />"Neue Version"</button>
+            })}
             {
                 let o = crate::offline::offline();
                 o.supported.then(|| {
@@ -372,9 +378,11 @@ fn DetailBody(
                     }
                 })
             }
-            <button title="Link zum Teilen erstellen" on:click=move |_| c.share_target.set(Some(ShareTarget {
-                document_id: Some(id), collection_id: None, name: share_name.clone(),
-            }))><Icon name="link" />"Freigeben"</button>
+            {(!ro).then(|| view! {
+                <button title="Link zum Teilen erstellen" on:click=move |_| c.share_target.set(Some(ShareTarget {
+                    document_id: Some(id), collection_id: None, name: share_name.clone(),
+                }))><Icon name="link" />"Freigeben"</button>
+            })}
             <input type="file" style="display:none" node_ref=version_input on:change=move |_| {
                 let Some(i) = version_input.get() else { return };
                 let Some(f) = i.files().and_then(|f| f.get(0)) else { return };
@@ -388,6 +396,7 @@ fn DetailBody(
                     }
                 });
             } />
+            {(!ro).then(|| view! {
             <button class="danger" title="Löschen" on:click=move |_| {
                 let children = s.child_count;
                 spawn_local(async move {
@@ -406,12 +415,14 @@ fn DetailBody(
                     }
                 });
             }><Icon name="trash" /></button>
+            })}
         </div>
+        {ro.then(|| view! { <p class="muted small read-only-note"><Icon name="eye" class="sm" />"Dieses Dokument darfst du nur lesen."</p> })}
         {(!status.is_empty()).then(|| view! {
             <div class="notice" class:bad=s.extract_status == "failed">
                 {status}
                 {d.extract_error.clone().map(|e| view! { <div class="small">{e}</div> })}
-                {(s.extract_status == "failed").then(|| view! {
+                {(!ro && s.extract_status == "failed").then(|| view! {
                     <button class="link" on:click=move |_| {
                         spawn_local(async move {
                             let _ = c.api.send_empty::<()>("POST", &format!("/api/documents/{id}/reprocess"), None).await;
@@ -435,9 +446,9 @@ fn DetailBody(
             {preview}
         </crate::components::vollbild::PreviewFrame>
 
-        <div class="fields">
+        <div class="fields" class:read-only=ro>
             <label>"Dokumentdatum"
-                <input type="date" prop:value=move || date.get()
+                <input type="date" disabled=ro prop:value=move || date.get()
                     on:change=move |ev| {
                         let v = event_target_value(&ev);
                         date.set(v.clone());
@@ -445,18 +456,21 @@ fn DetailBody(
                     } />
             </label>
             <label>"Notiz"
-                <textarea rows="3" prop:value=move || description.get()
+                <textarea rows="3" readonly=ro prop:value=move || description.get()
                     on:input=move |ev| description.set(event_target_value(&ev))
                     on:change=move |_| save(c, id, DocumentUpdate { description: Some(description.get_untracked()), ..Default::default() }, detail)>
                 </textarea>
             </label>
 
             <div class="field-label">"Sammlungen"</div>
-            <CollectionPicker id=id detail=detail />
+            // `inert`: weder klickbar noch per Tastatur erreichbar
+            <div inert=ro><CollectionPicker id=id detail=detail /></div>
 
             <div class="field-label">"Tags"</div>
-            <TagEditor id=id detail=detail />
-            <crate::components::farm::FarmEditor id=id detail=detail />
+            <div inert=ro>
+                <TagEditor id=id detail=detail />
+                <crate::components::farm::FarmEditor id=id detail=detail />
+            </div>
 
             <crate::components::todos::TodoSection doc=id />
 

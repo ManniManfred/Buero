@@ -12,7 +12,8 @@ use axum::Json;
 use shared::{TrashIds, TrashItem};
 
 use crate::db;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
+use crate::rights::Rights;
 use crate::state::AppState;
 use crate::util::now;
 
@@ -146,7 +147,8 @@ pub(crate) async fn purge_docs(st: &AppState, ids: &[i64]) -> AppResult<()> {
     Ok(())
 }
 
-pub async fn list(State(st): State<AppState>) -> AppResult<Json<Vec<TrashItem>>> {
+/// Eingeschränkte Benutzer sehen nur, was sie auch löschen dürften
+pub async fn list(State(st): State<AppState>, rights: Rights) -> AppResult<Json<Vec<TrashItem>>> {
     #[allow(clippy::type_complexity)]
     let rows: Vec<(i64, String, String, String, String, i64, bool, i64, Option<String>)> = sqlx::query_as(
         "SELECT d.id, d.title, d.original_filename, d.extension, d.mime, d.size, d.has_thumbnail, d.deleted_at, \
@@ -155,8 +157,11 @@ pub async fn list(State(st): State<AppState>) -> AppResult<Json<Vec<TrashItem>>>
     )
     .fetch_all(&st.pool)
     .await?;
+    let ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
+    let allowed: std::collections::HashSet<i64> = rights.deletable(&st.pool, &ids).await?.into_iter().collect();
     Ok(Json(
         rows.into_iter()
+            .filter(|r| allowed.contains(&r.0))
             .map(|(id, title, original_filename, ext, mime, size, has_thumbnail, deleted_at, colls)| TrashItem {
                 id,
                 title,
@@ -171,12 +176,16 @@ pub async fn list(State(st): State<AppState>) -> AppResult<Json<Vec<TrashItem>>>
     ))
 }
 
-pub async fn restore(State(st): State<AppState>, Json(b): Json<TrashIds>) -> AppResult<StatusCode> {
+pub async fn restore(State(st): State<AppState>, rights: Rights, Json(b): Json<TrashIds>) -> AppResult<StatusCode> {
+    rights.check_delete(&st.pool, &b.ids).await?;
     restore_docs(&st, &b.ids).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn purge(State(st): State<AppState>, Json(b): Json<TrashIds>) -> AppResult<StatusCode> {
+pub async fn purge(State(st): State<AppState>, rights: Rights, Json(b): Json<TrashIds>) -> AppResult<StatusCode> {
+    if !rights.is_full() {
+        return Err(AppError::new(StatusCode::FORBIDDEN, "Endgültig löschen dürfen nur Benutzer mit Zugriff auf alle Sammlungen"));
+    }
     purge_docs(&st, &b.ids).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -201,7 +210,7 @@ mod tests {
     }
 
     async fn listed(st: &AppState) -> Vec<i64> {
-        let mut ids: Vec<i64> = documents::list(State(st.clone()), Query(Default::default()))
+        let mut ids: Vec<i64> = documents::list(State(st.clone()), Rights::full(), Query(Default::default()))
             .await
             .unwrap()
             .0
@@ -214,7 +223,7 @@ mod tests {
     }
 
     async fn in_trash(st: &AppState) -> Vec<i64> {
-        let mut ids: Vec<i64> = list(State(st.clone())).await.unwrap().0.iter().map(|d| d.id).collect();
+        let mut ids: Vec<i64> = list(State(st.clone()), Rights::full()).await.unwrap().0.iter().map(|d| d.id).collect();
         ids.sort_unstable();
         ids
     }
@@ -230,7 +239,7 @@ mod tests {
             .fetch_one(&st.pool)
             .await
             .unwrap();
-        let count = || async { crate::api::collections::list(State(st.clone())).await.unwrap().0[0].document_count };
+        let count = || async { crate::api::collections::list(State(st.clone()), Rights::full()).await.unwrap().0[0].document_count };
         let a = add(&st, b"eins", "eins.txt", vec![coll]).await;
         let b = add(&st, b"zwei", "zwei.txt", vec![]).await;
         let file = st.storage.file_path(&db::get_doc(&st.pool, a).await.unwrap().unwrap().sha256);

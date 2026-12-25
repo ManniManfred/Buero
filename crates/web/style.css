@@ -1116,6 +1116,19 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 /* Benutzer */
 .user-form { display: flex; flex-direction: column; gap: 10px; max-width: 360px; margin: 8px 0; }
 .user-form h4 { margin: 0; }
+.user-form.wide, .user-form:has(.user-scope-tree) { max-width: 560px; }
 .user-row > .grow { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
 .user-row .chip { cursor: default; }
 .user-row.locked { opacity: .65; }
+.read-only-note { display: flex; align-items: center; gap: 6px; margin: 6px 14px; }
+.fields.read-only .removable svg:last-child, .fields.read-only .picker, .fields.read-only .tag-input { display: none; }
+.coll-tree-name:disabled { opacity: .5; cursor: default; }
+
+/* Rechte an Sammlungen */
+.user-scope { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.user-scope label { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+.user-scope-tree { max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; padding: 6px; }
+.user-scope-row { display: flex; align-items: center; gap: 6px; min-height: 32px; }
+.user-scope-row .twisty { width: 20px; flex: none; }
+.user-scope-row .grow { min-width: 0; }
+.user-scope-row select { width: auto; flex: none; }

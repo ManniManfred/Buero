@@ -147,6 +147,7 @@ pub fn CollectionTree(
                     let above_chosen = ancestors(cs, chosen.iter().copied());
                     rows.into_iter().map(|TreeRow { col, depth, has_children, open, can_toggle }| {
                         let id = col.id;
+                        let read_only = col.read_only;
                         let on = chosen.contains(&id);
                         let hidden_chosen = has_children && !open && above_chosen.contains(&id);
                         let color = col.color.filter(|x| !x.is_empty()).map(|x| format!("color:{x}")).unwrap_or_default();
@@ -166,7 +167,7 @@ pub fn CollectionTree(
                                 {if checked.is_some() {
                                     view! {
                                         <label class="coll-tree-name">
-                                            <input type="checkbox" prop:checked=on on:change=move |ev| {
+                                            <input type="checkbox" prop:checked=on disabled=read_only on:change=move |ev| {
                                                 // Das Häkchen folgt der gespeicherten Zuordnung (Rückfrage
                                                 // abgebrochen, Fehler: bleibt, wie es war)
                                                 let want = event_target_checked(&ev);
@@ -178,7 +179,7 @@ pub fn CollectionTree(
                                     }.into_any()
                                 } else {
                                     view! {
-                                        <button type="button" class="coll-tree-name" on:click=move |_| on_pick.run((id, true))>{label}</button>
+                                        <button type="button" class="coll-tree-name" disabled=read_only on:click=move |_| on_pick.run((id, true))>{label}</button>
                                     }.into_any()
                                 }}
                             </div>
@@ -229,7 +230,7 @@ pub fn CollectionMenu(label: &'static str, #[prop(into)] on_pick: Callback<i64>)
                         on:keydown=move |ev| if ev.key() == "Enter" {
                             ev.prevent_default();
                             // Nur bei eindeutigem Treffer
-                            let hits = c.collections.with_untracked(|cs| state.filter.with_untracked(|f| matches(cs, f)));
+                            let hits = c.collections.with_untracked(|cs| state.filter.with_untracked(|f| matches(cs, f).into_iter().filter(|id| !cs.iter().any(|x| x.id == *id && x.read_only)).collect::<HashSet<_>>()));
                             if let (1, Some(id)) = (hits.len(), hits.into_iter().next()) { pick(id); }
                         } />
                     <CollectionTree state=state on_pick=move |(id, _)| pick(id) />
@@ -244,7 +245,7 @@ mod tests {
     use super::*;
 
     fn coll(id: i64, parent_id: Option<i64>, name: &str) -> Collection {
-        Collection { id, parent_id, name: name.into(), color: None, document_count: 0, ai_locked: false }
+        Collection { id, parent_id, name: name.into(), color: None, document_count: 0, ai_locked: false, read_only: false }
     }
 
     fn sample() -> Vec<Collection> {

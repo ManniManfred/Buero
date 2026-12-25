@@ -1422,12 +1422,20 @@ impl Vfs {
         let text = match dir {
             Dir::Coll(c) => {
                 let ids: Vec<i64> = doc.collection_ids.iter().copied().filter(|x| *x != c).collect();
-                let d = self
-                    .client
-                    .update_document(id, &DocumentUpdate { collection_ids: Some(ids), ..Default::default() })
-                    .map_err(|e| self.failed("Entfernen", &shown, e))?;
-                self.apply_doc(&d);
-                "Aus der Sammlung entfernt"
+                match self.client.update_document(id, &DocumentUpdate { collection_ids: Some(ids), ..Default::default() }) {
+                    Ok(d) => {
+                        self.apply_doc(&d);
+                        "Aus der Sammlung entfernt"
+                    }
+                    Err(e) if e.needs_collection() => {
+                        self.client.delete_document(id).map_err(|e| self.failed("Löschen", &shown, e))?;
+                        self.apply(move |_, docs| {
+                            docs.remove(&id);
+                        });
+                        "Am Server gelöscht"
+                    }
+                    Err(e) => return Err(self.failed("Entfernen", &shown, e)),
+                }
             }
             Dir::Inbox => {
                 self.client.delete_document(id).map_err(|e| self.failed("Löschen", &shown, e))?;
@@ -1784,11 +1792,12 @@ mod tests {
             email_sent_at: None,
             snippet: None,
             score: None,
+            read_only: false,
         }
     }
 
     fn coll(id: i64, parent: Option<i64>, name: &str) -> Collection {
-        Collection { id, parent_id: parent, name: name.into(), color: None, document_count: 0, ai_locked: false }
+        Collection { id, parent_id: parent, name: name.into(), color: None, document_count: 0, ai_locked: false, read_only: false }
     }
 
     #[test]

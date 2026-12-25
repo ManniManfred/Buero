@@ -69,7 +69,7 @@ pub fn DashboardView() -> impl IntoView {
                 None => view! { <p class="muted">"Lade…"</p> }.into_any(),
                 Some(Err(e)) => view! { <p class="error-text">{e}</p> }.into_any(),
                 Some(Ok(d)) => view! {
-                    <StorageCard d=d.clone() />
+                    {(!c.is_scoped()).then(|| view! { <StorageCard d=d.clone() /> })}
                     <Tiles d=d.clone() />
                     <div class="dash-grid">
                         <KindsCard d=d.clone() />
@@ -189,7 +189,7 @@ fn Tiles(d: Dashboard) -> impl IntoView {
     view! {
         <div class="stat-tiles">
             {tile("Dokumente", d.documents, Some(Box::new(move || show_docs(c, || ()))))}
-            {tile("Im Eingang", d.unfiled, Some(Box::new(move || show_docs(c, || c.unfiled.set(true)))))}
+            {(!c.is_scoped()).then(|| tile("Im Eingang", d.unfiled, Some(Box::new(move || show_docs(c, || c.unfiled.set(true))))))}
             {tile("Sammlungen", d.collections, None)}
             {tile("Tags", d.tags, None)}
             {tile("Freigaben", d.shares, Some(Box::new(move || c.share_target.set(Some(crate::state::ShareTarget::default())))))}

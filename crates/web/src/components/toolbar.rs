@@ -71,9 +71,13 @@ fn SortButton() -> impl IntoView {
 }
 
 /// Suche, Sortierung und Hochladen
+const NO_TARGET: &str = "Bitte zuerst eine Sammlung wählen, die du bearbeiten darfst";
+
 #[component]
 pub fn SearchRow() -> impl IntoView {
     let c = ctx();
+    // Eingeschränkte Benutzer: neue Dokumente nur in eine bearbeitbare Sammlung
+    let no_target = move || !c.can_file(c.collection.get());
     let file_input = NodeRef::<leptos::html::Input>::new();
     let search_input = NodeRef::<leptos::html::Input>::new();
 
@@ -103,14 +107,14 @@ pub fn SearchRow() -> impl IntoView {
             </div>
             <SortSelect />
             <SortButton />
-            <button title=if crate::api::is_desktop() { "Dokument mit dem Scanner oder der Kamera scannen" } else { "Dokument mit der Kamera scannen" }
+            <button disabled=no_target title=move || if no_target() { NO_TARGET } else if crate::api::is_desktop() { "Dokument mit dem Scanner oder der Kamera scannen" } else { "Dokument mit der Kamera scannen" }
                 on:click=move |_| c.scan.set(true)>
                 <Icon name="camera" /><span class="btn-text">"Scannen"</span>
             </button>
-            <button title="Neues Dokument anlegen (Word, Excel, Text, Markdown, …)" on:click=move |_| crate::components::editor::new_document(c)>
+            <button disabled=no_target title=move || if no_target() { NO_TARGET } else { "Neues Dokument anlegen (Word, Excel, Text, Markdown, …)" } on:click=move |_| crate::components::editor::new_document(c)>
                 <Icon name="file-plus" /><span class="btn-text">"Neu"</span>
             </button>
-            <button class="primary" on:click=move |_| { if let Some(i) = file_input.get() { i.click(); } }>
+            <button class="primary" disabled=no_target title=move || if no_target() { NO_TARGET } else { "" } on:click=move |_| { if let Some(i) = file_input.get() { i.click(); } }>
                 <Icon name="upload" /><span class="btn-text">"Hochladen"</span>
             </button>
             <input type="file" multiple style="display:none" node_ref=file_input

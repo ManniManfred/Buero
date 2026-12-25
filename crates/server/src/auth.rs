@@ -27,11 +27,13 @@ pub struct CurrentUser {
     /// Leer bei der Hauptanmeldung
     pub name: String,
     pub admin: bool,
+    /// Nur ausgewählte Sammlungen (siehe `rights`); nie bei Verwaltern
+    pub scoped: bool,
 }
 
 impl CurrentUser {
     pub fn main() -> Self {
-        CurrentUser { id: 0, name: String::new(), admin: true }
+        CurrentUser { id: 0, name: String::new(), admin: true, scoped: false }
     }
 }
 
@@ -55,12 +57,12 @@ pub async fn active_user(state: &AppState, id: i64) -> Option<CurrentUser> {
     if id == 0 {
         return Some(CurrentUser::main());
     }
-    let row: Option<(String, bool)> = sqlx::query_as("SELECT name, admin FROM users WHERE id = ? AND active")
+    let row: Option<(String, bool, bool)> = sqlx::query_as("SELECT name, admin, scoped AND NOT admin FROM users WHERE id = ? AND active")
         .bind(id)
         .fetch_optional(&state.pool)
         .await
         .ok()?;
-    row.map(|(name, admin)| CurrentUser { id, name, admin })
+    row.map(|(name, admin, scoped)| CurrentUser { id, name, admin, scoped })
 }
 
 /// Zu einem gültigen Sitzungs-Token gehörender Benutzer

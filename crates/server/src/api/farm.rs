@@ -17,6 +17,7 @@ use shared::{
 
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::rights::Rights;
 use crate::state::AppState;
 use crate::util::{now, valid_date};
 
@@ -57,9 +58,15 @@ impl From<Row> for FarmObject {
     }
 }
 
-const SELECT: &str = "SELECT o.id, o.kind, o.name, o.number, o.area, o.crop, o.species, o.sex, o.birth_date, o.note, \
-     o.archived, (SELECT COUNT(*) FROM document_farm df JOIN active_documents d ON d.id = df.document_id WHERE df.object_id = o.id) AS document_count \
-     FROM farm_objects o";
+/// Zählt nur Dokumente, die der Benutzer sieht
+fn select(rights: &Rights) -> String {
+    format!(
+        "SELECT o.id, o.kind, o.name, o.number, o.area, o.crop, o.species, o.sex, o.birth_date, o.note, \
+     o.archived, (SELECT COUNT(*) FROM document_farm df JOIN {} d ON d.id = df.document_id WHERE df.object_id = o.id) AS document_count \
+     FROM farm_objects o",
+        rights.docs()
+    )
+}
 
 /// Hektar mit Dezimalkomma und höchstens zwei Nachkommastellen: „2,5“
 pub(crate) fn format_area(a: f64) -> String {
@@ -78,15 +85,15 @@ pub async fn enabled(st: &AppState) -> bool {
 }
 
 /// Alle Schläge und Tiere (auch abgegebene), nach Art und Name
-pub async fn list(State(st): State<AppState>) -> AppResult<Json<Vec<FarmObject>>> {
-    let rows: Vec<Row> = sqlx::query_as(&format!("{SELECT} ORDER BY o.kind DESC, o.archived, o.name COLLATE NOCASE"))
+pub async fn list(State(st): State<AppState>, rights: Rights) -> AppResult<Json<Vec<FarmObject>>> {
+    let rows: Vec<Row> = sqlx::query_as(&format!("{} ORDER BY o.kind DESC, o.archived, o.name COLLATE NOCASE", select(&rights)))
         .fetch_all(&st.pool)
         .await?;
     Ok(Json(rows.into_iter().map(FarmObject::from).collect()))
 }
 
 async fn get_one(st: &AppState, id: i64) -> AppResult<FarmObject> {
-    let row: Option<Row> = sqlx::query_as(&format!("{SELECT} WHERE o.id = ?")).bind(id).fetch_optional(&st.pool).await?;
+    let row: Option<Row> = sqlx::query_as(&format!("{} WHERE o.id = ?", select(&Rights::full()))).bind(id).fetch_optional(&st.pool).await?;
     row.map(FarmObject::from).ok_or_else(AppError::not_found)
 }
 
@@ -267,13 +274,15 @@ fn summarize(objects: &[FarmObject], one_year_ago: &str) -> FarmDashboard {
 }
 
 /// Betriebs-Übersicht: Flächen, Bestand, Lücken und neue Dokumente
-pub async fn dashboard(State(st): State<AppState>) -> AppResult<Json<FarmDashboard>> {
-    let objects = list(State(st.clone())).await?.0;
+pub async fn dashboard(State(st): State<AppState>, rights: Rights) -> AppResult<Json<FarmDashboard>> {
+    let docs = rights.docs();
+    let objects = list(State(st.clone()), rights.clone()).await?.0;
     let one_year_ago: String = sqlx::query_scalar("SELECT date('now', '-1 year')").fetch_one(&st.pool).await?;
     let mut d = summarize(&objects, &one_year_ago);
 
     let recent = super::dashboard::briefs(
         &st.pool,
+        &docs,
         "WHERE id IN (SELECT document_id FROM document_farm) ORDER BY created_at DESC, id DESC LIMIT 8",
     )
     .await?;
@@ -292,8 +301,8 @@ pub async fn dashboard(State(st): State<AppState>) -> AppResult<Json<FarmDashboa
     let unassigned = format!(
         "WHERE parent_id IS NULL AND created_at >= {since} AND id NOT IN (SELECT document_id FROM document_farm)"
     );
-    d.unassigned_count = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM active_documents {unassigned}")).fetch_one(&st.pool).await?;
-    d.unassigned = super::dashboard::briefs(&st.pool, &format!("{unassigned} ORDER BY created_at DESC, id DESC LIMIT 8")).await?;
+    d.unassigned_count = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {docs} {unassigned}")).fetch_one(&st.pool).await?;
+    d.unassigned = super::dashboard::briefs(&st.pool, &docs, &format!("{unassigned} ORDER BY created_at DESC, id DESC LIMIT 8")).await?;
     Ok(Json(d))
 }
 

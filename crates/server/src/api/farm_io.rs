@@ -770,7 +770,7 @@ pub async fn import(State(st): State<AppState>, Query(q): Query<ImportQuery>, bo
     let table = tokio::task::spawn_blocking(move || read_table(&body))
         .await
         .map_err(|e| AppError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
-    let existing = list(State(st.clone())).await?.0;
+    let existing = list(State(st.clone()), crate::rights::Rights::full()).await?.0;
     let kind = q.kind.as_deref().map(str::trim).filter(|k| !k.is_empty());
     let (mut result, plans) = plan(&table, kind, &existing)?;
     if q.apply.as_deref() == Some("1") {
@@ -909,7 +909,7 @@ fn export_kind(kind: &str) -> AppResult<&'static str> {
 /// Schläge bzw. Tiere als CSV-Datei
 pub async fn export(State(st): State<AppState>, Path(kind): Path<String>) -> AppResult<impl IntoResponse> {
     let kind = export_kind(&kind)?;
-    let objects = list(State(st)).await?.0;
+    let objects = list(State(st), crate::rights::Rights::full()).await?.0;
     let name = if kind == FARM_FIELD { "Schlaege" } else { "Tiere" };
     let date = fmt_date(now());
     Ok((

@@ -46,6 +46,14 @@ pub struct ApiError {
     pub message: String,
 }
 
+impl ApiError {
+    /// Das Dokument darf nicht ganz ohne Sammlung bleiben (eingeschränkte
+    /// Benutzer): aus dem letzten Ordner gelöscht heißt dann Papierkorb
+    pub fn needs_collection(&self) -> bool {
+        self.status == Some(422)
+    }
+}
+
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.status {

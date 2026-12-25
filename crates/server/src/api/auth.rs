@@ -23,8 +23,8 @@ pub async fn status(State(st): State<AppState>, req: Request) -> Json<AuthStatus
         None => (!required).then(CurrentUser::main),
     };
     let authenticated = user.is_some();
-    let user = user.unwrap_or(CurrentUser { id: 0, name: String::new(), admin: false });
-    Json(AuthStatus { auth_required: required, authenticated, user_id: user.id, user: user.name, admin: user.admin })
+    let user = user.unwrap_or(CurrentUser { id: 0, name: String::new(), admin: false, scoped: false });
+    Json(AuthStatus { auth_required: required, authenticated, user_id: user.id, user: user.name, admin: user.admin, scoped: user.scoped })
 }
 
 /// Nummer des Benutzers, wenn Name und Passwort stimmen und er nicht gesperrt ist

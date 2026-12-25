@@ -17,6 +17,7 @@ use shared::{
 
 use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult};
+use crate::rights::Rights;
 use crate::state::AppState;
 use crate::util::{now, valid_date};
 
@@ -41,7 +42,7 @@ struct Row {
 }
 
 /// `user`: Person, deren „Mein Tag“ gilt (0 = Hauptanmeldung)
-async fn load(pool: &SqlitePool, user: i64) -> AppResult<Todos> {
+async fn load(pool: &SqlitePool, rights: &Rights, user: i64) -> AppResult<Todos> {
     // Alles aus demselben Stand lesen
     let mut tx = pool.begin().await?;
     let mut lists: Vec<TodoList> = sqlx::query_as::<_, (i64, String, Option<String>)>("SELECT id, name, color FROM todo_lists ORDER BY id")
@@ -76,9 +77,10 @@ async fn load(pool: &SqlitePool, user: i64) -> AppResult<Todos> {
         steps.entry(todo).or_default().push(TodoStep { title, done });
     }
     let mut documents: HashMap<i64, Vec<TodoDocument>> = HashMap::new();
-    for (todo, id, title) in sqlx::query_as::<_, (i64, i64, String)>(
-        "SELECT td.todo_id, d.id, d.title FROM todo_documents td JOIN active_documents d ON d.id = td.document_id ORDER BY td.rowid",
-    )
+    for (todo, id, title) in sqlx::query_as::<_, (i64, i64, String)>(&format!(
+        "SELECT td.todo_id, d.id, d.title FROM todo_documents td JOIN {} d ON d.id = td.document_id ORDER BY td.rowid",
+        rights.docs()
+    ))
     .fetch_all(&mut *tx)
     .await?
     {
@@ -119,8 +121,8 @@ async fn load(pool: &SqlitePool, user: i64) -> AppResult<Todos> {
     Ok(Todos { lists, users, todos })
 }
 
-pub async fn list(State(st): State<AppState>, Extension(me): Extension<CurrentUser>) -> AppResult<Json<Todos>> {
-    Ok(Json(load(&st.pool, me.id).await?))
+pub async fn list(State(st): State<AppState>, rights: Rights, Extension(me): Extension<CurrentUser>) -> AppResult<Json<Todos>> {
+    Ok(Json(load(&st.pool, &rights, me.id).await?))
 }
 
 fn clean_name(name: Option<&str>, missing: &str) -> AppResult<String> {
@@ -179,9 +181,9 @@ async fn set_day(c: &mut SqliteConnection, todo: i64, user: i64, day: Option<Str
 }
 
 /// Verknüpfungen anlegen; was es nicht (mehr) gibt, wird übergangen
-async fn link(c: &mut SqliteConnection, todo: i64, documents: &[i64], farm: &[i64]) -> AppResult<()> {
+async fn link(c: &mut SqliteConnection, rights: &Rights, todo: i64, documents: &[i64], farm: &[i64]) -> AppResult<()> {
     for d in documents {
-        sqlx::query("INSERT OR IGNORE INTO todo_documents (todo_id, document_id) SELECT ?, id FROM active_documents WHERE id = ?")
+        sqlx::query(&format!("INSERT OR IGNORE INTO todo_documents (todo_id, document_id) SELECT ?, id FROM {} WHERE id = ?", rights.docs()))
             .bind(todo)
             .bind(d)
             .execute(&mut *c)
@@ -198,7 +200,7 @@ async fn link(c: &mut SqliteConnection, todo: i64, documents: &[i64], farm: &[i6
 }
 
 /// Aufgabe anlegen; Antwort ist ihre Nummer
-pub async fn create(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Json(i): Json<TodoInput>) -> AppResult<Json<i64>> {
+pub async fn create(State(st): State<AppState>, rights: Rights, Extension(me): Extension<CurrentUser>, Json(i): Json<TodoInput>) -> AppResult<Json<i64>> {
     let title = clean_name(Some(&i.title), "Titel fehlt")?;
     let due = clean_date(i.due.as_deref())?;
     let my_day = clean_date(i.my_day.as_deref())?;
@@ -228,13 +230,14 @@ pub async fn create(State(st): State<AppState>, Extension(me): Extension<Current
     .fetch_one(&mut *tx)
     .await?;
     set_day(&mut tx, id, me.id, my_day).await?;
-    link(&mut tx, id, &i.document_ids, &i.farm_ids).await?;
+    link(&mut tx, &rights, id, &i.document_ids, &i.farm_ids).await?;
     tx.commit().await?;
     Ok(Json(id))
 }
 
 pub async fn update(
     State(st): State<AppState>,
+    rights: Rights,
     Extension(me): Extension<CurrentUser>,
     Path(id): Path<i64>,
     Json(u): Json<TodoUpdate>,
@@ -298,7 +301,7 @@ pub async fn update(
     for o in &u.remove_farm {
         sqlx::query("DELETE FROM todo_farm WHERE todo_id = ? AND object_id = ?").bind(id).bind(o).execute(&mut *tx).await?;
     }
-    link(&mut tx, id, &u.add_documents, &u.add_farm).await?;
+    link(&mut tx, &rights, id, &u.add_documents, &u.add_farm).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -461,11 +464,11 @@ mod tests {
     use crate::state::{cleanup_test_state, test_state};
 
     async fn add(st: &AppState, title: &str) -> i64 {
-        create(State(st.clone()), Extension(CurrentUser::main()), Json(TodoInput { title: title.into(), ..Default::default() })).await.unwrap().0
+        create(State(st.clone()), Rights::full(), Extension(CurrentUser::main()), Json(TodoInput { title: title.into(), ..Default::default() })).await.unwrap().0
     }
 
     async fn all(st: &AppState) -> Todos {
-        load(&st.pool, 0).await.unwrap()
+        load(&st.pool, &Rights::full(), 0).await.unwrap()
     }
 
     async fn one(st: &AppState, id: i64) -> Todo {
@@ -473,7 +476,7 @@ mod tests {
     }
 
     async fn change(st: &AppState, id: i64, u: TodoUpdate) -> AppResult<StatusCode> {
-        update(State(st.clone()), Extension(CurrentUser::main()), Path(id), Json(u)).await
+        update(State(st.clone()), Rights::full(), Extension(CurrentUser::main()), Path(id), Json(u)).await
     }
 
     async fn shift(st: &AppState, id: i64, column_id: i64, before: Option<i64>) -> AppResult<StatusCode> {
@@ -550,12 +553,12 @@ mod tests {
             .fetch_one(&st.pool)
             .await
             .unwrap();
-        let me = CurrentUser { id: anna, name: "Anna".into(), admin: false };
+        let me = CurrentUser { id: anna, name: "Anna".into(), admin: false, scoped: false };
         let id = add(&st, "A").await;
         let day = "2026-03-04";
         let u = TodoUpdate { my_day: Some(day.into()), assignee_id: Some(anna), ..Default::default() };
-        update(State(st.clone()), Extension(me), Path(id), Json(u)).await.unwrap();
-        let hers = load(&st.pool, anna).await.unwrap().todos.remove(0);
+        update(State(st.clone()), Rights::full(), Extension(me), Path(id), Json(u)).await.unwrap();
+        let hers = load(&st.pool, &Rights::full(), anna).await.unwrap().todos.remove(0);
         assert_eq!((hers.my_day.as_deref(), hers.assignee_id), (Some(day), Some(anna)));
         assert_eq!(one(&st, id).await.my_day, None);
         assert!(change(&st, id, TodoUpdate { assignee_id: Some(99), ..Default::default() }).await.is_err());
@@ -586,7 +589,7 @@ mod tests {
             .await
             .unwrap();
         let input = TodoInput { title: "Zahlen".into(), document_ids: vec![doc, 999], farm_ids: vec![cow], ..Default::default() };
-        let id = create(State(st.clone()), Extension(CurrentUser::main()), Json(input)).await.unwrap().0;
+        let id = create(State(st.clone()), Rights::full(), Extension(CurrentUser::main()), Json(input)).await.unwrap().0;
         let t = one(&st, id).await;
         assert_eq!((t.documents.len(), t.farm_ids.as_slice()), (1, [cow].as_slice()));
 

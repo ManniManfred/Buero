@@ -13,6 +13,7 @@ use shared::{SyncCollection, SyncDocument, SyncListing};
 use sqlx::SqlitePool;
 
 use crate::error::AppResult;
+use crate::rights::Rights;
 use crate::state::AppState;
 
 #[derive(Deserialize)]
@@ -22,17 +23,17 @@ pub struct Params {
     since: String,
 }
 
-pub async fn list(State(st): State<AppState>, Query(p): Query<Params>) -> AppResult<Json<SyncListing>> {
-    Ok(Json(load(&st.pool, &st.sync_epoch, &p.since).await?))
+pub async fn list(State(st): State<AppState>, rights: Rights, Query(p): Query<Params>) -> AppResult<Json<SyncListing>> {
+    Ok(Json(load(&st.pool, &rights, &st.sync_epoch, &p.since).await?))
 }
 
 /// `epoch` ist bei jedem Serverstart anders: Nach einer Wiederherstellung kann
 /// derselbe Zählerstand einen anderen Inhalt bedeuten.
-async fn load(pool: &SqlitePool, epoch: &str, since: &str) -> sqlx::Result<SyncListing> {
+async fn load(pool: &SqlitePool, rights: &Rights, epoch: &str, since: &str) -> sqlx::Result<SyncListing> {
     // Eine Transaktion: Zähler und Listen gehören zum selben Stand
     let mut tx = pool.begin().await?;
     let rev: i64 = sqlx::query_scalar("SELECT rev FROM sync_state").fetch_one(&mut *tx).await?;
-    let state = format!("{epoch}-{rev}");
+    let state = format!("{epoch}-{rev}{}", rights.fingerprint());
     if state == since {
         return Ok(SyncListing { state, unchanged: true, collections: Vec::new(), documents: Vec::new() });
     }
@@ -40,17 +41,19 @@ async fn load(pool: &SqlitePool, epoch: &str, since: &str) -> sqlx::Result<SyncL
         .fetch_all(&mut *tx)
         .await?
         .into_iter()
-        .map(|(id, parent_id, name)| SyncCollection { id, parent_id, name })
+        .filter(|c| rights.sees(c.0))
+        .map(|(id, parent_id, name)| SyncCollection { id, parent_id: parent_id.filter(|p| rights.sees(*p)), name })
         .collect();
     let mut members: HashMap<i64, Vec<i64>> = HashMap::new();
     let rows: Vec<(i64, i64)> =
         sqlx::query_as("SELECT document_id, collection_id FROM document_collections").fetch_all(&mut *tx).await?;
-    for (d, c) in rows {
+    for (d, c) in rows.into_iter().filter(|r| rights.sees(r.1)) {
         members.entry(d).or_default().push(c);
     }
-    let documents = sqlx::query_as::<_, (i64, String, String, i64, i64, i64)>(
-        "SELECT id, title, original_filename, size, version, IFNULL(file_mtime, updated_at) FROM active_documents ORDER BY id",
-    )
+    let documents = sqlx::query_as::<_, (i64, String, String, i64, i64, i64)>(&format!(
+        "SELECT id, title, original_filename, size, version, IFNULL(file_mtime, updated_at) FROM {} ORDER BY id",
+        rights.docs()
+    ))
     .fetch_all(&mut *tx)
     .await?
     .into_iter()
@@ -76,7 +79,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("buero-sync-{:016x}", rand::random::<u64>()));
         std::fs::create_dir_all(&dir).unwrap();
         let pool = crate::db::connect(&dir).await.unwrap();
-        let mut last = load(&pool, "a", "").await.unwrap();
+        let mut last = load(&pool, &Rights::full(), "a", "").await.unwrap();
         assert!(!last.unchanged && last.documents.is_empty());
 
         // (Anweisung, im Sync-Ordner zu sehen?)
@@ -98,10 +101,10 @@ mod tests {
         ];
         for (sql, visible) in steps {
             sqlx::query(sql).execute(&pool).await.unwrap();
-            let now = load(&pool, "a", &last.state).await.unwrap();
+            let now = load(&pool, &Rights::full(), "a", &last.state).await.unwrap();
             assert_eq!(now.unchanged, !visible, "{sql}");
             if visible {
-                assert!(load(&pool, "a", &now.state).await.unwrap().unchanged);
+                assert!(load(&pool, &Rights::full(), "a", &now.state).await.unwrap().unchanged);
                 last = now;
             }
         }
@@ -117,9 +120,9 @@ mod tests {
         assert_eq!(last.documents, vec![doc]);
         assert_eq!(last.collections, vec![SyncCollection { id: 1, parent_id: None, name: "A".into() }]);
         // Anderer Serverlauf: nie „unverändert“
-        assert!(!load(&pool, "b", &last.state).await.unwrap().unchanged);
+        assert!(!load(&pool, &Rights::full(), "b", &last.state).await.unwrap().unchanged);
         sqlx::query("DELETE FROM documents").execute(&pool).await.unwrap();
-        assert!(load(&pool, "a", &last.state).await.unwrap().documents.is_empty());
+        assert!(load(&pool, &Rights::full(), "a", &last.state).await.unwrap().documents.is_empty());
         pool.close().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

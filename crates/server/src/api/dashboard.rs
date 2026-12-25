@@ -11,42 +11,42 @@ use axum::Json;
 use shared::{Dashboard, DocumentBrief, KindStat, MonthStat, StorageUsage};
 
 use crate::error::AppResult;
+use crate::rights::Rights;
 use crate::state::AppState;
 
-pub async fn dashboard(State(st): State<AppState>) -> AppResult<Json<Dashboard>> {
+pub async fn dashboard(State(st): State<AppState>, rights: Rights) -> AppResult<Json<Dashboard>> {
     let data_dir = st.config.data_dir.clone();
     let disk = tokio::task::spawn_blocking(move || (disk_space(&data_dir), storage_usage(&data_dir)));
 
     let pool = &st.pool;
-    let (documents, documents_size, pending, failed): (i64, i64, i64, i64) = sqlx::query_as(
+    let docs = rights.docs();
+    let (documents, documents_size, pending, failed): (i64, i64, i64, i64) = sqlx::query_as(&format!(
         "SELECT COUNT(*), IFNULL(SUM(size), 0), \
          IFNULL(SUM(extract_status IN ('pending','processing')), 0), \
-         IFNULL(SUM(extract_status = 'failed'), 0) FROM active_documents",
-    )
+         IFNULL(SUM(extract_status = 'failed'), 0) FROM {docs}",
+    ))
     .fetch_one(pool)
     .await?;
-    let (old_versions, old_versions_size): (i64, i64) = sqlx::query_as(
+    let (old_versions, old_versions_size): (i64, i64) = sqlx::query_as(&format!(
         "SELECT COUNT(*), IFNULL(SUM(v.size), 0) FROM document_versions v \
-         JOIN active_documents d ON d.id = v.document_id WHERE v.version <> d.version",
-    )
+         JOIN {docs} d ON d.id = v.document_id WHERE v.version <> d.version",
+    ))
     .fetch_one(pool)
     .await?;
-    let count = |sql: &'static str| async move { sqlx::query_scalar::<_, i64>(sql).fetch_one(pool).await };
-    let unfiled = count(
-        "SELECT COUNT(*) FROM active_documents d WHERE NOT EXISTS \
-         (SELECT 1 FROM document_collections dc WHERE dc.document_id = d.id)",
-    )
+    let count = |sql: String| async move { sqlx::query_scalar::<_, i64>(&sql).fetch_one(pool).await };
+    let unfiled = count(format!(
+        "SELECT COUNT(*) FROM {docs} d WHERE NOT EXISTS \
+         (SELECT 1 FROM document_collections dc WHERE dc.document_id = d.id)"
+    ))
     .await?;
-    let collections = count("SELECT COUNT(*) FROM collections").await?;
-    let tags = count("SELECT COUNT(*) FROM tags").await?;
-    let shares = count(
-        "SELECT COUNT(*) FROM shares WHERE document_id IS NULL OR document_id IN (SELECT id FROM active_documents)",
-    ).await?;
+    let collections = super::collections::list(State(st.clone()), rights.clone()).await?.0.len() as i64;
+    let tags = super::tags::list(State(st.clone()), rights.clone()).await?.0.len() as i64;
+    let shares = super::shares::visible(&st, &rights, None, None).await?.len() as i64;
 
     // Dokumentart wird aus Endung/MIME-Typ abgeleitet, daher in Rust gruppieren
-    let rows: Vec<(String, String, i64, i64)> = sqlx::query_as(
-        "SELECT extension, mime, COUNT(*), IFNULL(SUM(size), 0) FROM active_documents GROUP BY extension, mime",
-    )
+    let rows: Vec<(String, String, i64, i64)> = sqlx::query_as(&format!(
+        "SELECT extension, mime, COUNT(*), IFNULL(SUM(size), 0) FROM {docs} GROUP BY extension, mime",
+    ))
     .fetch_all(pool)
     .await?;
     let mut kinds: HashMap<&'static str, (i64, i64)> = HashMap::new();
@@ -60,11 +60,11 @@ pub async fn dashboard(State(st): State<AppState>) -> AppResult<Json<Dashboard>>
     kinds.sort_by(|a, b| b.size.cmp(&a.size).then(b.count.cmp(&a.count)));
 
     // Letzte 12 Monate, auch solche ohne neue Dokumente
-    let month_rows: Vec<(String, i64, i64)> = sqlx::query_as(
+    let month_rows: Vec<(String, i64, i64)> = sqlx::query_as(&format!(
         "SELECT strftime('%Y-%m', created_at, 'unixepoch', 'localtime') AS m, COUNT(*), IFNULL(SUM(size), 0) \
-         FROM active_documents WHERE created_at >= CAST(strftime('%s', date('now', 'localtime', 'start of month', '-11 months'), 'utc') AS INTEGER) \
+         FROM {docs} WHERE created_at >= CAST(strftime('%s', date('now', 'localtime', 'start of month', '-11 months'), 'utc') AS INTEGER) \
          GROUP BY m",
-    )
+    ))
     .fetch_all(pool)
     .await?;
     let labels: Vec<String> = sqlx::query_scalar(
@@ -82,10 +82,12 @@ pub async fn dashboard(State(st): State<AppState>) -> AppResult<Json<Dashboard>>
         })
         .collect();
 
-    let largest = briefs(pool, "ORDER BY size DESC, id DESC LIMIT 5").await?;
-    let recent = briefs(pool, "ORDER BY created_at DESC, id DESC LIMIT 5").await?;
+    let largest = briefs(pool, &docs, "ORDER BY size DESC, id DESC LIMIT 5").await?;
+    let recent = briefs(pool, &docs, "ORDER BY created_at DESC, id DESC LIMIT 5").await?;
 
     let ((disk_total, disk_free), storage) = disk.await?;
+    // Der Datenträger als Ganzes geht eingeschränkte Benutzer nichts an
+    let (disk_total, disk_free, storage) = if rights.is_full() { (disk_total, disk_free, storage) } else { Default::default() };
     Ok(Json(Dashboard {
         disk_total,
         disk_free,
@@ -107,9 +109,10 @@ pub async fn dashboard(State(st): State<AppState>) -> AppResult<Json<Dashboard>>
     }))
 }
 
-pub(crate) async fn briefs(pool: &sqlx::SqlitePool, order: &str) -> AppResult<Vec<DocumentBrief>> {
+/// `docs`: Tabelle der Dokumente ([`Rights::docs`])
+pub(crate) async fn briefs(pool: &sqlx::SqlitePool, docs: &str, order: &str) -> AppResult<Vec<DocumentBrief>> {
     let rows: Vec<(i64, String, String, String, i64, i64)> = sqlx::query_as(&format!(
-        "SELECT id, title, extension, mime, size, created_at FROM active_documents {order}"
+        "SELECT id, title, extension, mime, size, created_at FROM {docs} {order}"
     ))
     .fetch_all(pool)
     .await?;

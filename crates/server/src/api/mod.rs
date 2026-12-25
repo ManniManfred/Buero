@@ -13,6 +13,7 @@ use tower_http::trace::TraceLayer;
 use shared::Stats;
 
 use crate::error::AppResult;
+use crate::rights::Rights;
 use crate::state::AppState;
 
 mod auth;
@@ -340,29 +341,37 @@ fn cors() -> CorsLayer {
         .max_age(std::time::Duration::from_secs(3600))
 }
 
-async fn stats(State(st): State<AppState>) -> AppResult<Json<Stats>> {
-    let (documents, total_size, pending, failed): (i64, i64, i64, i64) = sqlx::query_as(
+async fn stats(State(st): State<AppState>, rights: Rights) -> AppResult<Json<Stats>> {
+    let docs = rights.docs();
+    let (documents, total_size, pending, failed): (i64, i64, i64, i64) = sqlx::query_as(&format!(
         "SELECT COUNT(*), IFNULL(SUM(size), 0), \
          IFNULL(SUM(extract_status IN ('pending','processing')), 0), \
-         IFNULL(SUM(extract_status = 'failed'), 0) FROM active_documents",
-    )
+         IFNULL(SUM(extract_status = 'failed'), 0) FROM {docs}"
+    ))
     .fetch_one(&st.pool)
     .await?;
-    let unfiled: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM active_documents d WHERE NOT EXISTS (SELECT 1 FROM document_collections dc WHERE dc.document_id = d.id)",
-    )
+    let unfiled: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM {docs} d WHERE NOT EXISTS (SELECT 1 FROM document_collections dc WHERE dc.document_id = d.id)"
+    ))
     .fetch_one(&st.pool)
     .await?;
-    let trash: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM documents WHERE deleted_at IS NOT NULL").fetch_one(&st.pool).await?;
+    let trash: Vec<i64> = sqlx::query_scalar("SELECT id FROM documents WHERE deleted_at IS NOT NULL").fetch_all(&st.pool).await?;
+    let trash = rights.deletable(&st.pool, &trash).await?.len() as i64;
     Ok(Json(Stats { documents, total_size, pending, failed, unfiled, trash }))
 }
 
-async fn tasks(State(st): State<AppState>) -> AppResult<Json<shared::BackgroundTasks>> {
-    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM active_documents WHERE extract_status = 'pending'")
+async fn tasks(State(st): State<AppState>, rights: Rights) -> AppResult<Json<shared::BackgroundTasks>> {
+    let queued: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {} WHERE extract_status = 'pending'", rights.docs()))
         .fetch_one(&st.pool)
         .await?;
-    Ok(Json(shared::BackgroundTasks { tasks: crate::tasks::list(), queued, now: crate::util::now() }))
+    let mut tasks = crate::tasks::list();
+    if !rights.is_full() {
+        // Titel und Schritte fremder Dokumente (und von Postfächern usw.) nicht verraten
+        let ids: Vec<i64> = tasks.iter().filter_map(|t| t.document_id).collect();
+        let seen = rights.visible(&st.pool, &ids).await?;
+        tasks.retain(|t| t.document_id.is_some_and(|d| seen.contains(&d)));
+    }
+    Ok(Json(shared::BackgroundTasks { tasks, queued, now: crate::util::now() }))
 }
 
 async fn reindex(State(st): State<AppState>) -> AppResult<Json<serde_json::Value>> {

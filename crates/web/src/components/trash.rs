@@ -74,15 +74,17 @@ pub fn TrashView() -> impl IntoView {
                 <Icon name="menu" />
             </button>
             <h2>"Papierkorb"</h2>
-            <button class="danger" disabled=move || !has_items() on:click=move |_| purge(all_ids())>
-                <Icon name="trash" /><span class="btn-text">"Papierkorb leeren"</span>
-            </button>
+            {(!c.is_scoped()).then(|| view! {
+                <button class="danger" disabled=move || !has_items() on:click=move |_| purge(all_ids())>
+                    <Icon name="trash" /><span class="btn-text">"Papierkorb leeren"</span>
+                </button>
+            })}
         </div>
         <Show when=move || checked.with(|s| !s.is_empty())>
             <div class="bulkbar">
                 <strong>{move || format!("{} ausgewählt", checked.with(|s| s.len()))}</strong>
                 <button on:click=move |_| restore(checked_ids())>"Wiederherstellen"</button>
-                <button class="danger" on:click=move |_| purge(checked_ids())>"Endgültig löschen"</button>
+                {(!c.is_scoped()).then(|| view! { <button class="danger" on:click=move |_| purge(checked_ids())>"Endgültig löschen"</button> })}
                 <button class="link" on:click=move |_| checked.set(HashSet::new())>"Auswahl aufheben"</button>
             </div>
         </Show>
@@ -136,8 +138,10 @@ pub fn TrashView() -> impl IntoView {
                                         <button title="Wiederherstellen" on:click=move |ev| { ev.stop_propagation(); restore(vec![id]); }>
                                             <Icon name="history" /><span class="btn-text">"Wiederherstellen"</span>
                                         </button>
-                                        <button class="danger" title="Endgültig löschen" aria-label="Endgültig löschen"
-                                            on:click=move |ev| { ev.stop_propagation(); purge(vec![id]); }><Icon name="trash" /></button>
+                                        {(!c.is_scoped()).then(|| view! {
+                                            <button class="danger" title="Endgültig löschen" aria-label="Endgültig löschen"
+                                                on:click=move |ev| { ev.stop_propagation(); purge(vec![id]); }><Icon name="trash" /></button>
+                                        })}
                                     </div>
                                 </div>
                             }

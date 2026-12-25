@@ -24,6 +24,7 @@ use shared::{office_document_type, office_editable, Features, OfficeConfig};
 use super::documents::{add_version, guess_mime, serve_document, Upload};
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::rights::Rights;
 use crate::sign;
 use crate::state::AppState;
 use crate::util::now;
@@ -43,6 +44,7 @@ pub async fn features(State(st): State<AppState>) -> Json<Features> {
 
 pub async fn config(
     State(st): State<AppState>,
+    rights: Rights,
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> AppResult<Json<OfficeConfig>> {
@@ -51,11 +53,12 @@ pub async fn config(
         .office_url
         .clone()
         .ok_or_else(|| AppError::bad_request("Euro-Office ist nicht eingerichtet (BUERO_OFFICE_URL)"))?;
-    let doc = db::get_doc(&st.pool, id).await?.ok_or_else(AppError::not_found)?;
+    let doc = rights.doc(&st.pool, id).await?;
+    let may_edit = !rights.editable(&st.pool, &[id]).await?.is_empty();
     let ext = doc.extension.to_ascii_lowercase();
     let doc_type = office_document_type(&ext)
         .ok_or_else(|| AppError::bad_request("Dieser Dateityp kann nicht in Euro-Office geöffnet werden"))?;
-    let can_edit = office_editable(&ext);
+    let can_edit = may_edit && office_editable(&ext);
 
     // Schlüssel der Bearbeitungssitzung: bleibt gleich, bis der Document Server
     // das Schließen meldet – so landen mehrere Fenster in derselben Sitzung.
@@ -64,6 +67,8 @@ pub async fn config(
         .fetch_one(&st.pool)
         .await?
     {
+        // Wer nur lesen darf, kommt nicht in die Sitzung der Bearbeitenden
+        _ if !may_edit => format!("{id}-{}-lesen", doc.version),
         Some(k) => k,
         None => {
             let mut r = [0u8; 6];
@@ -111,6 +116,12 @@ pub async fn config(
             },
         },
     });
+    if !may_edit {
+        // Ohne Rückmeldeadresse lässt sich nichts speichern
+        if let Some(e) = cfg["editorConfig"].as_object_mut() {
+            e.remove("callbackUrl");
+        }
+    }
     if let Some(secret) = &st.config.office_jwt_secret {
         let token = sign::jwt_encode(secret, &cfg);
         cfg["token"] = Value::String(token);

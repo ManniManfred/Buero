@@ -473,6 +473,20 @@ impl SearchIndex {
                     IndexRecordOption::Basic,
                 ))));
             }
+            if !q.any_collections.is_empty() {
+                // Das übergeordnete Dokument muss selbst sichtbar sein
+                hidden.push((Occur::Must, Box::new(BooleanQuery::new(
+                    q.any_collections
+                        .iter()
+                        .map(|c| -> (Occur, Box<dyn Query>) {
+                            (Occur::Should, Box::new(TermQuery::new(
+                                Term::from_field_u64(f.parent_collection, *c as u64),
+                                IndexRecordOption::Basic,
+                            )))
+                        })
+                        .collect(),
+                ))));
+            }
             clauses.push((Occur::MustNot, Box::new(BooleanQuery::new(hidden))));
         }
         for c in &q.exclude_collections {
