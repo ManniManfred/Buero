@@ -12,7 +12,7 @@ use axum::{Extension, Json};
 use sqlx::{SqliteConnection, SqlitePool};
 
 use shared::{
-    Todo, TodoColumn, TodoColumnInput, TodoDocument, TodoInput, TodoList, TodoListInput, TodoMove, TodoStep, TodoUpdate, TodoUser, Todos,
+    assignee_of, Todo, TodoColumn, TodoColumnInput, TodoDocument, TodoInput, TodoList, TodoListInput, TodoMove, TodoStep, TodoUpdate, TodoUser, Todos, MAIN_ASSIGNEE,
 };
 
 use crate::auth::CurrentUser;
@@ -34,6 +34,9 @@ const DEFAULT_COLUMNS: [&str; 2] = ["Offen", "In Arbeit"];
 const VISIBLE: &str = "IFNULL(private_to, ?1) = ?1";
 /// Dasselbe für Aufgaben
 const IN_VISIBLE: &str = "list_id IN (SELECT id FROM todo_lists WHERE IFNULL(private_to, ?1) = ?1)";
+
+/// Zuständiger wie in [`Todo`]
+const ASSIGNEE: &str = "CASE WHEN for_main THEN -1 ELSE assignee_id END";
 
 #[derive(sqlx::FromRow)]
 struct Row {
@@ -74,13 +77,13 @@ pub(super) async fn load(pool: &SqlitePool, rights: &Rights, user: i64) -> AppRe
         }
     }
 
-    const COLS: &str = "id, list_id, column_id, title, note, due, repeat, starred, assignee_id, created_at, done_at";
-    let mut rows: Vec<Row> = sqlx::query_as(&format!("SELECT {COLS} FROM todos WHERE done_at IS NULL AND {IN_VISIBLE} ORDER BY list_id, position, id DESC"))
+    let cols = format!("id, list_id, column_id, title, note, due, repeat, starred, {ASSIGNEE} AS assignee_id, created_at, done_at");
+    let mut rows: Vec<Row> = sqlx::query_as(&format!("SELECT {cols} FROM todos WHERE done_at IS NULL AND {IN_VISIBLE} ORDER BY list_id, position, id DESC"))
         .bind(user)
         .fetch_all(&mut *tx)
         .await?;
     rows.extend(
-        sqlx::query_as::<_, Row>(&format!("SELECT {COLS} FROM todos WHERE done_at IS NOT NULL AND {IN_VISIBLE} ORDER BY done_at DESC, id DESC LIMIT {DONE_LIMIT}"))
+        sqlx::query_as::<_, Row>(&format!("SELECT {cols} FROM todos WHERE done_at IS NOT NULL AND {IN_VISIBLE} ORDER BY done_at DESC, id DESC LIMIT {DONE_LIMIT}"))
             .bind(user)
             .fetch_all(&mut *tx)
             .await?,
@@ -108,12 +111,15 @@ pub(super) async fn load(pool: &SqlitePool, rights: &Rights, user: i64) -> AppRe
         farm.entry(todo).or_default().push(id);
     }
 
-    let users = sqlx::query_as::<_, (i64, String, bool)>("SELECT id, name, active FROM users ORDER BY name")
+    let mut users: Vec<TodoUser> = sqlx::query_as::<_, (i64, String, bool)>("SELECT id, name, active FROM users ORDER BY name")
         .fetch_all(&mut *tx)
         .await?
         .into_iter()
         .map(|(id, name, active)| TodoUser { id, name, active })
         .collect();
+    if !users.is_empty() {
+        users.insert(0, TodoUser { id: MAIN_ASSIGNEE, name: "Hauptanmeldung".into(), active: true });
+    }
 
     let first: HashMap<i64, i64> = lists.iter().filter_map(|l| Some((l.id, l.columns.first()?.id))).collect();
     let todos = rows
@@ -164,9 +170,9 @@ async fn list_of_todo(c: &mut SqliteConnection, id: i64, me: i64) -> AppResult<i
     sqlx::query_scalar(&format!("SELECT list_id FROM todos WHERE id = ?2 AND {IN_VISIBLE}")).bind(me).bind(id).fetch_optional(c).await?.ok_or_else(AppError::not_found)
 }
 
-/// 0 = niemand
+/// 0 = niemand, sonst siehe [`assignee_of`]
 async fn check_assignee(st: &AppState, user: i64) -> AppResult<()> {
-    if user != 0 && crate::auth::active_user(st, user).await.is_none() {
+    if user != 0 && user != MAIN_ASSIGNEE && crate::auth::active_user(st, user).await.is_none() {
         return Err(AppError::bad_request("Diesen Benutzer gibt es nicht oder er ist gesperrt"));
     }
     Ok(())
@@ -184,7 +190,7 @@ async fn check_list(c: &mut SqliteConnection, id: i64, me: i64) -> AppResult<boo
 
 /// In einer privaten Liste gibt es keine anderen Zuständigen
 fn check_private(private: bool, assignee: i64, me: i64) -> AppResult<()> {
-    if private && assignee != 0 && assignee != me {
+    if private && assignee != 0 && assignee != assignee_of(me) {
         return Err(AppError::bad_request("Aufgaben einer privaten Liste lassen sich nicht anderen zuweisen"));
     }
     Ok(())
@@ -194,6 +200,7 @@ fn check_private(private: bool, assignee: i64, me: i64) -> AppResult<()> {
 async fn seal(c: &mut SqliteConnection, list: i64, me: i64) -> AppResult<()> {
     for sql in [
         "UPDATE todos SET assignee_id = NULL WHERE list_id = ? AND assignee_id <> ?",
+        "UPDATE todos SET for_main = 0 WHERE list_id = ? AND ? <> 0",
         "DELETE FROM todo_days WHERE todo_id IN (SELECT id FROM todos WHERE list_id = ?) AND user_id <> ?",
     ] {
         sqlx::query(sql).bind(list).bind(me).execute(&mut *c).await?;
@@ -319,8 +326,8 @@ async fn succeed(c: &mut SqliteConnection, id: i64) -> AppResult<()> {
     let today = local_date_time(now()).0;
     let Some(next) = next_due(&due, day, &repeat, &today) else { return Ok(()) };
     let new: i64 = sqlx::query_scalar(
-        "INSERT INTO todos (list_id, title, note, due, repeat, repeat_day, starred, assignee_id, position, created_at) \
-         SELECT list_id, title, note, ?, repeat, ?, starred, assignee_id, position, ? FROM todos WHERE id = ? RETURNING id",
+        "INSERT INTO todos (list_id, title, note, due, repeat, repeat_day, starred, assignee_id, for_main, position, created_at) \
+         SELECT list_id, title, note, ?, repeat, ?, starred, assignee_id, for_main, position, ? FROM todos WHERE id = ? RETURNING id",
     )
     .bind(next)
     .bind(day)
@@ -362,9 +369,10 @@ async fn touch(c: &mut SqliteConnection, id: i64) -> AppResult<()> {
 
 /// Dem neuen Zuständigen Bescheid geben, außer er hat es selbst getan
 async fn notify_assigned(st: &AppState, me: &CurrentUser, id: i64, user: i64) {
-    if user == 0 || user == me.id {
+    if user == 0 || user == assignee_of(me.id) {
         return;
     }
+    let user = if user == MAIN_ASSIGNEE { 0 } else { user };
     let row: Result<Option<(String, Option<String>)>, _> =
         sqlx::query_as("SELECT title, due FROM todos WHERE id = ? AND done_at IS NULL").bind(id).fetch_optional(&st.pool).await;
     if let Ok(Some((title, due))) = row {
@@ -410,7 +418,7 @@ async fn remind(st: &AppState, now: i64) -> anyhow::Result<()> {
     let users: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT IFNULL(user_id, 0) FROM push_devices WHERE todos").fetch_all(&st.pool).await?;
     for user in users {
         let due: Vec<(i64, String, String)> = sqlx::query_as(&format!(
-            "SELECT id, title, due FROM todos WHERE done_at IS NULL AND due <= ?2 AND IFNULL(assignee_id, ?1) = ?1 AND {IN_VISIBLE} \
+            "SELECT id, title, due FROM todos WHERE done_at IS NULL AND due <= ?2 AND CASE WHEN for_main THEN 0 ELSE IFNULL(assignee_id, ?1) END = ?1 AND {IN_VISIBLE} \
              ORDER BY due DESC, list_id, position"
         ))
         .bind(user)
@@ -468,8 +476,8 @@ pub async fn create(State(st): State<AppState>, rights: Rights, Extension(me): E
     }
     let position = top(&mut tx, list).await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO todos (list_id, column_id, title, note, due, repeat, starred, assignee_id, position, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0), ?, ?) RETURNING id",
+        "INSERT INTO todos (list_id, column_id, title, note, due, repeat, starred, assignee_id, for_main, position, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
     )
     .bind(list)
     .bind(i.column_id)
@@ -478,7 +486,8 @@ pub async fn create(State(st): State<AppState>, rights: Rights, Extension(me): E
     .bind(due)
     .bind(repeat)
     .bind(i.starred)
-    .bind(assignee)
+    .bind(Some(assignee).filter(|a| *a > 0))
+    .bind(assignee == MAIN_ASSIGNEE)
     .bind(position)
     .bind(now())
     .fetch_one(&mut *tx)
@@ -504,7 +513,7 @@ pub async fn update(
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
     let list = list_of_todo(&mut tx, id, me.id).await?;
     let (was_done, assignee): (bool, i64) =
-        sqlx::query_as("SELECT done_at IS NOT NULL, IFNULL(assignee_id, 0) FROM todos WHERE id = ?").bind(id).fetch_one(&mut *tx).await?;
+        sqlx::query_as(&format!("SELECT done_at IS NOT NULL, IFNULL({ASSIGNEE}, 0) FROM todos WHERE id = ?")).bind(id).fetch_one(&mut *tx).await?;
     touch(&mut tx, id).await?;
     if let Some(t) = &u.title {
         let t = clean_name(Some(t), "Titel fehlt")?;
@@ -538,7 +547,12 @@ pub async fn update(
     }
     if let Some(a) = u.assignee_id {
         check_assignee(&st, a).await?;
-        sqlx::query("UPDATE todos SET assignee_id = NULLIF(?, 0) WHERE id = ?").bind(a).bind(id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE todos SET assignee_id = ?, for_main = ? WHERE id = ?")
+            .bind(Some(a).filter(|a| *a > 0))
+            .bind(a == MAIN_ASSIGNEE)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
     }
     if let Some(done) = u.done {
         if !done {
@@ -877,6 +891,31 @@ mod tests {
         let t = one(&st, id).await;
         assert!(t.in_my_day(day, anna) && !t.in_my_day(day, 0));
 
+        // Hauptanmeldung: steht zur Auswahl, geht beim Abhaken mit und fällt in fremden privaten Listen weg
+        let main = TodoUpdate { assignee_id: Some(MAIN_ASSIGNEE), repeat: Some("1w".into()), ..Default::default() };
+        change(&st, id, main).await.unwrap();
+        let all = load(&st.pool, &Rights::full(), 0).await.unwrap();
+        assert_eq!(all.users.iter().map(|u| (u.id, u.name.as_str())).collect::<Vec<_>>(), [(-1, "Hauptanmeldung"), (anna, "Anna")]);
+        assert_eq!(all.todos[0].assignee_id, Some(MAIN_ASSIGNEE));
+        assert!(all.todos[0].in_my_day(day, 0) && !all.todos[0].in_my_day(day, anna));
+        change(&st, id, TodoUpdate { done: Some(true), ..Default::default() }).await.unwrap();
+        let next = load(&st.pool, &Rights::full(), 0).await.unwrap().todos.into_iter().find(|t| !t.is_done()).unwrap();
+        assert_eq!(next.assignee_id, Some(MAIN_ASSIGNEE));
+        for (owner, stays) in [(0, Some(MAIN_ASSIGNEE)), (anna, None)] {
+            let mut tx = st.pool.begin().await.unwrap();
+            seal(&mut tx, 1, owner).await.unwrap();
+            tx.commit().await.unwrap();
+            assert_eq!(one(&st, next.id).await.assignee_id, stays);
+        }
+        // Von einer Person zur anderen: nie beide zugleich
+        for a in [MAIN_ASSIGNEE, anna, MAIN_ASSIGNEE, 0, anna] {
+            change(&st, id, TodoUpdate { assignee_id: Some(a), ..Default::default() }).await.unwrap();
+            assert_eq!(one(&st, id).await.assignee_id, Some(a).filter(|a| *a != 0));
+        }
+        let new = TodoInput { title: "Neu".into(), assignee_id: Some(MAIN_ASSIGNEE), ..Default::default() };
+        let new = create(State(st.clone()), Rights::full(), Extension(CurrentUser::main()), Json(new)).await.unwrap().0;
+        assert_eq!(one(&st, new).await.assignee_id, Some(MAIN_ASSIGNEE));
+
         // Gelöschter Benutzer: Aufgabe bleibt ohne Zuständigen
         sqlx::query("DELETE FROM users").execute(&st.pool).await.unwrap();
         assert_eq!(one(&st, id).await.assignee_id, None);
@@ -1090,6 +1129,17 @@ mod tests {
         remind(&st, at("2026-03-08", 8)).await.unwrap();
         wait_for(&seen, 3).await;
         assert_eq!(paths(), ["/anna", "/benx", "/hauptx"]);
+
+        // Hauptanmeldung zugewiesen: Nachricht nur an sie, beim Zuweisen und wenn es fällig wird
+        let ben = CurrentUser { id: 2, name: "Ben".into(), admin: false, scoped: false };
+        let u = TodoUpdate { assignee_id: Some(MAIN_ASSIGNEE), due: Some("2026-03-10".into()), ..Default::default() };
+        update(State(st.clone()), Rights::full(), Extension(ben), Path(all_of), Json(u.clone())).await.unwrap();
+        change(&st, all_of, u).await.unwrap();
+        wait_for(&seen, 1).await;
+        assert_eq!(paths(), ["/hauptx"]);
+        remind(&st, at("2026-03-10", 8)).await.unwrap();
+        wait_for(&seen, 1).await;
+        assert_eq!(paths(), ["/hauptx"]);
 
         let row = |id, t: &str, d: &str| (id, t.to_string(), d.to_string());
         let m = due_message(&[row(1, "A", "2026-03-04"), row(2, "B", "2026-03-01")], "2026-03-04");

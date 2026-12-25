@@ -224,7 +224,7 @@ fn grouped(t: &Todos, tab: &str, me: i64, today: &str, tomorrow: &str) -> (Vec<(
     let list = list_of_tab(tab);
     let shown = |x: &&Todo| match tab {
         "mein-tag" => x.in_my_day(today, me),
-        "mir" => x.assignee_id == Some(me),
+        "mir" => x.assignee_id == Some(shared::assignee_of(me)),
         "wichtig" => x.starred,
         "geplant" => x.due.is_some(),
         "alle" => true,
@@ -305,8 +305,10 @@ pub fn TodoNav() -> impl IntoView {
         </div>
         <Show when=open>
             {[("mein-tag", "Mein Tag", "sun"), ("mir", "Mir zugewiesen", "users"), ("wichtig", "Wichtig", "star"), ("geplant", "Geplant", "calendar"), ("alle", "Alle", "layers")]
-                .into_iter().filter(|t| t.0 != "mir" || me(c) != 0).map(|(tab, label, icon)| view! {
-                    <div class="nav-item small sub" class:active=move || active(tab) on:click=move |_| c.open_todos(tab)>
+                .into_iter().map(|(tab, label, icon)| view! {
+                    // Ohne Benutzer gibt es nichts zuzuweisen
+                    <div class="nav-item small sub" class:active=move || active(tab)
+                        style:display=move || (tab == "mir" && c.todos.with(|t| t.users.is_empty())).then_some("none") on:click=move |_| c.open_todos(tab)>
                         <span class="label"><Icon name=icon />{label}</span>
                         <span class="count">{move || c.todos.with(|t| {
                             let n = grouped(t, tab, me(c), &c.today.get(), "").0.iter().map(|g| g.1.len()).sum::<usize>();
@@ -520,7 +522,7 @@ fn TodoRows(tab: String) -> impl IntoView {
         title,
         list_id: list,
         starred: t1 == "wichtig",
-        assignee_id: (t1 == "mir").then(|| me(c)),
+        assignee_id: (t1 == "mir").then(|| shared::assignee_of(me(c))),
         my_day: (t1 == "mein-tag").then(today),
         due: (t1 == "geplant").then(today),
         ..Default::default()
@@ -1323,5 +1325,8 @@ mod tests {
         let ids = |tab: &str| grouped(&t, tab, 7, "2026-03-04", "2026-03-05").0.iter().flat_map(|g| g.1.iter().map(|x| x.id)).collect::<Vec<_>>();
         assert_eq!(ids("mein-tag"), [2, 4]);
         assert_eq!(ids("mir"), [4]);
+        t.todos[3].assignee_id = Some(shared::MAIN_ASSIGNEE);
+        let main = grouped(&t, "mir", 0, "2026-03-04", "2026-03-05").0;
+        assert_eq!(main[0].1.iter().map(|x| x.id).collect::<Vec<_>>(), [4]);
     }
 }

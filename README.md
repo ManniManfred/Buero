@@ -251,7 +251,7 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Detailansicht eines Dokuments und das Formular eines Schlags bzw. Tiers ihre Aufgaben
   und legen dort neue an. Dokumente im Papierkorb sind solange ausgeblendet, bei
   endgültig Gelöschtem bleibt die Aufgabe ohne Verknüpfung stehen. Die Übersicht zeigt, was
-  heute ansteht. Gibt es Benutzer, hat jede Aufgabe auf Wunsch einen **Zuständigen** („Mir
+  heute ansteht. Gibt es Benutzer, hat jede Aufgabe auf Wunsch einen **Zuständigen**, auch die Hauptanmeldung („Mir
   zugewiesen“, `#/aufgaben/mir`); „Mein Tag“ gilt je Person, Fälliges erscheint dort nur
   beim Zuständigen bzw. ohne Zuständigen bei allen. Listen, Aufgaben und Stern sind gemeinsam,
   außer in **privaten Listen** (Häkchen beim Anlegen oder „Privat machen“ im Menü der Liste): Die
@@ -1068,7 +1068,7 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `GET/POST` | `/api/collections` · `PATCH/DELETE /api/collections/{id}` | Sammlungen (mit `parent_id`) |
 | `GET` | `/api/sync?since=` | Alle Dokumente und Sammlungen in Kurzform für den Sync-Ordner → `{ "state", "unchanged", "collections", "documents" }`; mit `since` = letzter `state` nur dann Listen, wenn sich etwas geändert hat |
 | `GET/POST` | `/api/tags` · `PATCH/DELETE /api/tags/{id}` | Tags |
-| `GET/POST` | `/api/todos` · `PATCH/DELETE /api/todos/{id}` | Aufgaben samt Listen · anlegen, ändern, löschen. `repeat`: Anzahl und Einheit `d`, `w`, `m`, `y`, z. B. `2w`; `1t` = werktags; leer = keine |
+| `GET/POST` | `/api/todos` · `PATCH/DELETE /api/todos/{id}` | Aufgaben samt Listen · anlegen, ändern, löschen. `repeat`: Anzahl und Einheit `d`, `w`, `m`, `y`, z. B. `2w`; `1t` = werktags; leer = keine. `assignee_id`: Benutzer, `-1` = Hauptanmeldung, `0` = niemand |
 | `GET` | `/api/documents/{id}/history` · `/api/todos/{id}/history` · `/api/history?q=&actor=&kind=&before=` | Verlauf eines Dokuments bzw. einer Aufgabe · alles (nur Verwalter; je 100, weiter mit `before` = letzte `id`) |
 | `POST` | `/api/todos/{id}/move` | Karte im Board verschieben: `{ "column_id", "before" }` (vor diese Aufgabe, sonst ans Ende) |
 | `POST` | `/api/todo-lists` · `PATCH/DELETE /api/todo-lists/{id}` · `POST /api/todo-lists/{id}/columns` · `PATCH/DELETE /api/todo-columns/{id}` | Aufgabenlisten (`{ "name", "color", "private" }`) · Board-Spalten |

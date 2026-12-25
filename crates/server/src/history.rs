@@ -135,6 +135,7 @@ impl Kind {
                  UNION ALL SELECT t.id, 'column', NULL, IFNULL((SELECT name FROM todo_columns WHERE id = t.column_id), \
                      (SELECT name FROM todo_columns WHERE list_id = t.list_id ORDER BY position, id LIMIT 1)) FROM todos t WHERE t.id IN ids \
                  UNION ALL SELECT t.id, 'assignee', NULL, u.name FROM todos t JOIN users u ON u.id = t.assignee_id WHERE t.id IN ids \
+                 UNION ALL SELECT id, 'assignee', NULL, 'Hauptanmeldung' FROM todos WHERE id IN ids AND for_main \
                  UNION ALL SELECT todo_id, 'steps', NULL, group_concat(done || title, char(10)) FROM \
                      (SELECT * FROM todo_steps WHERE todo_id IN ids ORDER BY todo_id, position) GROUP BY todo_id \
                  UNION ALL SELECT x.todo_id, 'document', d.id, d.title FROM todo_documents x JOIN documents d ON d.id = x.document_id WHERE x.todo_id IN ids \

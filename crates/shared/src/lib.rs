@@ -1565,7 +1565,7 @@ pub struct Todo {
     /// Wiederholung, siehe [`parse_repeat`]
     #[serde(default)]
     pub repeat: Option<String>,
-    /// Zuständiger Benutzer
+    /// Zuständiger Benutzer oder [`MAIN_ASSIGNEE`]
     #[serde(default)]
     pub assignee_id: Option<i64>,
     /// Tag `YYYY-MM-DD`, für den die Aufgabe in „Mein Tag“ des angemeldeten Benutzers steht
@@ -1593,7 +1593,7 @@ impl Todo {
     }
     /// Benutzer `me` oder niemandem zugewiesen
     pub fn concerns(&self, me: i64) -> bool {
-        self.assignee_id.is_none_or(|a| a == me)
+        self.assignee_id.is_none_or(|a| a == assignee_of(me))
     }
 }
 
@@ -1627,7 +1627,15 @@ pub fn parse_repeat(s: &str) -> Option<(u32, char)> {
     (1..=max).contains(&n).then_some((n, unit))
 }
 
-/// Benutzer zur Auswahl als Zuständiger
+/// Hauptanmeldung als Zuständige einer Aufgabe (0 heißt beim Ändern schon „niemand“)
+pub const MAIN_ASSIGNEE: i64 = -1;
+
+/// Benutzer `user` (0 = Hauptanmeldung) als Zuständiger
+pub fn assignee_of(user: i64) -> i64 {
+    if user == 0 { MAIN_ASSIGNEE } else { user }
+}
+
+/// Zur Auswahl als Zuständiger: Benutzer und, sobald es welche gibt, die Hauptanmeldung ([`MAIN_ASSIGNEE`])
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TodoUser {
     pub id: i64,
@@ -1669,7 +1677,7 @@ pub struct TodoInput {
     pub starred: bool,
     #[serde(default)]
     pub my_day: Option<String>,
-    /// Zuständiger Benutzer
+    /// Zuständiger Benutzer oder [`MAIN_ASSIGNEE`]
     #[serde(default)]
     pub assignee_id: Option<i64>,
     #[serde(default)]
@@ -1701,7 +1709,7 @@ pub struct TodoUpdate {
     pub my_day: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done: Option<bool>,
-    /// Zuständiger Benutzer; 0 = niemand
+    /// Zuständiger Benutzer; 0 = niemand, [`MAIN_ASSIGNEE`] = Hauptanmeldung
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee_id: Option<i64>,
     /// Ersetzt alle Teilschritte
