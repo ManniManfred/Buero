@@ -43,10 +43,10 @@ pub async fn register(
         return Err(AppError::bad_request("Ungültige Anmeldung für Benachrichtigungen"));
     }
     sqlx::query(
-        "INSERT INTO push_devices (endpoint, p256dh, auth, name, session_hash, blink, backup, documents, created_at, user_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0)) ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, \
+        "INSERT INTO push_devices (endpoint, p256dh, auth, name, session_hash, blink, backup, documents, todos, created_at, user_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0)) ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, \
          name = excluded.name, session_hash = excluded.session_hash, blink = excluded.blink, backup = excluded.backup, documents = excluded.documents, \
-         user_id = excluded.user_id",
+         todos = excluded.todos, user_id = excluded.user_id",
     )
     .bind(&i.endpoint)
     .bind(&i.p256dh)
@@ -56,6 +56,7 @@ pub async fn register(
     .bind(i.events.blink)
     .bind(i.events.backup)
     .bind(i.events.documents)
+    .bind(i.events.todos)
     .bind(now())
     .bind(me.id)
     .execute(&st.pool)

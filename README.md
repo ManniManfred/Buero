@@ -98,8 +98,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   löscht die Offline-Daten (auch noch nicht hochgeladene Speicherungen). Braucht
   HTTPS (oder `localhost`); im Desktop-Client gibt es dafür den Sync-Ordner.
 - **Benachrichtigungen (Push)**: Büro meldet sich auf Handy und PC, auch wenn es
-  nicht geöffnet ist – bei neuen Blink-Aufnahmen, neuen Dokumenten und
-  fehlgeschlagener Sicherung nach OneDrive (beim ersten Fehler, dann einmal am
+  nicht geöffnet ist – bei neuen Blink-Aufnahmen, neuen Dokumenten,
+  Aufgaben (wenn dir jemand eine zuweist, und morgens um 7 Uhr deutscher Zeit, was neu fällig ist)
+  und fehlgeschlagener Sicherung nach OneDrive (beim ersten Fehler, dann einmal am
   Tag). Antippen öffnet das Dokument. Einschalten je Gerät unter Einstellungen →
   Benachrichtigungen, dort auch Auswahl der Anlässe und „Test senden“. Neue
   Dokumente werden nach der Texterkennung gemeldet, mehrere in einer Nachricht;
@@ -237,7 +238,10 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Jede Liste lässt sich auch als **Board** zeigen (`#/aufgaben/board/3`): Karten per
   Drag & Drop umsortieren und zwischen Spalten verschieben (auf dem Smartphone über „Spalte“ in der
   geöffneten Aufgabe), eigene Spalten anlegen, umbenennen, umordnen und löschen;
-  „Erledigt“ ist immer die letzte Spalte. Aufgaben lassen sich – freiwillig – mit
+  „Erledigt“ ist immer die letzte Spalte. **Wiederkehrende Aufgaben** (täglich, werktags,
+  wöchentlich … jährlich): Abhaken legt die nächste an, samt Teilschritten und
+  Verknüpfungen; Versäumtes wird übersprungen. Wer versehentlich abhakt und die Aufgabe
+  wieder öffnet, nimmt die neue damit zurück. Aufgaben lassen sich – freiwillig – mit
   beliebig vielen **Dokumenten, Schlägen und Tieren verknüpfen**; umgekehrt zeigen die
   Detailansicht eines Dokuments und das Formular eines Schlags bzw. Tiers ihre Aufgaben
   und legen dort neue an. Dokumente im Papierkorb sind solange ausgeblendet, bei
@@ -1045,7 +1049,7 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `GET/POST` | `/api/collections` · `PATCH/DELETE /api/collections/{id}` | Sammlungen (mit `parent_id`) |
 | `GET` | `/api/sync?since=` | Alle Dokumente und Sammlungen in Kurzform für den Sync-Ordner → `{ "state", "unchanged", "collections", "documents" }`; mit `since` = letzter `state` nur dann Listen, wenn sich etwas geändert hat |
 | `GET/POST` | `/api/tags` · `PATCH/DELETE /api/tags/{id}` | Tags |
-| `GET/POST` | `/api/todos` · `PATCH/DELETE /api/todos/{id}` | Aufgaben samt Listen · anlegen, ändern, löschen |
+| `GET/POST` | `/api/todos` · `PATCH/DELETE /api/todos/{id}` | Aufgaben samt Listen · anlegen, ändern, löschen. `repeat` (nur `PATCH`): Anzahl und Einheit `d`, `w`, `m`, `y`, z. B. `2w`; `1t` = werktags; leer = keine |
 | `POST` | `/api/todos/{id}/move` | Karte im Board verschieben: `{ "column_id", "before" }` (vor diese Aufgabe, sonst ans Ende) |
 | `POST` | `/api/todo-lists` · `PATCH/DELETE /api/todo-lists/{id}` · `POST /api/todo-lists/{id}/columns` · `PATCH/DELETE /api/todo-columns/{id}` | Aufgabenlisten · Board-Spalten |
 | `GET` | `/api/stats` | Anzahl, Größe, offene Verarbeitung |

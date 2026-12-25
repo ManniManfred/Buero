@@ -116,6 +116,7 @@ async fn run(config: &config::Config) -> anyhow::Result<bool> {
     api::farm_hit_spawn(state.clone());
     onedrive::spawn(state.clone());
     push::spawn(state.clone());
+    api::todos_spawn(state.clone());
     worker::requeue_pending(&state).await?;
     preview::spawn_backfill(state.clone());
     webapps::spawn(state.clone());

@@ -41,6 +41,7 @@ mod shares;
 mod sync;
 mod tags;
 mod todos;
+pub use todos::spawn as todos_spawn;
 pub(crate) mod trash;
 mod uploads;
 mod users;

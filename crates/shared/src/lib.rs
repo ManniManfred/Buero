@@ -1551,6 +1551,9 @@ pub struct Todo {
     /// Fällig am `YYYY-MM-DD`
     pub due: Option<String>,
     pub starred: bool,
+    /// Wiederholung, siehe [`parse_repeat`]
+    #[serde(default)]
+    pub repeat: Option<String>,
     /// Zuständiger Benutzer
     #[serde(default)]
     pub assignee_id: Option<i64>,
@@ -1581,6 +1584,23 @@ impl Todo {
     pub fn concerns(&self, me: i64) -> bool {
         self.assignee_id.is_none_or(|a| a == me)
     }
+}
+
+/// Wiederholung einer Aufgabe: Anzahl und Einheit `d` (Tage), `w` (Wochen), `m` (Monate) oder
+/// `y` (Jahre), z. B. `2w`; `1t` = jeden Werktag (Montag bis Freitag)
+pub fn parse_repeat(s: &str) -> Option<(u32, char)> {
+    let unit = s.chars().last()?;
+    let digits = &s[..s.len() - unit.len_utf8()];
+    let n = digits.parse().ok().filter(|_| digits.bytes().all(|b| b.is_ascii_digit()))?;
+    let max = match unit {
+        'd' => 365,
+        'w' => 52,
+        'm' => 60,
+        'y' => 20,
+        't' => 1,
+        _ => return None,
+    };
+    (1..=max).contains(&n).then_some((n, unit))
 }
 
 /// Benutzer zur Auswahl als Zuständiger
@@ -1637,9 +1657,12 @@ pub struct TodoUpdate {
     /// In eine andere Liste (dort in die erste Spalte)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_id: Option<i64>,
-    /// Leer = kein Datum
+    /// Leer = kein Datum (beendet auch die Wiederholung)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<String>,
+    /// Wiederholung, siehe [`parse_repeat`]; leer = keine. Ohne Datum wird die Aufgabe heute fällig.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starred: Option<bool>,
     /// Leer = aus „Mein Tag“ nehmen
@@ -1789,11 +1812,14 @@ pub struct PushEvents {
     pub backup: bool,
     /// Neue Dokumente
     pub documents: bool,
+    /// Aufgabe zugewiesen, morgens fällige Aufgaben (fehlt bei älteren Anmeldungen)
+    #[serde(default = "yes")]
+    pub todos: bool,
 }
 
 impl Default for PushEvents {
     fn default() -> Self {
-        PushEvents { blink: true, backup: true, documents: true }
+        PushEvents { blink: true, backup: true, documents: true, todos: true }
     }
 }
 

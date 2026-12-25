@@ -447,6 +447,9 @@ fn Meta(t: Todo, #[prop(optional)] list: Option<String>) -> impl IntoView {
             {due.map(|(d, late)| view! {
                 <span class="todo-date" class:late=late title="Fällig"><Icon name="calendar" class="sm" />{due_label(&d, &today(), &day(1))}</span>
             })}
+            {t.repeat.as_deref().map(|r| { let l = repeat_label(r); view! {
+                <span class="muted" role="img" title=l.clone() aria-label=l><Icon name="rotate" class="sm" /></span>
+            } })}
             {move || c.todos.with(|v| assignee.and_then(|a| v.users.iter().find(|u| u.id == a).map(|u| u.name.clone()))).map(|n| view! {
                 <span class="muted" title="Zuständig"><Icon name="users" class="sm" />{n}</span>
             })}
@@ -481,6 +484,30 @@ fn farm_label(o: &FarmObject) -> String {
         (false, _) => o.label(),
         (true, true) => format!("{} (abgegeben)", o.label()),
         (true, false) => format!("{} (abgegangen)", o.label()),
+    }
+}
+
+/// Wiederholungen zur Auswahl
+const REPEATS: [(&str, &str); 9] = [
+    ("1d", "Täglich"),
+    ("1t", "Werktags (Mo–Fr)"),
+    ("1w", "Wöchentlich"),
+    ("2w", "Alle 2 Wochen"),
+    ("4w", "Alle 4 Wochen"),
+    ("1m", "Monatlich"),
+    ("3m", "Vierteljährlich"),
+    ("6m", "Halbjährlich"),
+    ("1y", "Jährlich"),
+];
+
+fn repeat_label(r: &str) -> String {
+    if let Some((_, label)) = REPEATS.iter().find(|(v, _)| *v == r) {
+        return label.to_string();
+    }
+    // Über die API gesetzt
+    match shared::parse_repeat(r) {
+        Some((n, unit)) => format!("Alle {n} {}", match unit { 'w' => "Wochen", 'm' => "Monate", 'y' => "Jahre", _ => "Tage" }),
+        None => r.to_string(),
     }
 }
 
@@ -743,6 +770,7 @@ fn TodoForm(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
     let title = Memo::new(move |_| get().title);
     let note = Memo::new(move |_| get().note);
     let due = Memo::new(move |_| get().due.unwrap_or_default());
+    let repeat = Memo::new(move |_| get().repeat.unwrap_or_default());
     let done = Memo::new(move |_| get().is_done());
     let starred = Memo::new(move |_| get().starred);
     let in_day = Memo::new(move |_| c.today.with(|d| get().my_day.as_ref() == Some(d)));
@@ -816,6 +844,19 @@ fn TodoForm(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
                 <input type="date" prop:value=move || due.get()
                     on:change=move |ev| set(TodoUpdate { due: Some(event_target_value(&ev)), ..Default::default() }) />
             </label>
+            <Show when=move || !done.get()>
+                <label title="Beim Abhaken entsteht die nächste Aufgabe">"Wiederholen"
+                    <select on:change=move |ev| set(TodoUpdate { repeat: Some(event_target_value(&ev)), ..Default::default() })>
+                        {move || { let cur = repeat.get(); view! {
+                            <option value="" prop:selected=cur.is_empty()>"Nie"</option>
+                            {REPEATS.iter().map(|(v, l)| view! { <option value=*v prop:selected=cur == *v>{*l}</option> }).collect_view()}
+                            {(!cur.is_empty() && REPEATS.iter().all(|(v, _)| *v != cur)).then(|| view! {
+                                <option value=cur.clone() prop:selected=true>{repeat_label(&cur)}</option>
+                            })}
+                        } }}
+                    </select>
+                </label>
+            </Show>
         </div>
         <div class="button-row todo-quick">
             <button type="button" class:active=move || due.get() == today()

@@ -16,10 +16,12 @@ use shared::{
 };
 
 use crate::auth::CurrentUser;
+use crate::blink::local_date_time;
 use crate::error::{AppError, AppResult};
+use crate::push::{self, Kind, Message};
 use crate::rights::Rights;
 use crate::state::AppState;
-use crate::util::{now, valid_date};
+use crate::util::{date_to_ts, fmt_date, now, valid_date};
 
 /// So viele erledigte Aufgaben liefert die Übersicht höchstens (die neuesten)
 const DONE_LIMIT: i64 = 500;
@@ -35,6 +37,7 @@ struct Row {
     title: String,
     note: String,
     due: Option<String>,
+    repeat: Option<String>,
     starred: bool,
     assignee_id: Option<i64>,
     created_at: i64,
@@ -59,7 +62,7 @@ async fn load(pool: &SqlitePool, rights: &Rights, user: i64) -> AppResult<Todos>
         }
     }
 
-    const COLS: &str = "id, list_id, column_id, title, note, due, starred, assignee_id, created_at, done_at";
+    const COLS: &str = "id, list_id, column_id, title, note, due, repeat, starred, assignee_id, created_at, done_at";
     let mut rows: Vec<Row> = sqlx::query_as(&format!("SELECT {COLS} FROM todos WHERE done_at IS NULL ORDER BY list_id, position, id DESC"))
         .fetch_all(&mut *tx)
         .await?;
@@ -111,6 +114,7 @@ async fn load(pool: &SqlitePool, rights: &Rights, user: i64) -> AppResult<Todos>
             title: r.title,
             note: r.note,
             due: r.due,
+            repeat: r.repeat,
             starred: r.starred,
             assignee_id: r.assignee_id,
             my_day: days.remove(&r.id),
@@ -199,6 +203,161 @@ async fn link(c: &mut SqliteConnection, rights: &Rights, todo: i64, documents: &
     Ok(())
 }
 
+/// Nächste Fälligkeit einer wiederkehrenden Aufgabe: der erste Termin nach `due`, der auch nach
+/// `today` liegt. `day` ist der gewünschte Tag im Monat; kürzere Monate enden früher.
+fn next_due(due: &str, day: i64, repeat: &str, today: &str) -> Option<String> {
+    let (n, unit) = shared::parse_repeat(repeat)?;
+    let n = i64::from(n);
+    let (due_day, today) = (date_to_ts(due)? / 86400, date_to_ts(today)? / 86400);
+    let next = match unit {
+        'd' | 'w' => {
+            let step = if unit == 'w' { 7 * n } else { n };
+            due_day + step * ((today - due_day).max(0) / step + 1)
+        }
+        't' => {
+            // Tag 0 (1.1.1970) war ein Donnerstag: 0 = Sonntag
+            let weekday = |d: i64| (d + 4).rem_euclid(7);
+            (due_day.max(today) + 1..).find(|d| !matches!(weekday(*d), 0 | 6))?
+        }
+        _ => {
+            let step = if unit == 'y' { 12 * n } else { n };
+            let first = due[..4].parse::<i64>().ok()? * 12 + due[5..7].parse::<i64>().ok()? - 1;
+            let start = |month: i64| date_to_ts(&format!("{:04}-{:02}-01", month.div_euclid(12), month.rem_euclid(12) + 1)).map(|t| t / 86400);
+            (1..).map(|k| first + k * step).map(|m| Some((start(m)? + day - 1).min(start(m + 1)? - 1))).find(|d| d.is_none_or(|d| d > today))??
+        }
+    };
+    Some(fmt_date(next * 86400))
+}
+
+/// Eben abgehakt: Kehrt die Aufgabe wieder, entsteht die nächste. Die Wiederholung geht auf sie über.
+async fn succeed(c: &mut SqliteConnection, id: i64) -> AppResult<()> {
+    let row: Option<(String, Option<i64>, String)> =
+        sqlx::query_as("SELECT due, repeat_day, repeat FROM todos WHERE id = ? AND due IS NOT NULL AND repeat IS NOT NULL")
+            .bind(id)
+            .fetch_optional(&mut *c)
+            .await?;
+    let Some((due, day, repeat)) = row else { return Ok(()) };
+    let day = day.or_else(|| due[8..].parse().ok()).unwrap_or(1);
+    let today = local_date_time(now()).0;
+    let Some(next) = next_due(&due, day, &repeat, &today) else { return Ok(()) };
+    let new: i64 = sqlx::query_scalar(
+        "INSERT INTO todos (list_id, title, note, due, repeat, repeat_day, starred, assignee_id, position, created_at) \
+         SELECT list_id, title, note, ?, repeat, ?, starred, assignee_id, position, ? FROM todos WHERE id = ? RETURNING id",
+    )
+    .bind(next)
+    .bind(day)
+    .bind(now())
+    .bind(id)
+    .fetch_one(&mut *c)
+    .await?;
+    for sql in [
+        "INSERT INTO todo_steps (todo_id, position, title) SELECT ?, position, title FROM todo_steps WHERE todo_id = ?",
+        "INSERT INTO todo_documents (todo_id, document_id) SELECT ?, document_id FROM todo_documents WHERE todo_id = ? ORDER BY rowid",
+        "INSERT INTO todo_farm (todo_id, object_id) SELECT ?, object_id FROM todo_farm WHERE todo_id = ? ORDER BY rowid",
+        "UPDATE todos SET successor_id = ?, repeat = NULL WHERE id = ?",
+    ] {
+        sqlx::query(sql).bind(new).bind(id).execute(&mut *c).await?;
+    }
+    Ok(())
+}
+
+/// Vor dem Wiederöffnen: die beim Abhaken angelegte nächste Aufgabe zurücknehmen, sofern sie noch niemand angefasst hat
+async fn take_back(c: &mut SqliteConnection, id: i64) -> AppResult<()> {
+    let next: Option<i64> =
+        sqlx::query_scalar("SELECT successor_id FROM todos WHERE id = ? AND done_at IS NOT NULL").bind(id).fetch_optional(&mut *c).await?.flatten();
+    if let Some(next) = next {
+        sqlx::query("UPDATE todos SET (repeat, repeat_day) = (SELECT repeat, repeat_day FROM todos WHERE id = ?) WHERE id = ?")
+            .bind(next)
+            .bind(id)
+            .execute(&mut *c)
+            .await?;
+        sqlx::query("DELETE FROM todos WHERE id = ?").bind(next).execute(c).await?;
+    }
+    Ok(())
+}
+
+/// Die Aufgabe wird geändert: ab jetzt nimmt sie kein Wiederöffnen der vorigen mehr zurück
+async fn touch(c: &mut SqliteConnection, id: i64) -> AppResult<()> {
+    sqlx::query("UPDATE todos SET successor_id = NULL WHERE successor_id = ?").bind(id).execute(c).await?;
+    Ok(())
+}
+
+/// Dem neuen Zuständigen Bescheid geben, außer er hat es selbst getan
+async fn notify_assigned(st: &AppState, me: &CurrentUser, id: i64, user: i64) {
+    if user == 0 || user == me.id {
+        return;
+    }
+    let row: Result<Option<(String, Option<String>)>, _> =
+        sqlx::query_as("SELECT title, due FROM todos WHERE id = ? AND done_at IS NULL").bind(id).fetch_optional(&st.pool).await;
+    if let Ok(Some((title, due))) = row {
+        let head = if me.id == 0 { "Neue Aufgabe für dich".into() } else { format!("Neue Aufgabe von {}", me.name) };
+        let due = due.map(|d| format!("\nFällig am {}.{}.{}", &d[8..], &d[5..7], &d[..4])).unwrap_or_default();
+        let msg = Message::new(&head, &format!("{}{due}", push::shorten(&title, 300)), format!("/#/aufgaben/mir/aufgabe/{id}"), "");
+        push::notify(st, Kind::Todos(user), msg).await;
+    }
+}
+
+/// Ab dieser Stunde (deutsche Zeit) werden fällige Aufgaben gemeldet
+const REMIND_HOUR: i64 = 7;
+
+/// Hintergrundaufgabe: morgens an fällige Aufgaben erinnern
+pub fn spawn(st: AppState) {
+    tokio::spawn(async move {
+        loop {
+            if let Err(e) = remind(&st, now()).await {
+                tracing::warn!("Fällige Aufgaben nicht gemeldet: {e:#}");
+            }
+            tokio::select! {
+                _ = st.restart.cancelled() => break,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+            }
+        }
+    });
+}
+
+/// Einmal am Tag je Benutzer eine Nachricht, wenn seit der letzten etwas fällig geworden ist.
+/// Überfälliges steht mit darin, führt aber allein nicht jeden Tag zu einer neuen.
+async fn remind(st: &AppState, now: i64) -> anyhow::Result<()> {
+    let (today, time) = local_date_time(now);
+    let early = time[..2].parse::<i64>()? < REMIND_HOUR;
+    let last: Option<String> = sqlx::query_scalar("SELECT todos_day FROM push_settings WHERE id = 1").fetch_one(&st.pool).await?;
+    let reached = if early { local_date_time(now - 86400).0 } else { today.clone() };
+    if last.as_ref().is_some_and(|l| early || *l >= today) {
+        return Ok(());
+    }
+    // Vor dem Versand merken: lieber eine Erinnerung zu wenig als jede Minute eine
+    sqlx::query("UPDATE push_settings SET todos_day = ? WHERE id = 1").bind(&reached).execute(&st.pool).await?;
+    // Allererster Lauf: nicht mitten am Tag melden
+    let Some(last) = last else { return Ok(()) };
+    let users: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT IFNULL(user_id, 0) FROM push_devices WHERE todos").fetch_all(&st.pool).await?;
+    for user in users {
+        let due: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT id, title, due FROM todos WHERE done_at IS NULL AND due <= ? AND IFNULL(assignee_id, ?2) = ?2 ORDER BY due DESC, list_id, position",
+        )
+        .bind(&today)
+        .bind(user)
+        .fetch_all(&st.pool)
+        .await?;
+        if due.iter().any(|t| t.2 > last) {
+            push::notify(st, Kind::Todos(user), due_message(&due, &today)).await;
+        }
+    }
+    Ok(())
+}
+
+fn due_message(due: &[(i64, String, String)], today: &str) -> Message {
+    let mut lines: Vec<String> =
+        due.iter().take(4).map(|(_, title, d)| format!("{}{}", push::shorten(title, 80), if d.as_str() < today { " (überfällig)" } else { "" })).collect();
+    if due.len() > 4 {
+        lines.push(format!("und {} weitere", due.len() - 4));
+    }
+    let (head, url) = match due {
+        [(id, ..)] => ("Aufgabe fällig".into(), format!("/#/aufgaben/mein-tag/aufgabe/{id}")),
+        _ => (format!("{} Aufgaben fällig", due.len()), "/#/aufgaben/mein-tag".into()),
+    };
+    Message::new(&head, &lines.join("\n"), url, "aufgaben")
+}
+
 /// Aufgabe anlegen; Antwort ist ihre Nummer
 pub async fn create(State(st): State<AppState>, rights: Rights, Extension(me): Extension<CurrentUser>, Json(i): Json<TodoInput>) -> AppResult<Json<i64>> {
     let title = clean_name(Some(&i.title), "Titel fehlt")?;
@@ -232,6 +391,7 @@ pub async fn create(State(st): State<AppState>, rights: Rights, Extension(me): E
     set_day(&mut tx, id, me.id, my_day).await?;
     link(&mut tx, &rights, id, &i.document_ids, &i.farm_ids).await?;
     tx.commit().await?;
+    notify_assigned(&st, &me, id, assignee).await;
     Ok(Json(id))
 }
 
@@ -244,6 +404,9 @@ pub async fn update(
 ) -> AppResult<StatusCode> {
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
     let list = list_of_todo(&mut tx, id).await?;
+    let (was_done, assignee): (bool, i64) =
+        sqlx::query_as("SELECT done_at IS NOT NULL, IFNULL(assignee_id, 0) FROM todos WHERE id = ?").bind(id).fetch_one(&mut *tx).await?;
+    touch(&mut tx, id).await?;
     if let Some(t) = &u.title {
         let t = clean_name(Some(t), "Titel fehlt")?;
         sqlx::query("UPDATE todos SET title = ? WHERE id = ?").bind(t).bind(id).execute(&mut *tx).await?;
@@ -252,7 +415,23 @@ pub async fn update(
         sqlx::query("UPDATE todos SET note = ? WHERE id = ?").bind(n).bind(id).execute(&mut *tx).await?;
     }
     if let Some(d) = &u.due {
-        sqlx::query("UPDATE todos SET due = ? WHERE id = ?").bind(clean_date(Some(d))?).bind(id).execute(&mut *tx).await?;
+        // Ohne Datum gibt es auch keine Wiederholung
+        sqlx::query("UPDATE todos SET due = ?1, repeat_day = CAST(substr(?1, 9) AS INTEGER), repeat = CASE WHEN ?1 IS NOT NULL THEN repeat END WHERE id = ?2")
+            .bind(clean_date(Some(d))?)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if let Some(r) = u.repeat.as_deref().map(str::trim) {
+        if !r.is_empty() && shared::parse_repeat(r).is_none() {
+            return Err(AppError::bad_request("Ungültige Wiederholung (z. B. 1d, 2w, 1m, 1y oder 1t für Werktage)"));
+        }
+        sqlx::query("UPDATE todos SET repeat = NULLIF(?1, ''), due = CASE WHEN ?1 = '' THEN due ELSE IFNULL(due, ?2) END WHERE id = ?3")
+            .bind(r)
+            .bind(local_date_time(now()).0)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
     }
     if let Some(d) = &u.my_day {
         set_day(&mut tx, id, me.id, clean_date(Some(d))?).await?;
@@ -265,6 +444,9 @@ pub async fn update(
         sqlx::query("UPDATE todos SET assignee_id = NULLIF(?, 0) WHERE id = ?").bind(a).bind(id).execute(&mut *tx).await?;
     }
     if let Some(done) = u.done {
+        if !done {
+            take_back(&mut tx, id).await?;
+        }
         // Ein schon gesetzter Zeitpunkt bleibt stehen
         sqlx::query("UPDATE todos SET done_at = CASE WHEN ? THEN IFNULL(done_at, ?) END WHERE id = ?")
             .bind(done)
@@ -302,7 +484,13 @@ pub async fn update(
         sqlx::query("DELETE FROM todo_farm WHERE todo_id = ? AND object_id = ?").bind(id).bind(o).execute(&mut *tx).await?;
     }
     link(&mut tx, &rights, id, &u.add_documents, &u.add_farm).await?;
+    if u.done == Some(true) && !was_done {
+        succeed(&mut tx, id).await?;
+    }
     tx.commit().await?;
+    if let Some(a) = u.assignee_id.filter(|a| *a != assignee) {
+        notify_assigned(&st, &me, id, a).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -311,6 +499,8 @@ pub async fn move_to(State(st): State<AppState>, Path(id): Path<i64>, Json(m): J
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
     let list = list_of_todo(&mut tx, id).await?;
     check_column(&mut tx, m.column_id, list).await?;
+    touch(&mut tx, id).await?;
+    take_back(&mut tx, id).await?;
     sqlx::query("UPDATE todos SET column_id = ?, done_at = NULL WHERE id = ?").bind(m.column_id).bind(id).execute(&mut *tx).await?;
     // Vor sich selbst: nur die Spalte wechselt
     if m.before != Some(id) {
@@ -572,6 +762,138 @@ mod tests {
         sqlx::query("DELETE FROM users").execute(&st.pool).await.unwrap();
         assert_eq!(one(&st, id).await.assignee_id, None);
         assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM todo_days").fetch_one(&st.pool).await.unwrap(), 0);
+        cleanup_test_state(&st);
+    }
+
+    #[test]
+    fn next_dates() {
+        let next = |due: &str, day, r: &str, today: &str| next_due(due, day, r, today).unwrap();
+        assert_eq!(next("2026-03-04", 4, "1d", "2026-03-04"), "2026-03-05");
+        // Zu früh erledigt: nach dem Termin; verspätet: nicht in der Vergangenheit, im Rhythmus
+        assert_eq!(next("2026-03-09", 9, "1w", "2026-03-04"), "2026-03-16");
+        assert_eq!(next("2026-03-02", 2, "2w", "2026-03-20"), "2026-03-30");
+        assert_eq!(next("2026-03-02", 2, "1w", "2026-03-09"), "2026-03-16");
+        // Freitag -> Montag
+        assert_eq!(next("2026-03-06", 6, "1t", "2026-03-06"), "2026-03-09");
+        // Monatsende bleibt Monatsende
+        assert_eq!(next("2026-01-31", 31, "1m", "2026-01-31"), "2026-02-28");
+        assert_eq!(next("2026-02-28", 31, "1m", "2026-02-28"), "2026-03-31");
+        assert_eq!(next("2026-11-15", 15, "3m", "2026-11-15"), "2027-02-15");
+        assert_eq!(next("2024-02-29", 29, "1y", "2024-02-29"), "2025-02-28");
+        assert_eq!(next("2027-02-28", 29, "1y", "2027-02-28"), "2028-02-29");
+        for bad in ["", "w", "0d", "+1d", "1x", "2t", "999d", "1ä"] {
+            assert!(shared::parse_repeat(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn repeating() {
+        let (st, _rx) = test_state().await;
+        let done = |d| TodoUpdate { done: Some(d), ..Default::default() };
+        let today = local_date_time(now()).0;
+        let tomorrow = fmt_date(date_to_ts(&today).unwrap() + 86400);
+        let id = add(&st, "Füttern").await;
+        assert!(change(&st, id, TodoUpdate { repeat: Some("oft".into()), ..Default::default() }).await.is_err());
+        // Ohne Datum: ab heute
+        let steps = vec![TodoStep { title: "Kälber".into(), done: true }];
+        change(&st, id, TodoUpdate { repeat: Some("1d".into()), steps: Some(steps), starred: Some(true), ..Default::default() }).await.unwrap();
+        assert_eq!(one(&st, id).await.due.as_deref(), Some(today.as_str()));
+
+        change(&st, id, done(true)).await.unwrap();
+        change(&st, id, done(true)).await.unwrap();
+        let t = all(&st).await.todos;
+        assert_eq!(t.len(), 2);
+        let next = t[0].clone();
+        assert_eq!((next.due.as_deref(), next.repeat.as_deref(), next.starred), (Some(tomorrow.as_str()), Some("1d"), true));
+        assert!(!next.steps[0].done && t[1].repeat.is_none() && t[1].is_done());
+
+        // Versehentlich abgehakt: Die nächste verschwindet wieder …
+        change(&st, id, done(false)).await.unwrap();
+        let t = all(&st).await.todos;
+        assert_eq!((t.len(), t[0].id, t[0].repeat.as_deref()), (1, id, Some("1d")));
+        // … auch beim Zurückschieben im Board
+        change(&st, id, done(true)).await.unwrap();
+        let col = t[0].column_id;
+        shift(&st, id, col, None).await.unwrap();
+        assert_eq!(all(&st).await.todos.len(), 1);
+        // … aber nicht, wenn sie schon geändert wurde
+        change(&st, id, done(true)).await.unwrap();
+        let next = all(&st).await.todos[0].id;
+        change(&st, next, TodoUpdate { note: Some("neu".into()), ..Default::default() }).await.unwrap();
+        change(&st, id, done(false)).await.unwrap();
+        assert_eq!(all(&st).await.todos.len(), 2);
+        assert_eq!((one(&st, id).await.repeat, one(&st, next).await.repeat.as_deref()), (None, Some("1d")));
+
+        // Datum entfernt: keine Wiederholung mehr
+        change(&st, next, TodoUpdate { due: Some(String::new()), ..Default::default() }).await.unwrap();
+        assert_eq!(one(&st, next).await.repeat, None);
+        change(&st, next, done(true)).await.unwrap();
+        assert_eq!(all(&st).await.todos.len(), 2);
+        cleanup_test_state(&st);
+    }
+
+    #[tokio::test]
+    async fn notifications() {
+        use crate::push::tests::{browser, fake, wait_for};
+        let (st, _rx) = test_state().await;
+        let (base, seen) = fake().await;
+        sqlx::query("INSERT INTO users (id, name, password_hash, active, created_at) VALUES (1, 'Anna', '', 1, 1), (2, 'Ben', '', 1, 1), (3, 'Weg', '', 0, 1)")
+            .execute(&st.pool)
+            .await
+            .unwrap();
+        let anna = browser(&st, format!("{base}/anna"), "", true).await;
+        for b in ["haupt", "ben", "weg", "stumm"] {
+            browser(&st, format!("{base}/{b}x"), "", true).await;
+        }
+        for (path, user, todos) in [("anna", 1, 1), ("benx", 2, 1), ("wegx", 3, 1), ("stummx", 1, 0)] {
+            sqlx::query("UPDATE push_devices SET user_id = ?, todos = ? WHERE endpoint LIKE '%/' || ?").bind(user).bind(todos).bind(path).execute(&st.pool).await.unwrap();
+        }
+        let paths = || {
+            let mut v: Vec<String> = seen.lock().unwrap().drain(..).map(|s| s.0).collect();
+            v.sort();
+            v
+        };
+
+        // Zuweisen meldet sich beim neuen Zuständigen, einmal
+        let id = add(&st, "Zaun").await;
+        let give = |a| TodoUpdate { assignee_id: Some(a), due: Some("2026-03-04".into()), ..Default::default() };
+        change(&st, id, give(1)).await.unwrap();
+        change(&st, id, give(1)).await.unwrap();
+        wait_for(&seen, 1).await;
+        let body = seen.lock().unwrap()[0].2.clone();
+        let m = anna.open(&body);
+        assert_eq!(m["body"], "Zaun\nFällig am 04.03.2026");
+        assert_eq!(m["url"], format!("/#/aufgaben/mir/aufgabe/{id}"));
+        assert_eq!(paths(), ["/anna"]);
+        // Sich selbst: nichts
+        let ben = CurrentUser { id: 2, name: "Ben".into(), admin: false, scoped: false };
+        update(State(st.clone()), Rights::full(), Extension(ben), Path(id), Json(give(2))).await.unwrap();
+        change(&st, id, give(1)).await.unwrap();
+        wait_for(&seen, 1).await;
+        assert_eq!(paths(), ["/anna"]);
+
+        // Morgens (Winterzeit: 6 Uhr UTC = 7 Uhr)
+        let at = |day: &str, hour: i64| date_to_ts(day).unwrap() + hour * 3600;
+        remind(&st, at("2026-03-03", 12)).await.unwrap();
+        remind(&st, at("2026-03-04", 5)).await.unwrap();
+        wait_for(&seen, 0).await;
+        remind(&st, at("2026-03-04", 6)).await.unwrap();
+        remind(&st, at("2026-03-04", 7)).await.unwrap();
+        wait_for(&seen, 1).await;
+        assert_eq!(paths(), ["/anna"]);
+        // Nur Überfälliges: keine neue Nachricht
+        remind(&st, at("2026-03-05", 8)).await.unwrap();
+        wait_for(&seen, 0).await;
+        // Ohne Zuständigen: an alle Aktiven; auch nach Tagen ohne Server
+        let all_of = add(&st, "Wasser").await;
+        change(&st, all_of, TodoUpdate { due: Some("2026-03-06".into()), ..Default::default() }).await.unwrap();
+        remind(&st, at("2026-03-08", 8)).await.unwrap();
+        wait_for(&seen, 3).await;
+        assert_eq!(paths(), ["/anna", "/benx", "/hauptx"]);
+
+        let row = |id, t: &str, d: &str| (id, t.to_string(), d.to_string());
+        let m = due_message(&[row(1, "A", "2026-03-04"), row(2, "B", "2026-03-01")], "2026-03-04");
+        assert_eq!((m.title.as_str(), m.body.as_str()), ("2 Aufgaben fällig", "A\nB (überfällig)"));
         cleanup_test_state(&st);
     }
 

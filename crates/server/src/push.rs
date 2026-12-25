@@ -45,6 +45,8 @@ pub enum Kind {
     Blink(i64),
     /// Nur an Verwalter
     Backup,
+    /// Aufgaben dieses Benutzers (0 = Hauptanmeldung)
+    Todos(i64),
 }
 
 /// Inhalt einer Benachrichtigung (so liest ihn der Service Worker)
@@ -65,7 +67,7 @@ impl Message {
 }
 
 /// Push-Dienste nehmen höchstens 4 KB an
-fn shorten(s: &str, max: usize) -> String {
+pub(crate) fn shorten(s: &str, max: usize) -> String {
     let s = s.trim();
     if s.chars().count() <= max {
         return s.to_string();
@@ -83,11 +85,12 @@ struct Device {
     blink: bool,
     backup: bool,
     documents: bool,
+    todos: bool,
     /// 0 = Hauptanmeldung
     user_id: i64,
 }
 
-const DEVICE_COLUMNS: &str = "id, endpoint, p256dh, auth, session_hash, blink, backup, documents, IFNULL(user_id, 0) AS user_id";
+const DEVICE_COLUMNS: &str = "id, endpoint, p256dh, auth, session_hash, blink, backup, documents, todos, IFNULL(user_id, 0) AS user_id";
 
 async fn devices(st: &AppState) -> sqlx::Result<Vec<Device>> {
     sqlx::query_as(&format!("SELECT {DEVICE_COLUMNS} FROM push_devices")).fetch_all(&st.pool).await
@@ -224,6 +227,7 @@ pub async fn notify(st: &AppState, kind: Kind, msg: Message) {
                 let wanted = match kind {
                     Kind::Blink(doc) => d.blink && visible(st, d.user_id, &[doc]).await.is_ok_and(|v| !v.is_empty()),
                     Kind::Backup => d.backup && crate::auth::active_user(st, d.user_id).await.is_some_and(|u| u.admin),
+                    Kind::Todos(user) => d.todos && d.user_id == user && crate::auth::active_user(st, user).await.is_some(),
                 };
                 if wanted {
                     deliver(st, d, msg.clone());
@@ -430,7 +434,7 @@ fn seal(secret: &[u8], browser_key: &[u8], my_key: &[u8], auth: &[u8], salt: &[u
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::state::{cleanup_test_state, test_state};
     use axum::extract::State;
@@ -471,9 +475,9 @@ mod tests {
     }
 
     /// Nachgebauter Push-Dienst: merkt sich (Pfad, Header, Inhalt)
-    type Seen = Arc<Mutex<Vec<(String, HeaderMap, Vec<u8>)>>>;
+    pub(crate) type Seen = Arc<Mutex<Vec<(String, HeaderMap, Vec<u8>)>>>;
 
-    async fn fake() -> (String, Seen) {
+    pub(crate) async fn fake() -> (String, Seen) {
         async fn take(State(s): State<Seen>, uri: axum::http::Uri, h: HeaderMap, b: axum::body::Bytes) -> axum::http::StatusCode {
             s.lock().unwrap().push((uri.path().into(), h, b.to_vec()));
             axum::http::StatusCode::from_u16(if uri.path() == "/weg" { 410 } else if uri.path() == "/nein" { 403 } else { 201 }).unwrap()
@@ -486,13 +490,13 @@ mod tests {
         (base, seen)
     }
 
-    struct Browser {
+    pub(crate) struct Browser {
         private: agreement::EphemeralPrivateKey,
         public: Vec<u8>,
         auth: [u8; 16],
     }
 
-    async fn browser(st: &AppState, endpoint: String, session: &str, documents: bool) -> Browser {
+    pub(crate) async fn browser(st: &AppState, endpoint: String, session: &str, documents: bool) -> Browser {
         let private = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &SystemRandom::new()).unwrap();
         let public = private.compute_public_key().unwrap().as_ref().to_vec();
         let auth: [u8; 16] = rand::random();
@@ -509,7 +513,7 @@ mod tests {
     }
 
     impl Browser {
-        fn open(self, body: &[u8]) -> serde_json::Value {
+        pub(crate) fn open(self, body: &[u8]) -> serde_json::Value {
             let (salt, rest) = body.split_at(16);
             let (server_key, block) = rest[5..].split_at(65);
             let peer = agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, server_key);
@@ -524,7 +528,7 @@ mod tests {
         }
     }
 
-    async fn wait_for(seen: &Seen, n: usize) {
+    pub(crate) async fn wait_for(seen: &Seen, n: usize) {
         for _ in 0..200 {
             if seen.lock().unwrap().len() >= n {
                 break;
