@@ -4,7 +4,7 @@
 //! Bereich „Betrieb“ (`#/betrieb`) mit den Reitern Übersicht, Schläge, Tiere
 //! und Import/Export. Die Übersicht zeigt Flächen je Kultur, Tierbestand,
 //! Schläge und Tiere ohne Dokumente, zuletzt zugeordnete und neue, noch nicht
-//! zugeordnete Dokumente. Fest aufgebaut; jede Karte ist eine eigene
+//! zugeordnete Dokumente, dazu Wetter und Nachrichten ([`super::farm_info`]). Fest aufgebaut; jede Karte ist eine eigene
 //! Komponente.
 
 use leptos::prelude::*;
@@ -129,6 +129,7 @@ fn FarmOverview() -> impl IntoView {
                 <button class="link small" on:click=move |_| c.farm_tab.set("austausch".into())>"Einstellungen"</button>
             </p>
         })}
+        <crate::components::farm_info::WeatherCard />
         {move || match data.get() {
             None => view! { <p class="muted">"Lade…"</p> }.into_any(),
             Some(Err(e)) => view! { <p class="error-text">{e}</p> }.into_any(),
@@ -158,6 +159,7 @@ fn FarmOverview() -> impl IntoView {
                 </div>
             }.into_any(),
         }}
+        <crate::components::farm_info::NewsCard />
     }
 }
 

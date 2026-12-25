@@ -483,7 +483,8 @@ pub fn FarmSection() -> impl IntoView {
             "z. B. Bodenproben, Lieferscheine für Saatgut und Dünger, Tierarztrechnungen oder Rinderpässe. "
             "In der Navigation erscheint dann der Bereich „Betrieb“ mit Übersicht, Schlägen, Tieren sowie Import und Export; "
             "in der Seitenleiste lassen sich Dokumente nach Schlägen und Tieren filtern und dorthin ziehen. "
-            "Die Suche findet Dokumente auch über Name und Nummer (Ohrmarke, Feldblock)."
+            "Die Suche findet Dokumente auch über Name und Nummer (Ohrmarke, Feldblock). "
+            "Die Übersicht zeigt außerdem Wettervorhersage und Nachrichten; Ort und Quellen werden dort eingestellt."
         </p>
         <label class="check">
             <input type="checkbox" prop:checked=enabled on:change=move |ev| set_enabled(event_target_checked(&ev)) />

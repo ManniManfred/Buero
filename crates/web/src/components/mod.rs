@@ -7,6 +7,7 @@ pub mod colltree;
 pub mod craft;
 pub mod farm;
 pub mod farm_dashboard;
+pub mod farm_info;
 pub mod farm_io;
 pub mod dashboard;
 pub mod desktop;

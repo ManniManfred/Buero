@@ -18,6 +18,9 @@ use wasm_bindgen::prelude::*;
 
 use crate::state::Ctx;
 
+/// localStorage: Nummer des zuletzt angemeldeten Benutzers, je Server
+const KEY_USER: &str = "buero.user";
+
 #[wasm_bindgen(inline_js = r#"
 const DOCS = "buero-offline";
 const API = "buero-api";
@@ -575,6 +578,30 @@ pub async fn confirm_logout(c: Ctx) -> bool {
         w if w.is_empty() => true,
         w => crate::dialog::confirm("Trotzdem abmelden?", w).ok("Abmelden und verwerfen").danger().ask_ok().await,
     }
+}
+
+/// Hat sich hier zuletzt jemand anderes angemeldet, ohne sich abzumelden (gesperrt, neues
+/// Passwort, abgelaufen)? Dann liegen seine Offline-Daten und Entwürfe noch in diesem Browser.
+/// Sie werden gelöscht, bei nicht Hochgeladenem erst nach Rückfrage.
+/// `Ok(true)`: war jemand anderes, Daten gelöscht; `Err`: nicht anmelden.
+pub async fn check_user(c: Ctx, user: i64) -> Result<bool, ()> {
+    let base = c.api.base.get_untracked();
+    let key = format!("{KEY_USER}:{base}");
+    // Ohne Eintrag: aus der Zeit vor den Benutzern, also die Hauptanmeldung
+    let last = crate::api::load(&key).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+    if last != user {
+        let warnings: Vec<String> = pending_warning().await.into_iter().chain(crate::draft::warning(&base)).collect();
+        if !warnings.is_empty() {
+            let text = format!("Auf diesem Gerät war zuletzt jemand anderes angemeldet. {}", warnings.join(" "));
+            if !crate::dialog::confirm("Trotzdem anmelden?", text).ok("Verwerfen und anmelden").danger().ask_ok().await {
+                return Err(());
+            }
+        }
+        clear().await;
+        crate::draft::clear(&base);
+    }
+    crate::api::save(&key, Some(&user.to_string()));
+    Ok(last != user)
 }
 
 /// Belegter und verfügbarer Speicher des Browsers für diese Seite (Bytes)

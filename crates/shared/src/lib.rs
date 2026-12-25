@@ -1692,6 +1692,94 @@ pub struct TodoColumnInput {
     pub index: Option<usize>,
 }
 
+/// Ort der Wettervorhersage (`PUT /api/farm/weather/place`, Treffer von `GET /api/farm/places`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WeatherPlace {
+    pub name: String,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+/// Wetter jetzt (letzte volle Stunde)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WeatherNow {
+    /// Symbol von Bright Sky, z. B. `clear-day`, `rain` (leer = unbekannt)
+    pub icon: String,
+    pub temperature: Option<f64>,
+    /// Relative Luftfeuchte in %
+    pub humidity: Option<f64>,
+    /// km/h
+    pub wind: Option<f64>,
+}
+
+/// Vorhersage für einen Tag (deutsche Zeit)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WeatherDay {
+    /// `JJJJ-MM-TT`
+    pub date: String,
+    pub icon: String,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    /// Niederschlag in mm (Summe) und höchste stündliche Wahrscheinlichkeit in %
+    pub rain: Option<f64>,
+    pub rain_probability: Option<f64>,
+    /// Höchste Windgeschwindigkeit und stärkste Böe in km/h
+    pub wind: Option<f64>,
+    pub gusts: Option<f64>,
+    /// Sonnenschein in Stunden
+    pub sunshine: Option<f64>,
+}
+
+/// Amtliche Warnung des Deutschen Wetterdienstes
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WeatherAlert {
+    pub headline: String,
+    pub description: String,
+    /// Unix-Zeit
+    pub onset: Option<i64>,
+    pub expires: Option<i64>,
+}
+
+/// Wetter für die Betriebs-Übersicht (`GET /api/farm/weather`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct FarmWeather {
+    /// `None` = noch kein Ort gewählt
+    pub place: Option<WeatherPlace>,
+    pub now: Option<WeatherNow>,
+    pub days: Vec<WeatherDay>,
+    pub alerts: Vec<WeatherAlert>,
+    /// Stand der Daten (Unix-Zeit)
+    pub updated_at: Option<i64>,
+    /// Letzter Abruf fehlgeschlagen (leer = in Ordnung); `days` ist dann ggf. veraltet
+    pub error: String,
+}
+
+/// Eine Meldung aus einem RSS- oder Atom-Feed
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct NewsItem {
+    pub title: String,
+    pub url: String,
+    /// Name der Quelle, z. B. „agrarheute.com“
+    pub source: String,
+    pub published: Option<i64>,
+}
+
+/// Nachrichten für die Betriebs-Übersicht (`GET /api/farm/news`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct FarmNews {
+    pub feeds: Vec<String>,
+    /// Neueste zuerst
+    pub items: Vec<NewsItem>,
+    /// Quellen, die sich nicht abrufen ließen: „agrarheute.com: HTTP 404“
+    pub errors: Vec<String>,
+}
+
+/// Nachrichtenquellen ändern (`PUT /api/farm/news/feeds`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct FarmFeeds {
+    pub feeds: Vec<String>,
+}
+
 /// Anlässe für Push-Benachrichtigungen (je Gerät)
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PushEvents {

@@ -93,6 +93,20 @@ pub async fn add(State(st): State<AppState>, rights: Rights, Path(id): Path<i64>
     for d in [id, i.target] {
         db::get_doc(&st.pool, d).await?.ok_or_else(AppError::not_found)?;
     }
+    // Umhängen löst es beim bisherigen übergeordneten Dokument: auch das muss änderbar sein
+    let moved = match i.kind.as_str() {
+        "child" => Some((i.target, id)),
+        "parent" => Some((id, i.target)),
+        _ => None,
+    };
+    if let Some((child, parent)) = moved.filter(|_| !rights.is_full()) {
+        let old: Option<i64> = sqlx::query_scalar("SELECT parent_id FROM documents WHERE id = ?").bind(child).fetch_one(&st.pool).await?;
+        if let Some(old) = old.filter(|p| *p != parent) {
+            if rights.editable(&st.pool, &[old]).await?.is_empty() {
+                return Err(AppError::new(StatusCode::FORBIDDEN, "Das Dokument ist schon einem Dokument untergeordnet, das du nicht ändern darfst"));
+            }
+        }
+    }
     match i.kind.as_str() {
         "child" => set_parent(&st, i.target, id).await?,
         "parent" => set_parent(&st, id, i.target).await?,

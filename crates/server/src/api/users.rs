@@ -480,6 +480,16 @@ mod tests {
         assert!(d["parent_id"].is_null() && d["parent_title"].is_null(), "{d}");
         assert!(get(format!("/api/documents/{arzt}/links")).await.1["parent"].is_null());
 
+        // … und lässt sich ihm nicht wegnehmen
+        let kind = json!({ "target": hof, "kind": "child" });
+        assert_eq!(call(&app, "POST", &format!("/api/documents/{privat}/links"), &main, kind.clone()).await.0, NOT_FOUND);
+        assert_eq!(call(&app, "POST", &format!("/api/documents/{eingang}/links"), &main, kind.clone()).await.0, NO_CONTENT);
+        assert_eq!(send("POST", format!("/api/documents/{rechnung}/links"), kind).await, FORBIDDEN);
+        // Einstellungen des Betriebs nur für Verwalter (die Quellen ruft der Server ab)
+        assert_eq!(send("PUT", "/api/farm/news/feeds".into(), json!({ "feeds": [] })).await, FORBIDDEN);
+        assert_eq!(send("PUT", "/api/farm/weather/place".into(), json!({ "name": "x", "lat": 1.0, "lon": 1.0 })).await, FORBIDDEN);
+        assert_eq!(get("/api/farm/places?q=".into()).await.0, FORBIDDEN);
+
         // Entzug wirkt sofort, auch für den Sync-Ordner
         let state = get("/api/sync".into()).await.1["state"].as_str().unwrap().to_string();
         assert_eq!(get(format!("/api/sync?since={state}")).await.1["unchanged"], true);

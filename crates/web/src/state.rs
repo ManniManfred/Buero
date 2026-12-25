@@ -59,6 +59,8 @@ pub struct Ctx {
     /// Landwirtschaft: Schläge und Tiere (auch abgegebene)
     pub farm: RwSignal<Vec<FarmObject>>,
     pub stats: RwSignal<Stats>,
+    /// Heutiger Tag `YYYY-MM-DD` (Ortszeit), mit den Aufgaben aufgefrischt
+    pub today: RwSignal<String>,
     /// Aufgaben mit ihren Listen
     pub todos: RwSignal<Todos>,
 
@@ -152,6 +154,7 @@ impl Ctx {
             tags: RwSignal::new(Vec::new()),
             farm: RwSignal::new(Vec::new()),
             stats: RwSignal::new(Stats::default()),
+            today: RwSignal::new(crate::components::todos::today()),
             todos: RwSignal::new(Todos::default()),
             query: RwSignal::new(String::new()),
             collection: RwSignal::new(None),
@@ -246,6 +249,10 @@ impl Ctx {
 
     /// Aufgaben neu laden
     pub async fn load_todos(&self) {
+        let today = crate::components::todos::today();
+        if self.today.with_untracked(|t| *t != today) {
+            self.today.set(today);
+        }
         if let Ok(v) = self.api.get::<Todos>("/api/todos").await {
             if self.todos.with_untracked(|t| *t != v) {
                 self.todos.set(v);

@@ -41,7 +41,7 @@ fn me(c: Ctx) -> i64 {
     c.me.with_untracked(|m| m.user_id)
 }
 
-fn today() -> String {
+pub fn today() -> String {
     day(0)
 }
 
@@ -223,9 +223,15 @@ fn grouped(t: &Todos, tab: &str, me: i64, today: &str, tomorrow: &str) -> (Vec<(
     (groups.into_iter().filter(|(_, v): &(String, Vec<Todo>)| !v.is_empty()).collect(), done)
 }
 
-/// Schlüssel für `<For>`: Zeilen nur neu aufbauen, wenn sich etwas an der Aufgabe ändert
-fn row_key(t: &Todo) -> String {
-    format!("{t:?}")
+/// Zeilen für `<For>` mit dem heutigen Tag, von dem ihre Anzeige abhängt
+fn dated(c: Ctx, v: Vec<Todo>) -> Vec<(String, Todo)> {
+    let today = c.today.get();
+    v.into_iter().map(|t| (today.clone(), t)).collect()
+}
+
+/// Schlüssel für `<For>`: Zeilen nur neu aufbauen, wenn sich etwas an der Aufgabe oder der Tag ändert
+fn row_key((today, t): &(String, Todo)) -> String {
+    format!("{today} {t:?}")
 }
 
 #[component]
@@ -233,7 +239,7 @@ pub fn TodoNav() -> impl IntoView {
     let c = ctx();
     let active = move |tab: &str| c.dashboard.get() && c.todo_tab.with(|t| t == tab);
     let open = move || c.dashboard.get() && c.todo_tab.with(|t| !t.is_empty());
-    let due = move || c.todos.with(|t| { let d = today(); t.todos.iter().filter(|x| x.is_due(&d) && x.concerns(me(c))).count() });
+    let due = move || c.todos.with(|t| { let d = c.today.get(); t.todos.iter().filter(|x| x.is_due(&d) && x.concerns(me(c))).count() });
     view! {
         <div class="nav-item" on:click=move |_| c.open_todos("mein-tag") title="Aufgaben, Listen und Board">
             <span class="label"><Icon name="todo" />"Aufgaben"</span>
@@ -247,7 +253,7 @@ pub fn TodoNav() -> impl IntoView {
                     <div class="nav-item small sub" class:active=move || active(tab) on:click=move |_| c.open_todos(tab)>
                         <span class="label"><Icon name=icon />{label}</span>
                         <span class="count">{move || c.todos.with(|t| {
-                            let n = grouped(t, tab, me(c), &today(), "").0.iter().map(|g| g.1.len()).sum::<usize>();
+                            let n = grouped(t, tab, me(c), &c.today.get(), "").0.iter().map(|g| g.1.len()).sum::<usize>();
                             (n > 0).then_some(n)
                         })}</span>
                     </div>
@@ -388,7 +394,7 @@ fn TodoRows(tab: String) -> impl IntoView {
         ..Default::default()
     };
     let placeholder = if tab == "geplant" { "Aufgabe für heute hinzufügen" } else { "Aufgabe hinzufügen" };
-    let data = Memo::new(move |_| c.todos.with(|t| grouped(t, &tab, me(c), &today(), &day(1))));
+    let data = Memo::new(move |_| c.todos.with(|t| grouped(t, &tab, me(c), &c.today.get(), &day(1))));
     let names = Memo::new(move |_| data.with(|d| d.0.iter().map(|g| g.0.clone()).collect::<Vec<_>>()));
     view! {
         <div class="todo-list">
@@ -398,16 +404,16 @@ fn TodoRows(tab: String) -> impl IntoView {
             </Show>
             <For each=move || names.get() key=|n| n.clone() let:name>
                 {(!name.is_empty()).then(|| view! { <div class="todo-group">{name.clone()}</div> })}
-                <For each={let name = name.clone(); move || data.with(|d| d.0.iter().find(|g| g.0 == name).map(|g| g.1.clone()).unwrap_or_default())}
+                <For each={let name = name.clone(); move || dated(c, data.with(|d| d.0.iter().find(|g| g.0 == name).map(|g| g.1.clone()).unwrap_or_default()))}
                     key=row_key let:t>
-                    <TodoRow t=t show_list=show_list />
+                    <TodoRow t=t.1 show_list=show_list />
                 </For>
             </For>
             <Show when=move || data.with(|d| !d.1.is_empty())>
                 <details class="todo-done">
                     <summary>{move || format!("Erledigt ({})", data.with(|d| d.1.len()))}</summary>
-                    <For each=move || data.with(|d| d.1.clone()) key=row_key let:t>
-                        <TodoRow t=t show_list=show_list />
+                    <For each=move || dated(c, data.with(|d| d.1.clone())) key=row_key let:t>
+                        <TodoRow t=t.1 show_list=show_list />
                     </For>
                 </details>
             </Show>
@@ -633,9 +639,10 @@ fn BoardColumn(list: i64, column: i64, name: String, drag: Drag, #[prop(optional
                     input=move |title| TodoInput { title, list_id: Some(list), column_id: Some(column), ..Default::default() } />
             })}
             <div class="board-cards">
-                <For each=move || cards.with(|v| v.iter().take(if column == DONE { BOARD_DONE } else { usize::MAX }).cloned().collect::<Vec<_>>())
+                <For each=move || dated(c, cards.with(|v| v.iter().take(if column == DONE { BOARD_DONE } else { usize::MAX }).cloned().collect()))
                     key=row_key let:t>
                     {
+                        let t = t.1;
                         let id = t.id;
                         let done = t.is_done();
                         let starred = t.starred;
@@ -738,7 +745,7 @@ fn TodoForm(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
     let due = Memo::new(move |_| get().due.unwrap_or_default());
     let done = Memo::new(move |_| get().is_done());
     let starred = Memo::new(move |_| get().starred);
-    let in_day = Memo::new(move |_| get().my_day.as_deref() == Some(today().as_str()));
+    let in_day = Memo::new(move |_| c.today.with(|d| get().my_day.as_ref() == Some(d)));
     let place = Memo::new(move |_| { let t = get(); (t.list_id, t.column_id, t.is_done()) });
     let lists = Memo::new(move |_| c.todos.with(|t| t.lists.clone()));
     let users = Memo::new(move |_| c.todos.with(|t| t.users.clone()));
@@ -886,6 +893,8 @@ fn Steps(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
                                     edit(&|v| if n < v.len() { if title.is_empty() { v.remove(n); } else { v[n].title = title.clone(); } });
                                 } />
                             <button type="button" class="icon" title="Teilschritt entfernen" aria-label="Teilschritt entfernen"
+                                // Sonst speichert das Verlassen des Felds zuerst, baut die Zeile neu und verschluckt den Klick
+                                on:mousedown=|ev| ev.prevent_default()
                                 on:click=move |_| edit(&|v| if n < v.len() { v.remove(n); })><Icon name="x" class="sm" /></button>
                         </div>
                     }
@@ -1032,8 +1041,8 @@ pub fn TodoSection(#[prop(optional)] doc: Option<i64>, #[prop(optional)] farm: O
     view! {
         <div class="field-label">"Aufgaben"</div>
         <div class="todo-section">
-            <For each=move || rows.get() key=row_key let:t>
-                <TodoRow t=t show_list=true />
+            <For each=move || dated(c, rows.get()) key=row_key let:t>
+                <TodoRow t=t.1 show_list=true />
             </For>
             <QuickAdd placeholder="Aufgabe hinzufügen" input=move |title| TodoInput {
                 title,
@@ -1050,7 +1059,7 @@ pub fn TodoSection(#[prop(optional)] doc: Option<i64>, #[prop(optional)] farm: O
 pub fn TodoCard() -> impl IntoView {
     let c = ctx();
     let rows = Memo::new(move |_| {
-        let t = today();
+        let t = c.today.get();
         let mut v: Vec<Todo> = c.todos.with(|d| d.todos.iter().filter(|x| !x.is_done() && x.in_my_day(&t, me(c))).cloned().collect());
         // Überfälliges zuerst, Aufgaben ohne Datum zuletzt
         v.sort_by_key(|x| (x.due.is_none(), x.due.clone()));
@@ -1060,8 +1069,8 @@ pub fn TodoCard() -> impl IntoView {
         <Show when=move || !rows.with(Vec::is_empty)>
             <div class="card dash-card">
                 <h3>{move || format!("Heute zu tun ({})", rows.with(Vec::len))}</h3>
-                <For each=move || rows.with(|v| v.iter().take(CARD_LIMIT).cloned().collect::<Vec<_>>()) key=row_key let:t>
-                    <TodoRow t=t show_list=true />
+                <For each=move || dated(c, rows.with(|v| v.iter().take(CARD_LIMIT).cloned().collect())) key=row_key let:t>
+                    <TodoRow t=t.1 show_list=true />
                 </For>
                 <button class="link" on:click=move |_| c.open_todos("mein-tag")>"Alle in „Mein Tag“"</button>
             </div>

@@ -244,7 +244,7 @@ fn summary_of(d: SyncDocument) -> DocumentSummary {
         email_sent_at: None,
         snippet: None,
         score: None,
-            read_only: false,
+        read_only: false,
     }
 }
 

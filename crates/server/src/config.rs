@@ -44,6 +44,10 @@ pub struct Config {
     /// nur für nationale Clouds und Tests)
     pub onedrive_login_url: String,
     pub onedrive_graph_url: String,
+    /// Wettervorhersage (Bright Sky, Daten des Deutschen Wetterdienstes) und Ortssuche
+    /// (Nominatim) der Betriebs-Übersicht; abweichend für eigene Instanzen und Tests
+    pub weather_url: String,
+    pub geocoder_url: String,
     /// Feste Versionen bzw. abgeschaltete Web-Anwendungen (`wordcraft=0.21.0,deckcraft=off`)
     pub webapp_pins: std::collections::HashMap<String, String>,
 }
@@ -101,6 +105,12 @@ impl Config {
             onedrive_graph_url: env("BUERO_ONEDRIVE_GRAPH_URL")
                 .map(|u| u.trim_end_matches('/').to_string())
                 .unwrap_or_else(|| "https://graph.microsoft.com/v1.0".into()),
+            weather_url: env("BUERO_WEATHER_URL")
+                .map(|u| u.trim_end_matches('/').to_string())
+                .unwrap_or_else(|| "https://api.brightsky.dev".into()),
+            geocoder_url: env("BUERO_GEOCODER_URL")
+                .map(|u| u.trim_end_matches('/').to_string())
+                .unwrap_or_else(|| "https://nominatim.openstreetmap.org".into()),
             webapp_pins: parse_pins(env("BUERO_WEBAPP_PIN").as_deref().unwrap_or("")),
         }
     }

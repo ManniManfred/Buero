@@ -26,6 +26,8 @@ pub(crate) mod farm;
 mod farm_hit;
 pub use farm_hit::spawn as farm_hit_spawn;
 pub use desktop::server_version;
+mod farm_info;
+pub(crate) use farm_info::Cache as FarmInfoCache;
 mod farm_io;
 pub(crate) mod links;
 mod mail;
@@ -58,6 +60,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/farm/enabled", axum::routing::put(farm::set_enabled))
         .route("/api/farm/hit", get(farm_hit::get_settings).put(farm_hit::put_settings))
         .route("/api/farm/hit/fetch", post(farm_hit::fetch))
+        .route("/api/farm/weather/place", axum::routing::put(farm_info::put_place))
+        .route("/api/farm/places", get(farm_info::places))
+        .route("/api/farm/news/feeds", axum::routing::put(farm_info::put_feeds))
         .route("/api/webapps", get(crate::webapps::list))
         .route("/api/webapps/check", post(crate::webapps::check_now))
         .route("/api/admin/reindex", post(reindex))
@@ -118,6 +123,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/farm/import", post(farm_io::import).layer(DefaultBodyLimit::max(farm_io::MAX_IMPORT)))
         .route("/api/farm/export/{kind}", get(farm_io::export))
         .route("/api/farm/export-link/{kind}", post(farm_io::export_link))
+        .route("/api/farm/weather", get(farm_info::weather))
+        .route("/api/farm/news", get(farm_info::news))
         .route("/api/farm/{id}", axum::routing::patch(farm::update).delete(farm::delete))
         .route("/api/tags/{id}", axum::routing::patch(tags::update).delete(tags::delete))
         // Aufgaben (To-dos); /api/tasks sind die Hintergrundaufgaben des Servers

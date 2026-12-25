@@ -47,6 +47,8 @@ pub struct Inner {
     pub push: crate::push::Queue,
     /// Craft-Editoren und Tupfer Designer (mitgeliefert bzw. nachgeladen)
     pub webapps: crate::webapps::WebApps,
+    /// Zuletzt geholtes Wetter und Nachrichten der Betriebs-Übersicht
+    pub farm_info: crate::api::FarmInfoCache,
 }
 
 impl std::ops::Deref for AppState {
@@ -169,6 +171,7 @@ pub(crate) async fn test_state() -> (AppState, tokio::sync::mpsc::UnboundedRecei
             seen_base: Default::default(),
             push: Default::default(),
             webapps,
+            farm_info: Default::default(),
         }),
     };
     (state, rx)

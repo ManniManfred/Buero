@@ -71,6 +71,20 @@ fn App() -> impl IntoView {
         spawn_local(async move {
             match c.api.get::<shared::AuthStatus>("/api/auth/status").await {
                 Ok(s) if s.authenticated => {
+                    match offline::check_user(c, s.user_id).await {
+                        // War er auf dieser Seite angemeldet, steht sein Stand auch noch im Speicher
+                        Ok(true) if c.me.with_untracked(|m| m.authenticated) => {
+                            let _ = window().location().reload();
+                            return;
+                        }
+                        Ok(_) => {}
+                        Err(()) => {
+                            let _ = c.api.send_empty::<()>("POST", "/api/auth/logout", None).await;
+                            c.api.set_token(None);
+                            phase.set(Phase::Login);
+                            return;
+                        }
+                    }
                     c.me.set(s);
                     if api::is_desktop() {
                         let base = c.api.base.get_untracked();
@@ -246,6 +260,20 @@ fn Main() -> impl IntoView {
     offline::start(c);
     // Benachrichtigungen dieses Geräts erneuern
     push::start(c);
+    // Aufgaben ändern auch andere, und um Mitternacht wechselt „Heute“
+    let refresh_todos = move || {
+        if !document().hidden() {
+            spawn_local(async move { c.load_todos().await });
+        }
+    };
+    let timer = set_interval_with_handle(refresh_todos, std::time::Duration::from_secs(60)).ok();
+    let visible = window_event_listener(leptos::ev::visibilitychange, move |_| refresh_todos());
+    on_cleanup(move || {
+        if let Some(t) = timer {
+            t.clear();
+        }
+        visible.remove();
+    });
 
     // Filter/Sortierung geändert -> sofort suchen; Suchtext -> kurz entprellt
     Effect::new(move |_| {

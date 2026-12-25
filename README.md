@@ -327,6 +327,16 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   neue Dokumente der letzten 30 Tage ohne Schlag oder Tier – diese lassen sich
   direkt auf einen Eintrag in der Seitenleiste ziehen. Daten:
   `GET /api/farm/dashboard`.
+  Dazu kommen **Wetter** und **Nachrichten**: Vorhersage für sieben Tage
+  (Temperatur, Frost, Niederschlag, Böen) und amtliche Warnungen des Deutschen
+  Wetterdienstes für den gewählten Ort („Ort wählen“, nur Verwalter), darunter die neuesten
+  Meldungen aus frei wählbaren RSS-/Atom-Feeds („Quellen ändern“, nur Verwalter; vorgegeben sind
+  agrarheute und topagrar). Abgerufen wird vom Server, höchstens alle 30 Minuten
+  und nur, wenn die Übersicht offen ist; er braucht dafür Zugang zu
+  `api.brightsky.dev` ([Bright Sky](https://brightsky.dev), bekommt nur auf rund
+  1 km gerundete Koordinaten), `nominatim.openstreetmap.org` (nur bei der
+  Ortssuche) und den Feeds. API: `GET /api/farm/weather`, `GET /api/farm/places`,
+  `PUT /api/farm/weather/place`, `GET /api/farm/news`, `PUT /api/farm/news/feeds`.
 - **Kamera-Aufnahmen auf Zuruf** (Blink): Ein Aufruf vom Handy (oder einem
   anderen Gerät) lässt einen Helfer im Heimnetz die Live-Ansicht einer Blink-Kamera kurz aufnehmen – Länge
   einstellbar, Standard 10 Sekunden – und legt das Video in einer wählbaren
@@ -513,6 +523,8 @@ Minuten und ca. 2–4 GB RAM).
 | `BUERO_CRAFT_DIR` | `/app/craft` (Docker) | Mitgelieferte Web-Versionen von WordCraft, GridCraft und DeckCraft (`<app>/` mit `VERSION`) |
 | `BUERO_WEBAPP_UPDATES` | `6` | Alle so viele Stunden nach neuen Releases der Editoren (Craft, Tupfer) suchen und sie nachladen; `off` = aus |
 | `BUERO_WEBAPP_PIN` | – | Feste Versionen bzw. abgeschaltete Editoren, z. B. `wordcraft=0.21.0,deckcraft=off` |
+| `BUERO_WEATHER_URL` | `https://api.brightsky.dev` | Wettervorhersage der Betriebs-Übersicht (z. B. eigene Bright-Sky-Instanz) |
+| `BUERO_GEOCODER_URL` | `https://nominatim.openstreetmap.org` | Ortssuche für die Wettervorhersage (Nominatim) |
 
 ### Sicherheit
 
