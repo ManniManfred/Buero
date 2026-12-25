@@ -21,6 +21,14 @@ fn link(url: String, text: String) -> impl IntoView {
     view! { <a href=url on:click=move |ev| { ev.prevent_default(); crate::api::open_external(&u); }>{text}</a> }
 }
 
+/// Teil des Status, der sich nur bei einer echten Änderung meldet
+fn part<T: Default + PartialEq + Send + Sync + 'static>(
+    status: RwSignal<Option<OneDriveStatus>>,
+    f: impl Fn(&OneDriveStatus) -> T + Send + Sync + 'static,
+) -> Memo<T> {
+    Memo::new(move |_| status.with(|s| s.as_ref().map(&f).unwrap_or_default()))
+}
+
 #[component]
 pub fn OneDriveSection() -> impl IntoView {
     let c = ctx();
@@ -199,9 +207,15 @@ pub fn OneDriveSection() -> impl IntoView {
         }
     };
 
-    let connected = move |s: &OneDriveStatus| {
-        let working = s.running || s.restoring;
-        let (enabled, weekly, hour, keep) = (s.enabled, s.weekly, s.hour, s.keep);
+    // Während einer Sicherung ändert sich der Status alle paar Sekunden: Nur die
+    // betroffenen Teile neu aufbauen, sonst gingen Eingaben in den Formularen verloren
+    let is_connected = part(status, |s| s.connected && s.login.is_none());
+    let working = part(status, |s| s.running || s.restoring);
+    let encrypted = part(status, |s| s.encrypted);
+    let schedule = part(status, |s| (s.enabled, s.weekly, s.hour, s.keep));
+
+    let schedule_form = move || {
+        let (enabled, weekly, hour, keep) = schedule.get();
         let mut keeps = vec![3, 7, 14, 30, 60, 90];
         if !keeps.contains(&keep) {
             keeps.push(keep);
@@ -230,13 +244,19 @@ pub fn OneDriveSection() -> impl IntoView {
                     </select>
                 </label>
             </div>
+        }
+    };
+
+    let connected = move || {
+        view! {
+            {schedule_form}
             <div class="onedrive-crypt small">
                 <Icon name="lock" class="sm" />
-                <span class="grow">{if s.encrypted { "Neue Sicherungen werden verschlüsselt" } else { "Sicherungen sind nicht verschlüsselt" }}</span>
+                <span class="grow">{move || if encrypted.get() { "Neue Sicherungen werden verschlüsselt" } else { "Sicherungen sind nicht verschlüsselt" }}</span>
                 <button class="link" disabled=working on:click=move |_| set_password.update(|v| *v = !*v)>
-                    {if s.encrypted { "Passwort ändern" } else { "Verschlüsseln …" }}
+                    {move || if encrypted.get() { "Passwort ändern" } else { "Verschlüsseln …" }}
                 </button>
-                {s.encrypted.then(|| view! {
+                {move || encrypted.get().then(|| view! {
                     <button class="link" disabled=working on:click=move |_| {
                         spawn_local(async move {
                             let text = "Die nächste Sicherung lädt alle Dateien noch einmal unverschlüsselt hoch. Wer Zugriff auf das Microsoft-Konto hat, kann sie lesen.";
@@ -264,21 +284,23 @@ pub fn OneDriveSection() -> impl IntoView {
                         });
                     } />
             })}
-            <p class="small">
-                {match s.last_success {
-                    Some(t) => format!("Letzte Sicherung: {} – {}", format_ts(t), s.last_result),
-                    None => "Noch keine Sicherung".to_string(),
-                }}
-            </p>
-            {(!s.last_error.is_empty()).then(|| view! {
-                <p class="error-text small">{format!("Letzter Versuch fehlgeschlagen: {}", s.last_error)}</p>
-            })}
-            {working.then(|| view! {
-                <p class="small muted">{format!("{}: {} …", if s.running { "Sicherung läuft" } else { "Wiederherstellung läuft" }, s.phase)}</p>
-            })}
+            {move || status.with(|s| s.as_ref().map(|s| view! {
+                <p class="small">
+                    {match s.last_success {
+                        Some(t) => format!("Letzte Sicherung: {} – {}", format_ts(t), s.last_result),
+                        None => "Noch keine Sicherung".to_string(),
+                    }}
+                </p>
+                {(!s.last_error.is_empty()).then(|| view! {
+                    <p class="error-text small">{format!("Letzter Versuch fehlgeschlagen: {}", s.last_error)}</p>
+                })}
+                {(s.running || s.restoring).then(|| view! {
+                    <p class="small muted">{format!("{}: {} …", if s.running { "Sicherung läuft" } else { "Wiederherstellung läuft" }, s.phase)}</p>
+                })}
+            }))}
             <div class="button-row">
                 <button disabled=working on:click=backup_now><Icon name="upload" />"Jetzt sichern"</button>
-                <button disabled=move || working || busy.get() on:click=show_backups><Icon name="download" />"Wiederherstellen …"</button>
+                <button disabled=move || working.get() || busy.get() on:click=show_backups><Icon name="download" />"Wiederherstellen …"</button>
                 <button class="link" disabled=working on:click=move |_| disconnect(true)>"Trennen"</button>
             </div>
             {move || unlock.get().map(|b| view! {
@@ -316,14 +338,17 @@ pub fn OneDriveSection() -> impl IntoView {
             "alle 30 Tage wieder alles. Dafür sollte in OneDrive gut das Doppelte der Dokumentgröße frei sein. "
             "Ohne Verschlüsselung kann jeder mit Zugriff auf das Microsoft-Konto die Dokumente lesen."
         </p>
-        {move || status.with(|s| match s {
-            None => view! { <p class="muted small">"Lade …"</p> }.into_any(),
-            Some(s) => match &s.login {
-                Some(l) => login(l).into_any(),
-                None if s.connected => connected(s).into_any(),
-                None => account(s).into_any(),
-            },
-        })}
+        {move || if is_connected.get() {
+            connected().into_any()
+        } else {
+            status.with(|s| match s {
+                None => view! { <p class="muted small">"Lade …"</p> }.into_any(),
+                Some(s) => match &s.login {
+                    Some(l) => login(l).into_any(),
+                    None => account(s).into_any(),
+                },
+            })
+        }}
     }
 }
 
