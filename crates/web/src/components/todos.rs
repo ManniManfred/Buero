@@ -252,23 +252,10 @@ fn grouped(t: &Todos, tab: &str, me: i64, today: &str, tomorrow: &str) -> (Vec<(
     (groups.into_iter().filter(|(_, v): &(String, Vec<Todo>)| !v.is_empty()).collect(), done)
 }
 
-/// Wie die Dokumentsuche (`sw.js`): Groß-/Kleinschreibung und Umlaute sind egal, „Dünger“ = „duenger“ = „dunger“
-fn fold(s: &str) -> String {
-    s.to_lowercase()
-        .replace('ß', "ss")
-        .replace(['ä', 'á', 'à', 'â'], "a")
-        .replace(['ö', 'ó', 'ò', 'ô'], "o")
-        .replace(['ü', 'ú', 'ù', 'û'], "u")
-        .replace(['é', 'è', 'ê', 'ë'], "e")
-        .replace("ae", "a")
-        .replace("oe", "o")
-        .replace("ue", "u")
-}
-
 /// Offene und erledigte Aufgaben, in denen alle Wörter vorkommen: in Titel, Notiz, Teilschritten,
 /// Liste, Zuständigem oder Verknüpftem. Ohne Suchtext leer.
 fn found(t: &Todos, farm: &[FarmObject], query: &str) -> Vec<Todo> {
-    let query = fold(query);
+    let query = shared::fold(query);
     let words: Vec<&str> = query.split_whitespace().collect();
     if words.is_empty() {
         return Vec::new();
@@ -280,7 +267,7 @@ fn found(t: &Todos, farm: &[FarmObject], query: &str) -> Vec<Todo> {
         text.extend(t.lists.iter().filter(|l| l.id == x.list_id).map(|l| l.name.clone()));
         text.extend(t.users.iter().filter(|u| Some(u.id) == x.assignee_id).map(|u| u.name.clone()));
         text.extend(farm.iter().filter(|o| x.farm_ids.contains(&o.id)).map(|o| o.label()));
-        let text = fold(&text.join("\n"));
+        let text = shared::fold(&text.join("\n"));
         words.iter().all(|w| text.contains(w))
     };
     t.todos.iter().filter(hit).cloned().collect()

@@ -230,6 +230,11 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Tags pflegen und den Betrieb sehen können nur Schlüssel ohne Einschränkung auf
   Sammlungen. Nicht gelöscht wird, woran für den Schlüssel unsichtbare Dokumente
   hängen; die Sperre einer Sammlung lässt sich per MCP nicht ändern.
+  Mit **„Aufgaben“** darf ein Schlüssel die Aufgaben der gemeinsamen Listen lesen
+  (`list_todos`: samt Notizen und Zuständigen), anlegen (`create_todo`) und abhaken oder
+  wieder öffnen (`complete_todos`); ändern, zuweisen und löschen geht nur in Büro. Private
+  Listen sieht kein Schlüssel. Das Recht gilt unabhängig von der Einschränkung auf
+  Sammlungen; verknüpfte Dokumente, Schläge und Tiere erscheinen nur, wenn der Schlüssel sie sehen darf.
   Die Sammlungsauswahl eines Schlüssels ist ein aufklappbarer Baum mit Suchfeld.
 - **Aufgaben** (Bereich „Aufgaben“ in der Navigation): Listen mit Fälligkeit, Stern,
   Teilschritten und Notiz. Feste Ansichten: **Mein Tag** (dafür Vorgemerktes – Sonne an
@@ -1054,7 +1059,7 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `GET/POST` | `/api/collections` · `PATCH/DELETE /api/collections/{id}` | Sammlungen (mit `parent_id`) |
 | `GET` | `/api/sync?since=` | Alle Dokumente und Sammlungen in Kurzform für den Sync-Ordner → `{ "state", "unchanged", "collections", "documents" }`; mit `since` = letzter `state` nur dann Listen, wenn sich etwas geändert hat |
 | `GET/POST` | `/api/tags` · `PATCH/DELETE /api/tags/{id}` | Tags |
-| `GET/POST` | `/api/todos` · `PATCH/DELETE /api/todos/{id}` | Aufgaben samt Listen · anlegen, ändern, löschen. `repeat` (nur `PATCH`): Anzahl und Einheit `d`, `w`, `m`, `y`, z. B. `2w`; `1t` = werktags; leer = keine |
+| `GET/POST` | `/api/todos` · `PATCH/DELETE /api/todos/{id}` | Aufgaben samt Listen · anlegen, ändern, löschen. `repeat`: Anzahl und Einheit `d`, `w`, `m`, `y`, z. B. `2w`; `1t` = werktags; leer = keine |
 | `POST` | `/api/todos/{id}/move` | Karte im Board verschieben: `{ "column_id", "before" }` (vor diese Aufgabe, sonst ans Ende) |
 | `POST` | `/api/todo-lists` · `PATCH/DELETE /api/todo-lists/{id}` · `POST /api/todo-lists/{id}/columns` · `PATCH/DELETE /api/todo-columns/{id}` | Aufgabenlisten (`{ "name", "color", "private" }`) · Board-Spalten |
 | `GET` | `/api/stats` | Anzahl, Größe, offene Verarbeitung |

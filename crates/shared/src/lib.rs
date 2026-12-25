@@ -885,6 +885,9 @@ pub struct ApiToken {
     /// Darf Dokumente in den Papierkorb verschieben sowie Sammlungen, Tags, Schläge und Tiere löschen
     #[serde(default)]
     pub can_delete: bool,
+    /// Darf Aufgaben der gemeinsamen Listen lesen, anlegen und abhaken
+    #[serde(default)]
+    pub can_todos: bool,
     /// Nur diese Sammlungen (samt Untersammlungen); `None` = alle nicht gesperrten
     #[serde(default)]
     pub collections: Option<Vec<i64>>,
@@ -906,6 +909,9 @@ pub struct ApiTokenInput {
     pub can_edit: bool,
     #[serde(default)]
     pub can_delete: bool,
+    /// Darf Aufgaben der gemeinsamen Listen lesen, anlegen und abhaken
+    #[serde(default)]
+    pub can_todos: bool,
     /// Nur diese Sammlungen (samt Untersammlungen); `None` = alle
     #[serde(default)]
     pub collections: Option<Vec<i64>>,
@@ -926,6 +932,8 @@ pub struct ApiTokenUpdate {
     pub can_edit: Option<bool>,
     #[serde(default)]
     pub can_delete: Option<bool>,
+    #[serde(default)]
+    pub can_todos: Option<bool>,
 }
 
 /// Sammlungen eines bestehenden Zugangsschlüssels festlegen; `None` = alle
@@ -1589,6 +1597,19 @@ impl Todo {
     }
 }
 
+/// Wie die Dokumentsuche (`sw.js`): Groß-/Kleinschreibung und Umlaute sind egal, „Dünger“ = „duenger“ = „dunger“
+pub fn fold(s: &str) -> String {
+    s.to_lowercase()
+        .replace('ß', "ss")
+        .replace(['ä', 'á', 'à', 'â'], "a")
+        .replace(['ö', 'ó', 'ò', 'ô'], "o")
+        .replace(['ü', 'ú', 'ù', 'û'], "u")
+        .replace(['é', 'è', 'ê', 'ë'], "e")
+        .replace("ae", "a")
+        .replace("oe", "o")
+        .replace("ue", "u")
+}
+
 /// Wiederholung einer Aufgabe: Anzahl und Einheit `d` (Tage), `w` (Wochen), `m` (Monate) oder
 /// `y` (Jahre), z. B. `2w`; `1t` = jeden Werktag (Montag bis Freitag)
 pub fn parse_repeat(s: &str) -> Option<(u32, char)> {
@@ -1629,6 +1650,13 @@ pub struct Todos {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TodoInput {
     pub title: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub steps: Vec<TodoStep>,
+    /// Wiederholung, siehe [`parse_repeat`]. Ohne Datum wird die Aufgabe heute fällig.
+    #[serde(default)]
+    pub repeat: Option<String>,
     /// Ohne Angabe die erste Liste
     #[serde(default)]
     pub list_id: Option<i64>,

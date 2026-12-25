@@ -26,7 +26,7 @@ struct Right {
 }
 
 /// Reihenfolge wie im Dialog (siehe `create`)
-const RIGHTS: [Right; 6] = [
+const RIGHTS: [Right; 7] = [
     Right {
         label: "Hochladen",
         text: "Dokumente hochladen",
@@ -68,6 +68,13 @@ const RIGHTS: [Right; 6] = [
         get: |t| t.can_delete,
         update: |on| ApiTokenUpdate { can_delete: Some(on), ..Default::default() },
         deletes: true,
+    },
+    Right {
+        label: "Aufgaben",
+        text: "Aufgaben der gemeinsamen Listen lesen, anlegen und abhaken",
+        get: |t| t.can_todos,
+        update: |on| ApiTokenUpdate { can_todos: Some(on), ..Default::default() },
+        deletes: false,
     },
 ];
 
@@ -112,7 +119,7 @@ pub fn McpSection() -> impl IntoView {
         spawn_local(async move {
             let mut dialog = crate::dialog::prompt(
                 "Neuer Zugangsschlüssel",
-                "Name, z. B. „Claude Code Laptop“. Suchen und Lesen geht immer; was der Schlüssel sonst darf, \
+                "Name, z. B. „Claude Code Laptop“. Dokumente suchen und lesen geht immer; was der Schlüssel sonst darf, \
                  lässt sich auch später einzeln ändern.",
             )
             .value("Claude Code")
@@ -122,7 +129,7 @@ pub fn McpSection() -> impl IntoView {
             }
             let Some(a) = dialog.ask().await else { return };
             let name = a.value.trim().to_string();
-            let [can_upload, can_tag, can_file, can_date, can_edit, can_delete] =
+            let [can_upload, can_tag, can_file, can_date, can_edit, can_delete, can_todos] =
                 std::array::from_fn(|i| a.checks.get(i).copied().unwrap_or(false));
             if can_delete && !confirm_delete_right(&name).await {
                 return;
@@ -135,6 +142,7 @@ pub fn McpSection() -> impl IntoView {
                 can_date: Some(can_date),
                 can_edit,
                 can_delete,
+                can_todos,
                 collections: None,
             };
             match c.api.send::<_, ApiTokenCreated>("POST", "/api/mcp/tokens", &body).await {
@@ -231,7 +239,8 @@ pub fn McpSection() -> impl IntoView {
             "später – Hochladen, Tags vergeben, Einordnen in Sammlungen und Eintragen eines fehlenden Datums. "
             "Mit „Bearbeiten“ dürfen sie Titel, Notiz, Datum, Tags und Sammlungen von Dokumenten ändern, neue Versionen hochladen, "
             "Dokumente verknüpfen, Sammlungen und Tags umbenennen sowie Schläge und Tiere pflegen, "
-            "mit „Löschen“ Dokumente in den Papierkorb verschieben sowie Sammlungen, Tags, Schläge und Tiere endgültig löschen. Gelesene Inhalte gehen an den Anbieter des Assistenten. "
+            "mit „Löschen“ Dokumente in den Papierkorb verschieben sowie Sammlungen, Tags, Schläge und Tiere endgültig löschen. Mit „Aufgaben“ dürfen sie die Aufgaben der gemeinsamen Listen samt Notizen und Zuständigen lesen, neue anlegen und "
+            "abhaken; private Listen sehen sie nie. Gelesene Inhalte gehen an den Anbieter des Assistenten. "
             "Sammlungen lassen sich über „Bearbeiten“ sperren; ihre Dokumente (samt Untersammlungen) liefert der Zugang nie aus. "
             "Jeden Schlüssel kann man außerdem auf ausgewählte Sammlungen (samt Untersammlungen) beschränken – "
             "er sieht dann nur deren Dokumente, nicht den Eingang, und lädt nur dorthin hoch."

@@ -306,7 +306,7 @@ async fn need_doc(st: &AppState, lock: &Access, id: i64) -> Result<db::DocRow, S
 }
 
 /// Dokumente, die dieser Schlüssel sieht
-async fn visible_only(st: &AppState, lock: &Access, ids: &[i64]) -> Result<Vec<DocumentSummary>, String> {
+pub(super) async fn visible_only(st: &AppState, lock: &Access, ids: &[i64]) -> Result<Vec<DocumentSummary>, String> {
     let mut docs = db::summaries(&st.pool, ids).await.map_err(err)?;
     docs.retain(|d| !lock.blocks(&d.collection_ids));
     Ok(docs)
@@ -789,11 +789,11 @@ async fn delete_farm(st: &AppState, lock: &Access, args: &Value) -> Result<Value
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::state::{cleanup_test_state, test_state};
 
-    const ALL: Perm = Perm {
+    pub(in crate::api::mcp) const ALL: Perm = Perm {
         id: 1,
         can_upload: true,
         can_tag: true,
@@ -801,6 +801,7 @@ mod tests {
         can_date: true,
         can_edit: true,
         can_delete: true,
+        can_todos: true,
         scoped: false,
         farm: true,
     };
@@ -811,21 +812,22 @@ mod tests {
         can_date: false,
         can_edit: false,
         can_delete: false,
+        can_todos: false,
         ..ALL
     };
 
-    async fn run(st: &AppState, perm: Perm, name: &str, args: Value) -> Result<Value, String> {
+    pub(in crate::api::mcp) async fn run(st: &AppState, perm: Perm, name: &str, args: Value) -> Result<Value, String> {
         call_tool(st, name, &args, perm).await.map(|s| serde_json::from_str(&s).unwrap())
     }
 
-    async fn sql(st: &AppState, q: &str) {
+    pub(in crate::api::mcp) async fn sql(st: &AppState, q: &str) {
         sqlx::raw_sql(q).execute(&st.pool).await.unwrap();
     }
 
     /// Sammlungen: 1 Offen (2 Unter), 3 Gesperrt, 4 Andere; Dokumente: 1 in Offen, 2 in Gesperrt,
     /// 3 in Unter, 4 in Andere; Tags: 1 an Dokument 1, 2 nur am gesperrten, 3 an beiden, 4 unbenutzt.
     /// Schlüssel 2 ist auf „Offen“ beschränkt.
-    async fn sample() -> AppState {
+    pub(in crate::api::mcp) async fn sample() -> AppState {
         let (st, _rx) = test_state().await;
         sql(
             &st,
@@ -846,7 +848,7 @@ mod tests {
         st
     }
 
-    fn scoped() -> Perm {
+    pub(in crate::api::mcp) fn scoped() -> Perm {
         Perm { id: 2, scoped: true, farm: false, ..ALL }
     }
 
@@ -860,6 +862,7 @@ mod tests {
             Perm { can_date: true, ..READ },
             Perm { can_edit: true, ..READ },
             Perm { can_delete: true, ..READ },
+            Perm { can_todos: true, ..READ },
         ];
         for perm in [ALL, scoped(), READ].into_iter().chain(single) {
             for t in super::super::tool_defs(perm).as_array().unwrap() {
@@ -917,22 +920,22 @@ mod tests {
     #[tokio::test]
     async fn token_rights_are_set_one_by_one() {
         let (st, _rx) = test_state().await;
-        let rights = |t: &ApiToken| [t.can_upload, t.can_tag, t.can_file, t.can_date, t.can_edit, t.can_delete];
+        let rights = |t: &ApiToken| [t.can_upload, t.can_tag, t.can_file, t.can_date, t.can_edit, t.can_delete, t.can_todos];
         let input = |v: Value| Json(serde_json::from_value::<ApiTokenInput>(v).unwrap());
-        let new = json!({ "name": "a", "can_upload": true, "can_tag": false, "can_file": true, "can_date": false, "can_delete": true });
+        let new = json!({ "name": "a", "can_upload": true, "can_tag": false, "can_file": true, "can_date": false, "can_delete": true, "can_todos": true });
         let a = create_token(State(st.clone()), input(new)).await.unwrap().0;
-        assert_eq!(rights(&a.info), [true, false, true, false, false, true]);
+        assert_eq!(rights(&a.info), [true, false, true, false, false, true, true]);
         // Älterer Desktop-Client: „Hochladen“ umfasst dort noch alles Ergänzende
         let b = create_token(State(st.clone()), input(json!({ "name": "b", "can_upload": true }))).await.unwrap().0;
-        assert_eq!(rights(&b.info), [true, true, true, true, false, false]);
+        assert_eq!(rights(&b.info), [true, true, true, true, false, false, false]);
 
         let change = ApiTokenUpdate { can_tag: Some(true), can_upload: Some(false), ..Default::default() };
         update_token(State(st.clone()), Path(a.info.id), Json(change)).await.unwrap();
         let list = list_tokens(State(st.clone())).await.unwrap().0;
-        assert_eq!(rights(&list[0]), [false, true, true, false, false, true]);
+        assert_eq!(rights(&list[0]), [false, true, true, false, false, true, true]);
         assert_eq!(rights(&list[1]), rights(&b.info));
         let p = check_token(&st, Some(a.token)).await.unwrap();
-        assert!(!p.can_upload && p.can_tag && p.can_file && !p.can_date && !p.can_edit && p.can_delete);
+        assert!(!p.can_upload && p.can_tag && p.can_file && !p.can_date && !p.can_edit && p.can_delete && p.can_todos);
         cleanup_test_state(&st);
     }
 

@@ -21,6 +21,7 @@
 //!   `can_delete` (`delete_documents`). Beides nur für sichtbare Dokumente.
 //! - Versionen, Verknüpfungen, Pflege von Sammlungen und Tags sowie Schläge
 //!   und Tiere: siehe [`manage`].
+//! - Aufgaben lesen, anlegen und abhaken: siehe [`todos`].
 //! - Dokumente aus gesperrten Sammlungen (samt Untersammlungen) werden nie
 //!   ausgeliefert, auch nicht als Suchtreffer; gesperrte Sammlungen selbst
 //!   tauchen nicht auf.
@@ -48,6 +49,7 @@ use crate::state::AppState;
 use crate::util::now;
 
 mod manage;
+mod todos;
 pub use manage::upload_version_multipart;
 
 const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -71,6 +73,7 @@ struct TokenRow {
     can_date: bool,
     can_edit: bool,
     can_delete: bool,
+    can_todos: bool,
     scoped: bool,
 }
 
@@ -93,6 +96,7 @@ pub async fn list_tokens(State(st): State<AppState>) -> AppResult<Json<Vec<ApiTo
                 can_date: t.can_date,
                 can_edit: t.can_edit,
                 can_delete: t.can_delete,
+                can_todos: t.can_todos,
                 collections: t
                     .scoped
                     .then(|| links.iter().filter(|(token, _)| *token == t.id).map(|(_, c)| *c).collect()),
@@ -110,7 +114,7 @@ pub async fn update_token(
     let n = sqlx::query(
         "UPDATE api_tokens SET can_upload = IFNULL(?, can_upload), can_tag = IFNULL(?, can_tag), \
          can_file = IFNULL(?, can_file), can_date = IFNULL(?, can_date), can_edit = IFNULL(?, can_edit), \
-         can_delete = IFNULL(?, can_delete) WHERE id = ?",
+         can_delete = IFNULL(?, can_delete), can_todos = IFNULL(?, can_todos) WHERE id = ?",
     )
     .bind(i.can_upload)
     .bind(i.can_tag)
@@ -118,6 +122,7 @@ pub async fn update_token(
     .bind(i.can_date)
     .bind(i.can_edit)
     .bind(i.can_delete)
+    .bind(i.can_todos)
     .bind(id)
         .execute(&st.pool)
         .await?
@@ -191,8 +196,8 @@ pub async fn create_token(
         (i.can_tag.unwrap_or(i.can_upload), i.can_file.unwrap_or(i.can_upload), i.can_date.unwrap_or(i.can_upload));
     let mut tx = st.pool.begin().await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO api_tokens (name, token_hash, created_at, can_upload, can_tag, can_file, can_date, can_edit, can_delete) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        "INSERT INTO api_tokens (name, token_hash, created_at, can_upload, can_tag, can_file, can_date, can_edit, can_delete, can_todos) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
     )
     .bind(&name)
     .bind(hash_token(&token))
@@ -203,6 +208,7 @@ pub async fn create_token(
     .bind(can_date)
     .bind(i.can_edit)
     .bind(i.can_delete)
+    .bind(i.can_todos)
     .fetch_one(&mut *tx)
     .await?;
     let collections = store_scope(&mut tx, id, &i.collections).await?;
@@ -219,6 +225,7 @@ pub async fn create_token(
             can_date,
             can_edit: i.can_edit,
             can_delete: i.can_delete,
+            can_todos: i.can_todos,
             collections,
         },
         token,
@@ -249,6 +256,7 @@ struct Perm {
     can_date: bool,
     can_edit: bool,
     can_delete: bool,
+    can_todos: bool,
     /// Nur auf freigegebene Sammlungen beschränkt
     scoped: bool,
     /// Sieht Schläge und Tiere: Bereich „Betrieb“ eingeschaltet, Schlüssel nicht
@@ -275,6 +283,7 @@ async fn check_token(st: &AppState, token: Option<String>) -> AppResult<Perm> {
         can_date: t.can_date,
         can_edit: t.can_edit,
         can_delete: t.can_delete,
+        can_todos: t.can_todos,
         scoped: t.scoped,
         farm: !t.scoped && super::farm::enabled(st).await,
     })
@@ -494,11 +503,17 @@ fn instructions(perm: Perm) -> String {
              farm_overview Kennzahlen, search_documents mit farm_id die Dokumente dazu.",
         );
     }
+    if perm.can_todos {
+        s.push_str(
+            " Dieser Zugang darf Aufgaben der gemeinsamen Listen lesen (list_todos), anlegen (create_todo) und \
+             abhaken (complete_todos). Private Listen sind unsichtbar.",
+        );
+    }
     let adds = perm.can_upload || perm.can_tag || perm.can_file || perm.can_date;
     if !adds && !perm.can_edit && !perm.can_delete {
-        s.push_str(" Der Zugang ist nur lesend.");
+        s.push_str(if perm.can_todos { " Dokumente kann der Zugang nur lesen." } else { " Der Zugang ist nur lesend." });
     } else if !perm.can_edit && !perm.can_delete {
-        s.push_str(" Ändern oder Löschen vorhandener Angaben geht nicht.");
+        s.push_str(" Ändern oder Löschen vorhandener Angaben an Dokumenten geht nicht.");
     }
     s
 }
@@ -718,6 +733,7 @@ fn tool_defs(perm: Perm) -> Value {
         }));
     }
     arr.extend(manage::tool_defs(perm));
+    arr.extend(todos::tool_defs(perm));
     tools
 }
 
@@ -727,6 +743,8 @@ async fn call_tool(st: &AppState, name: &str, args: &Value, perm: Perm) -> Resul
         return Err(reason.into());
     }
     let r = match name {
+        _ if todos::is_tool(name) && !perm.can_todos => return Err(todos::DENIED.into()),
+        _ if todos::is_tool(name) => todos::call(st, &lock, name, args, perm).await,
         "upload_document" if !perm.can_upload => return Err("Dieser Zugangsschlüssel darf nicht hochladen".into()),
         "add_tags" if !perm.can_tag => return Err("Dieser Zugangsschlüssel darf keine Tags vergeben".into()),
         "add_to_collection" if !perm.can_file => {

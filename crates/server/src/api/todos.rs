@@ -49,8 +49,11 @@ struct Row {
     done_at: Option<i64>,
 }
 
-/// `user`: Person, deren „Mein Tag“ gilt (0 = Hauptanmeldung)
-async fn load(pool: &SqlitePool, rights: &Rights, user: i64) -> AppResult<Todos> {
+/// Statt einer Benutzernummer: nur gemeinsame Listen (KI-Zugang)
+pub(super) const SHARED_ONLY: i64 = -1;
+
+/// `user`: Person, deren private Listen und „Mein Tag“ gelten (0 = Hauptanmeldung)
+pub(super) async fn load(pool: &SqlitePool, rights: &Rights, user: i64) -> AppResult<Todos> {
     // Alles aus demselben Stand lesen
     let mut tx = pool.begin().await?;
     let mut lists: Vec<TodoList> = sqlx::query_as::<_, (i64, String, Option<String>, bool)>(&format!(
@@ -236,6 +239,28 @@ async fn set_day(c: &mut SqliteConnection, todo: i64, user: i64, day: Option<Str
     Ok(())
 }
 
+/// Leer = keine
+fn check_repeat(r: &str) -> AppResult<()> {
+    if !r.is_empty() && shared::parse_repeat(r).is_none() {
+        return Err(AppError::bad_request("Ungültige Wiederholung (z. B. 1d, 2w, 1m, 1y oder 1t für Werktage)"));
+    }
+    Ok(())
+}
+
+/// Teilschritte einer Aufgabe, die noch keine hat; leere entfallen
+async fn add_steps(c: &mut SqliteConnection, todo: i64, steps: &[TodoStep]) -> AppResult<()> {
+    for (n, s) in steps.iter().filter(|s| !s.title.trim().is_empty()).enumerate() {
+        sqlx::query("INSERT INTO todo_steps (todo_id, position, title, done) VALUES (?, ?, ?, ?)")
+            .bind(todo)
+            .bind(n as i64)
+            .bind(s.title.trim())
+            .bind(s.done)
+            .execute(&mut *c)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Verknüpfungen anlegen; was es nicht (mehr) gibt, wird übergangen
 async fn link(c: &mut SqliteConnection, rights: &Rights, todo: i64, documents: &[i64], farm: &[i64]) -> AppResult<()> {
     for d in documents {
@@ -414,7 +439,9 @@ fn due_message(due: &[(i64, String, String)], today: &str) -> Message {
 /// Aufgabe anlegen; Antwort ist ihre Nummer
 pub async fn create(State(st): State<AppState>, rights: Rights, Extension(me): Extension<CurrentUser>, Json(i): Json<TodoInput>) -> AppResult<Json<i64>> {
     let title = clean_name(Some(&i.title), "Titel fehlt")?;
-    let due = clean_date(i.due.as_deref())?;
+    let repeat = i.repeat.as_deref().map(str::trim).filter(|r| !r.is_empty());
+    check_repeat(repeat.unwrap_or(""))?;
+    let due = clean_date(i.due.as_deref())?.or_else(|| repeat.map(|_| local_date_time(now()).0));
     let my_day = clean_date(i.my_day.as_deref())?;
     let assignee = i.assignee_id.unwrap_or(0);
     check_assignee(&st, assignee).await?;
@@ -429,12 +456,15 @@ pub async fn create(State(st): State<AppState>, rights: Rights, Extension(me): E
     }
     let position = top(&mut tx, list).await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO todos (list_id, column_id, title, due, starred, assignee_id, position, created_at) VALUES (?, ?, ?, ?, ?, NULLIF(?, 0), ?, ?) RETURNING id",
+        "INSERT INTO todos (list_id, column_id, title, note, due, repeat, starred, assignee_id, position, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0), ?, ?) RETURNING id",
     )
     .bind(list)
     .bind(i.column_id)
     .bind(title)
+    .bind(&i.note)
     .bind(due)
+    .bind(repeat)
     .bind(i.starred)
     .bind(assignee)
     .bind(position)
@@ -442,6 +472,7 @@ pub async fn create(State(st): State<AppState>, rights: Rights, Extension(me): E
     .fetch_one(&mut *tx)
     .await?;
     set_day(&mut tx, id, me.id, my_day).await?;
+    add_steps(&mut tx, id, &i.steps).await?;
     link(&mut tx, &rights, id, &i.document_ids, &i.farm_ids).await?;
     tx.commit().await?;
     notify_assigned(&st, &me, id, assignee).await;
@@ -476,9 +507,7 @@ pub async fn update(
             .await?;
     }
     if let Some(r) = u.repeat.as_deref().map(str::trim) {
-        if !r.is_empty() && shared::parse_repeat(r).is_none() {
-            return Err(AppError::bad_request("Ungültige Wiederholung (z. B. 1d, 2w, 1m, 1y oder 1t für Werktage)"));
-        }
+        check_repeat(r)?;
         sqlx::query("UPDATE todos SET repeat = NULLIF(?1, ''), due = CASE WHEN ?1 = '' THEN due ELSE IFNULL(due, ?2) END WHERE id = ?3")
             .bind(r)
             .bind(local_date_time(now()).0)
@@ -525,15 +554,7 @@ pub async fn update(
     }
     if let Some(steps) = &u.steps {
         sqlx::query("DELETE FROM todo_steps WHERE todo_id = ?").bind(id).execute(&mut *tx).await?;
-        for (n, s) in steps.iter().filter(|s| !s.title.trim().is_empty()).enumerate() {
-            sqlx::query("INSERT INTO todo_steps (todo_id, position, title, done) VALUES (?, ?, ?, ?)")
-                .bind(id)
-                .bind(n as i64)
-                .bind(s.title.trim())
-                .bind(s.done)
-                .execute(&mut *tx)
-                .await?;
-        }
+        add_steps(&mut tx, id, steps).await?;
     }
     for d in &u.remove_documents {
         sqlx::query("DELETE FROM todo_documents WHERE todo_id = ? AND document_id = ?").bind(id).bind(d).execute(&mut *tx).await?;
