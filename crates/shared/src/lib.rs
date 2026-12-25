@@ -1522,6 +1522,9 @@ pub struct TodoList {
     pub id: i64,
     pub name: String,
     pub color: Option<String>,
+    /// Nur der angemeldete Benutzer sieht sie
+    #[serde(default)]
+    pub private: bool,
     /// Mindestens eine, in Anzeigereihenfolge
     pub columns: Vec<TodoColumn>,
 }
@@ -1703,6 +1706,9 @@ pub struct TodoListInput {
     /// Leer = keine Farbe
     #[serde(default)]
     pub color: Option<String>,
+    /// Nur für den angemeldeten Benutzer sichtbar
+    #[serde(default)]
+    pub private: Option<bool>,
 }
 
 /// Spalte anlegen (`POST /api/todo-lists/{id}/columns`) oder ändern (`PATCH /api/todo-columns/{id}`)

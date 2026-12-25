@@ -96,8 +96,15 @@ fn open_list(c: Ctx, id: i64) {
 
 fn create_list(c: Ctx) {
     spawn_local(async move {
-        let Some(name) = dialog::prompt("Neue Aufgabenliste", "").placeholder("Name, z. B. Hof").ok("Anlegen").ask_text().await else { return };
-        if let Some(id) = post(c, "/api/todo-lists", &TodoListInput { name: Some(name), color: None }).await {
+        let d = dialog::prompt("Neue Aufgabenliste", "").placeholder("Name, z. B. Hof").ok("Anlegen");
+        // Ohne Benutzer gibt es niemanden, vor dem etwas privat wäre
+        let d = if c.todos.with_untracked(|t| t.users.is_empty()) { d } else { d.check("Privat: nur ich sehe diese Liste", false) };
+        let Some(a) = d.ask().await else { return };
+        let name = a.value.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        if let Some(id) = post(c, "/api/todo-lists", &TodoListInput { name: Some(name), color: None, private: Some(a.checked) }).await {
             open_list(c, id);
         }
     });
@@ -106,7 +113,14 @@ fn create_list(c: Ctx) {
 fn list_menu(c: Ctx, l: TodoList) {
     spawn_local(async move {
         let mut choices = vec![choice("rename", "Umbenennen", "pencil"), choice("color", "Farbe", "tag")];
-        if c.todos.with_untracked(|t| t.lists.len() > 1) {
+        // Eine gemeinsame Liste muss bleiben
+        let spare = l.private || c.todos.with_untracked(|t| t.lists.iter().filter(|x| !x.private).count() > 1);
+        if l.private {
+            choices.push(choice("share", "Mit allen teilen", "users"));
+        } else if spare && c.todos.with_untracked(|t| !t.users.is_empty()) {
+            choices.push(choice("private", "Privat machen", "lock"));
+        }
+        if spare {
             let mut d = choice("delete", "Löschen", "trash");
             d.danger = true;
             choices.push(d);
@@ -116,12 +130,27 @@ fn list_menu(c: Ctx, l: TodoList) {
         match a.value.as_str() {
             "rename" => {
                 let Some(name) = dialog::prompt("Liste umbenennen", "").value(l.name).ok("Umbenennen").ask_text().await else { return };
-                call(c, "PATCH", &path, Some(&TodoListInput { name: Some(name), color: None })).await;
+                call(c, "PATCH", &path, Some(&TodoListInput { name: Some(name), ..Default::default() })).await;
             }
             "color" => {
                 let d = dialog::confirm(format!("Farbe für „{}“", l.name), "").colors().value(l.color.unwrap_or_default()).ok("Übernehmen");
                 let Some(a) = d.ask().await else { return };
-                call(c, "PATCH", &path, Some(&TodoListInput { name: None, color: Some(a.value) })).await;
+                call(c, "PATCH", &path, Some(&TodoListInput { color: Some(a.value), ..Default::default() })).await;
+            }
+            "share" => {
+                let d = dialog::confirm(format!("„{}“ mit allen teilen?", l.name), "Alle Benutzer sehen dann die Liste mit allen Aufgaben und dürfen sie ändern.");
+                if d.ok("Teilen").ask_ok().await {
+                    call(c, "PATCH", &path, Some(&TodoListInput { private: Some(false), ..Default::default() })).await;
+                }
+            }
+            "private" => {
+                let d = dialog::confirm(
+                    format!("„{}“ privat machen?", l.name),
+                    "Nur du siehst dann die Liste und ihre Aufgaben, auch Verwalter nicht. Anderen zugewiesene Aufgaben haben danach keinen Zuständigen mehr.",
+                );
+                if d.ok("Privat machen").ask_ok().await {
+                    call(c, "PATCH", &path, Some(&TodoListInput { private: Some(true), ..Default::default() })).await;
+                }
             }
             "delete" => {
                 let d = dialog::confirm(
@@ -263,7 +292,7 @@ pub fn TodoNav() -> impl IntoView {
                 view! {
                     <div class="nav-item small sub" on:click=move |_| open_list(c, id)
                         class:active=move || c.dashboard.get() && c.todo_tab.with(|t| list_of_tab(t) == Some(id))>
-                        <span class="label ellipsis"><ListDot color=l.color.clone() />{l.name.clone()}</span>
+                        <span class="label ellipsis"><ListDot color=l.color.clone() />{l.name.clone()}{l.private.then(private_mark)}</span>
                         <span class="count">{move || c.todos.with(|t| {
                             let n = t.todos.iter().filter(|x| x.list_id == id && !x.is_done()).count();
                             (n > 0).then_some(n)
@@ -281,6 +310,10 @@ pub fn TodoNav() -> impl IntoView {
 #[component]
 fn ListDot(color: Option<String>) -> impl IntoView {
     view! { <span class="todo-list-dot"><span class="dot" style=format!("background: {}", color.unwrap_or_else(|| "var(--muted)".into()))></span></span> }
+}
+
+fn private_mark() -> impl IntoView {
+    view! { <span class="todo-private" role="img" title="Privat: nur du siehst diese Liste" aria-label="Privat"><Icon name="lock" class="sm" /></span> }
 }
 
 #[component]
@@ -313,7 +346,7 @@ pub fn TodoView() -> impl IntoView {
                 <button class="icon mobile-only" title="Listen" aria-label="Listen" on:click=move |_| c.sidebar_open.set(true)>
                     <Icon name="menu" />
                 </button>
-                <h2 class="ellipsis">{title}</h2>
+                <h2 class="ellipsis">{title}{move || list.get().is_some_and(|l| l.private).then(private_mark)}</h2>
                 {move || list.get().map(|l| view! {
                     <div class="todo-head-actions">
                         <div class="segmented">
@@ -777,6 +810,7 @@ fn TodoForm(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
     let place = Memo::new(move |_| { let t = get(); (t.list_id, t.column_id, t.is_done()) });
     let lists = Memo::new(move |_| c.todos.with(|t| t.lists.clone()));
     let users = Memo::new(move |_| c.todos.with(|t| t.users.clone()));
+    let private = Memo::new(move |_| { let id = place.get().0; lists.with(|v| v.iter().any(|l| l.id == id && l.private)) });
     let assignee = Memo::new(move |_| get().assignee_id);
 
     let delete = move |_| {
@@ -804,7 +838,7 @@ fn TodoForm(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
                     set(TodoUpdate { list_id: Some(l), ..Default::default() });
                 }>
                     {move || { let cur = place.get().0; lists.get().into_iter().map(|l| view! {
-                        <option value=l.id.to_string() prop:selected=l.id == cur>{l.name.clone()}</option>
+                        <option value=l.id.to_string() prop:selected=l.id == cur>{if l.private { format!("{} (privat)", l.name) } else { l.name.clone() }}</option>
                     }).collect_view() }}
                 </select>
             </label>
@@ -826,7 +860,7 @@ fn TodoForm(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
                     }}
                 </select>
             </label>
-            <Show when=move || !users.with(Vec::is_empty)>
+            <Show when=move || !users.with(Vec::is_empty) && !private.get()>
                 <label>"Zuständig"
                     <select on:change=move |ev| if let Ok(a) = event_target_value(&ev).parse() {
                         set(TodoUpdate { assignee_id: Some(a), ..Default::default() });

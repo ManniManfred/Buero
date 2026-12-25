@@ -182,7 +182,7 @@ pub fn UsersSection() -> impl IntoView {
                 "delete" => {
                     let d = dialog::confirm(
                         format!("Benutzer „{}“ löschen?", u.name),
-                        "Er wird überall abgemeldet. Dokumente und Aufgaben bleiben erhalten; ihm zugewiesene Aufgaben haben dann keinen Zuständigen mehr.",
+                        "Er wird überall abgemeldet. Dokumente und gemeinsame Aufgaben bleiben erhalten; ihm zugewiesene haben dann keinen Zuständigen mehr. Seine privaten Aufgabenlisten werden gelöscht.",
                     );
                     if d.ok("Löschen").danger().ask_ok().await {
                         if let Err(e) = c.api.send_empty::<()>("DELETE", &format!("/api/users/{}", u.id), None).await {

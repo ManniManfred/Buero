@@ -170,10 +170,14 @@ pub async fn update(
 /// Löscht den Zugang samt Anmeldungen; Dokumente und Aufgaben bleiben
 pub async fn delete(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Path(id): Path<i64>) -> AppResult<StatusCode> {
     not_self(&me, id)?;
-    let n = sqlx::query("DELETE FROM users WHERE id = ?").bind(id).execute(&st.pool).await?.rows_affected();
+    let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let n = sqlx::query("DELETE FROM users WHERE id = ?").bind(id).execute(&mut *tx).await?.rows_affected();
     if n == 0 {
         return Err(AppError::not_found());
     }
+    // Private Aufgabenlisten sieht sonst niemand; teilen darf sie nur ihr Besitzer
+    sqlx::query("DELETE FROM todo_lists WHERE private_to = ?").bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -398,7 +402,8 @@ mod tests {
         let (_, v) = get("/api/dashboard".into()).await;
         assert_eq!((v["documents"].as_i64(), v["collections"].as_i64(), v["disk_total"].as_i64()), (Some(5), Some(4), None));
         for p in ["/api/dashboard", "/api/farm/dashboard", "/api/tasks", "/api/trash", "/api/todos", "/api/shares"] {
-            let v = get(p.into()).await.1.to_string();
+            // Das Feld `private` der Aufgabenlisten ist nicht gemeint
+            let v = get(p.into()).await.1.to_string().replace("\"private\":", "");
             assert!(!v.contains("privat") && !v.contains("eingang"), "{p}: {v}");
         }
 

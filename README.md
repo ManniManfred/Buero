@@ -248,7 +248,10 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   endgültig Gelöschtem bleibt die Aufgabe ohne Verknüpfung stehen. Die Übersicht zeigt, was
   heute ansteht. Gibt es Benutzer, hat jede Aufgabe auf Wunsch einen **Zuständigen** („Mir
   zugewiesen“, `#/aufgaben/mir`); „Mein Tag“ gilt je Person, Fälliges erscheint dort nur
-  beim Zuständigen bzw. ohne Zuständigen bei allen. Listen, Aufgaben und Stern sind gemeinsam. Geladen werden alle offenen und die letzten 500 erledigten Aufgaben.
+  beim Zuständigen bzw. ohne Zuständigen bei allen. Listen, Aufgaben und Stern sind gemeinsam,
+  außer in **privaten Listen** (Häkchen beim Anlegen oder „Privat machen“ im Menü der Liste): Die
+  sieht nur, wem sie gehören, auch Verwalter nicht; sie stehen aber in jeder Datensicherung und werden mit dem Benutzer gelöscht.
+  Mindestens eine Liste bleibt gemeinsam. Geladen werden alle offenen und die letzten 500 erledigten Aufgaben.
 - **Benutzer** (Einstellungen → Benutzer): Zugänge mit Namen und eigenem Passwort, dazu
   bleibt die **Hauptanmeldung** ohne Namen mit `BUERO_PASSWORD` bestehen. **Verwalter** –
   immer auch die Hauptanmeldung – sehen alles und dürfen außerdem Benutzer, Erscheinungsbild,
@@ -266,7 +269,7 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   - Löschen und wiederherstellen geht nur, wenn alle Sammlungen des Dokuments bearbeitbar
     sind; endgültig löschen nie.
   - Untersammlungen lassen sich anlegen und ändern, die freigegebene Sammlung selbst nicht.
-  - **Gemeinsam bleiben** Aufgaben (Titel, Notizen), Schläge und Tiere; verknüpfte Dokumente
+  - **Gemeinsam bleiben** Aufgaben (Titel, Notizen; außer in privaten Listen), Schläge und Tiere; verknüpfte Dokumente
     erscheinen nur, wenn man sie sehen darf.
 - **Datensicherung**: Backup als tar-Archiv herunterladen und wieder einspielen,
   direkt in der Oberfläche; auf Wunsch automatisch täglich oder wöchentlich nach
@@ -1051,7 +1054,7 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `GET/POST` | `/api/tags` · `PATCH/DELETE /api/tags/{id}` | Tags |
 | `GET/POST` | `/api/todos` · `PATCH/DELETE /api/todos/{id}` | Aufgaben samt Listen · anlegen, ändern, löschen. `repeat` (nur `PATCH`): Anzahl und Einheit `d`, `w`, `m`, `y`, z. B. `2w`; `1t` = werktags; leer = keine |
 | `POST` | `/api/todos/{id}/move` | Karte im Board verschieben: `{ "column_id", "before" }` (vor diese Aufgabe, sonst ans Ende) |
-| `POST` | `/api/todo-lists` · `PATCH/DELETE /api/todo-lists/{id}` · `POST /api/todo-lists/{id}/columns` · `PATCH/DELETE /api/todo-columns/{id}` | Aufgabenlisten · Board-Spalten |
+| `POST` | `/api/todo-lists` · `PATCH/DELETE /api/todo-lists/{id}` · `POST /api/todo-lists/{id}/columns` · `PATCH/DELETE /api/todo-columns/{id}` | Aufgabenlisten (`{ "name", "color", "private" }`) · Board-Spalten |
 | `GET` | `/api/stats` | Anzahl, Größe, offene Verarbeitung |
 | `GET/POST` | `/api/shares[?document_id=&collection_id=]` · `DELETE /api/shares/{id}` | Freigabelinks |
 | `GET` | `/api/features` · `/api/office/config/{id}` | Aktive Zusatzfunktionen (mit Versionen der Craft-Editoren) · Euro-Office-Editor-Konfiguration |

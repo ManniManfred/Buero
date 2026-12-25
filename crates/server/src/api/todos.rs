@@ -29,6 +29,11 @@ const DONE_LIMIT: i64 = 500;
 /// Spalten einer neuen Liste
 const DEFAULT_COLUMNS: [&str; 2] = ["Offen", "In Arbeit"];
 
+/// Aufgabenlisten, die ein Benutzer sieht (Parameter: seine Nummer): gemeinsame und die eigenen privaten
+const VISIBLE: &str = "IFNULL(private_to, ?1) = ?1";
+/// Dasselbe für Aufgaben
+const IN_VISIBLE: &str = "list_id IN (SELECT id FROM todo_lists WHERE IFNULL(private_to, ?1) = ?1)";
+
 #[derive(sqlx::FromRow)]
 struct Row {
     id: i64,
@@ -48,11 +53,14 @@ struct Row {
 async fn load(pool: &SqlitePool, rights: &Rights, user: i64) -> AppResult<Todos> {
     // Alles aus demselben Stand lesen
     let mut tx = pool.begin().await?;
-    let mut lists: Vec<TodoList> = sqlx::query_as::<_, (i64, String, Option<String>)>("SELECT id, name, color FROM todo_lists ORDER BY id")
+    let mut lists: Vec<TodoList> = sqlx::query_as::<_, (i64, String, Option<String>, bool)>(&format!(
+        "SELECT id, name, color, private_to IS NOT NULL FROM todo_lists WHERE {VISIBLE} ORDER BY id"
+    ))
+        .bind(user)
         .fetch_all(&mut *tx)
         .await?
         .into_iter()
-        .map(|(id, name, color)| TodoList { id, name, color, columns: Vec::new() })
+        .map(|(id, name, color, private)| TodoList { id, name, color, private, columns: Vec::new() })
         .collect();
     let columns: Vec<(i64, i64, String)> =
         sqlx::query_as("SELECT id, list_id, name FROM todo_columns ORDER BY list_id, position, id").fetch_all(&mut *tx).await?;
@@ -63,11 +71,13 @@ async fn load(pool: &SqlitePool, rights: &Rights, user: i64) -> AppResult<Todos>
     }
 
     const COLS: &str = "id, list_id, column_id, title, note, due, repeat, starred, assignee_id, created_at, done_at";
-    let mut rows: Vec<Row> = sqlx::query_as(&format!("SELECT {COLS} FROM todos WHERE done_at IS NULL ORDER BY list_id, position, id DESC"))
+    let mut rows: Vec<Row> = sqlx::query_as(&format!("SELECT {COLS} FROM todos WHERE done_at IS NULL AND {IN_VISIBLE} ORDER BY list_id, position, id DESC"))
+        .bind(user)
         .fetch_all(&mut *tx)
         .await?;
     rows.extend(
-        sqlx::query_as::<_, Row>(&format!("SELECT {COLS} FROM todos WHERE done_at IS NOT NULL ORDER BY done_at DESC, id DESC LIMIT {DONE_LIMIT}"))
+        sqlx::query_as::<_, Row>(&format!("SELECT {COLS} FROM todos WHERE done_at IS NOT NULL AND {IN_VISIBLE} ORDER BY done_at DESC, id DESC LIMIT {DONE_LIMIT}"))
+            .bind(user)
             .fetch_all(&mut *tx)
             .await?,
     );
@@ -145,8 +155,9 @@ fn clean_date(d: Option<&str>) -> AppResult<Option<String>> {
     }
 }
 
-async fn list_of_todo(c: &mut SqliteConnection, id: i64) -> AppResult<i64> {
-    sqlx::query_scalar("SELECT list_id FROM todos WHERE id = ?").bind(id).fetch_optional(c).await?.ok_or_else(AppError::not_found)
+/// Liste einer Aufgabe, die `me` sehen darf
+async fn list_of_todo(c: &mut SqliteConnection, id: i64, me: i64) -> AppResult<i64> {
+    sqlx::query_scalar(&format!("SELECT list_id FROM todos WHERE id = ?2 AND {IN_VISIBLE}")).bind(me).bind(id).fetch_optional(c).await?.ok_or_else(AppError::not_found)
 }
 
 /// 0 = niemand
@@ -157,9 +168,42 @@ async fn check_assignee(st: &AppState, user: i64) -> AppResult<()> {
     Ok(())
 }
 
-async fn check_list(c: &mut SqliteConnection, id: i64) -> AppResult<()> {
-    let found: Option<i64> = sqlx::query_scalar("SELECT id FROM todo_lists WHERE id = ?").bind(id).fetch_optional(c).await?;
-    found.map(|_| ()).ok_or_else(|| AppError::bad_request("Diese Aufgabenliste gibt es nicht mehr"))
+/// Darf `me` die Liste sehen? Ergebnis: ob sie privat ist
+async fn check_list(c: &mut SqliteConnection, id: i64, me: i64) -> AppResult<bool> {
+    let found: Option<bool> = sqlx::query_scalar(&format!("SELECT private_to IS NOT NULL FROM todo_lists WHERE id = ?2 AND {VISIBLE}"))
+        .bind(me)
+        .bind(id)
+        .fetch_optional(c)
+        .await?;
+    found.ok_or_else(|| AppError::bad_request("Diese Aufgabenliste gibt es nicht mehr"))
+}
+
+/// In einer privaten Liste gibt es keine anderen Zuständigen
+fn check_private(private: bool, assignee: i64, me: i64) -> AppResult<()> {
+    if private && assignee != 0 && assignee != me {
+        return Err(AppError::bad_request("Aufgaben einer privaten Liste lassen sich nicht anderen zuweisen"));
+    }
+    Ok(())
+}
+
+/// Liste ist jetzt privat für `me` bzw. bekam eine Aufgabe dazu: Zuweisungen an andere und deren „Mein Tag“ entfernen
+async fn seal(c: &mut SqliteConnection, list: i64, me: i64) -> AppResult<()> {
+    for sql in [
+        "UPDATE todos SET assignee_id = NULL WHERE list_id = ? AND assignee_id <> ?",
+        "DELETE FROM todo_days WHERE todo_id IN (SELECT id FROM todos WHERE list_id = ?) AND user_id <> ?",
+    ] {
+        sqlx::query(sql).bind(list).bind(me).execute(&mut *c).await?;
+    }
+    Ok(())
+}
+
+/// Mindestens eine gemeinsame Liste bleibt: Dorthin kommen Aufgaben ohne Angabe
+async fn keep_shared(c: &mut SqliteConnection, id: i64, message: &str) -> AppResult<()> {
+    let others: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM todo_lists WHERE private_to IS NULL AND id <> ?").bind(id).fetch_one(c).await?;
+    if others == 0 {
+        return Err(AppError::bad_request(message));
+    }
+    Ok(())
 }
 
 async fn check_column(c: &mut SqliteConnection, column: i64, list: i64) -> AppResult<()> {
@@ -331,11 +375,12 @@ async fn remind(st: &AppState, now: i64) -> anyhow::Result<()> {
     let Some(last) = last else { return Ok(()) };
     let users: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT IFNULL(user_id, 0) FROM push_devices WHERE todos").fetch_all(&st.pool).await?;
     for user in users {
-        let due: Vec<(i64, String, String)> = sqlx::query_as(
-            "SELECT id, title, due FROM todos WHERE done_at IS NULL AND due <= ? AND IFNULL(assignee_id, ?2) = ?2 ORDER BY due DESC, list_id, position",
-        )
-        .bind(&today)
+        let due: Vec<(i64, String, String)> = sqlx::query_as(&format!(
+            "SELECT id, title, due FROM todos WHERE done_at IS NULL AND due <= ?2 AND IFNULL(assignee_id, ?1) = ?1 AND {IN_VISIBLE} \
+             ORDER BY due DESC, list_id, position"
+        ))
         .bind(user)
+        .bind(&today)
         .fetch_all(&st.pool)
         .await?;
         if due.iter().any(|t| t.2 > last) {
@@ -368,9 +413,9 @@ pub async fn create(State(st): State<AppState>, rights: Rights, Extension(me): E
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
     let list = match i.list_id {
         Some(l) => l,
-        None => sqlx::query_scalar("SELECT MIN(id) FROM todo_lists").fetch_one(&mut *tx).await?,
+        None => sqlx::query_scalar("SELECT MIN(id) FROM todo_lists WHERE private_to IS NULL").fetch_one(&mut *tx).await?,
     };
-    check_list(&mut tx, list).await?;
+    check_private(check_list(&mut tx, list, me.id).await?, assignee, me.id)?;
     if let Some(col) = i.column_id {
         check_column(&mut tx, col, list).await?;
     }
@@ -403,7 +448,7 @@ pub async fn update(
     Json(u): Json<TodoUpdate>,
 ) -> AppResult<StatusCode> {
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let list = list_of_todo(&mut tx, id).await?;
+    let list = list_of_todo(&mut tx, id, me.id).await?;
     let (was_done, assignee): (bool, i64) =
         sqlx::query_as("SELECT done_at IS NOT NULL, IFNULL(assignee_id, 0) FROM todos WHERE id = ?").bind(id).fetch_one(&mut *tx).await?;
     touch(&mut tx, id).await?;
@@ -455,8 +500,10 @@ pub async fn update(
             .execute(&mut *tx)
             .await?;
     }
+    let target = u.list_id.unwrap_or(list);
+    let private = check_list(&mut tx, target, me.id).await?;
+    check_private(private, u.assignee_id.unwrap_or(0), me.id)?;
     if let Some(l) = u.list_id.filter(|l| *l != list) {
-        check_list(&mut tx, l).await?;
         let position = top(&mut tx, l).await?;
         sqlx::query("UPDATE todos SET list_id = ?, column_id = NULL, position = ? WHERE id = ?")
             .bind(l)
@@ -464,6 +511,9 @@ pub async fn update(
             .bind(id)
             .execute(&mut *tx)
             .await?;
+    }
+    if private {
+        seal(&mut tx, target, me.id).await?;
     }
     if let Some(steps) = &u.steps {
         sqlx::query("DELETE FROM todo_steps WHERE todo_id = ?").bind(id).execute(&mut *tx).await?;
@@ -488,16 +538,16 @@ pub async fn update(
         succeed(&mut tx, id).await?;
     }
     tx.commit().await?;
-    if let Some(a) = u.assignee_id.filter(|a| *a != assignee) {
+    if let Some(a) = u.assignee_id.filter(|a| *a != assignee && !private) {
         notify_assigned(&st, &me, id, a).await;
     }
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Karte in eine Spalte ihrer Liste schieben, vor eine andere oder ans Ende
-pub async fn move_to(State(st): State<AppState>, Path(id): Path<i64>, Json(m): Json<TodoMove>) -> AppResult<StatusCode> {
+pub async fn move_to(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Path(id): Path<i64>, Json(m): Json<TodoMove>) -> AppResult<StatusCode> {
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let list = list_of_todo(&mut tx, id).await?;
+    let list = list_of_todo(&mut tx, id, me.id).await?;
     check_column(&mut tx, m.column_id, list).await?;
     touch(&mut tx, id).await?;
     take_back(&mut tx, id).await?;
@@ -524,21 +574,22 @@ pub async fn move_to(State(st): State<AppState>, Path(id): Path<i64>, Json(m): J
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn delete(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<StatusCode> {
-    let n = sqlx::query("DELETE FROM todos WHERE id = ?").bind(id).execute(&st.pool).await?.rows_affected();
-    if n == 0 {
-        return Err(AppError::not_found());
-    }
+pub async fn delete(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Path(id): Path<i64>) -> AppResult<StatusCode> {
+    let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
+    list_of_todo(&mut tx, id, me.id).await?;
+    sqlx::query("DELETE FROM todos WHERE id = ?").bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Liste anlegen; Antwort ist ihre Nummer
-pub async fn create_list(State(st): State<AppState>, Json(i): Json<TodoListInput>) -> AppResult<Json<i64>> {
+pub async fn create_list(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Json(i): Json<TodoListInput>) -> AppResult<Json<i64>> {
     let name = clean_name(i.name.as_deref(), "Name fehlt")?;
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let id: i64 = sqlx::query_scalar("INSERT INTO todo_lists (name, color, created_at) VALUES (?, ?, ?) RETURNING id")
+    let id: i64 = sqlx::query_scalar("INSERT INTO todo_lists (name, color, private_to, created_at) VALUES (?, ?, ?, ?) RETURNING id")
         .bind(name)
         .bind(i.color.filter(|c| !c.is_empty()))
+        .bind(i.private.unwrap_or(false).then_some(me.id))
         .bind(now())
         .fetch_one(&mut *tx)
         .await?;
@@ -554,9 +605,9 @@ pub async fn create_list(State(st): State<AppState>, Json(i): Json<TodoListInput
     Ok(Json(id))
 }
 
-pub async fn update_list(State(st): State<AppState>, Path(id): Path<i64>, Json(i): Json<TodoListInput>) -> AppResult<StatusCode> {
+pub async fn update_list(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Path(id): Path<i64>, Json(i): Json<TodoListInput>) -> AppResult<StatusCode> {
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
-    check_list(&mut tx, id).await?;
+    let private = check_list(&mut tx, id, me.id).await?;
     if i.name.is_some() {
         let name = clean_name(i.name.as_deref(), "Name fehlt")?;
         sqlx::query("UPDATE todo_lists SET name = ? WHERE id = ?").bind(name).bind(id).execute(&mut *tx).await?;
@@ -564,17 +615,22 @@ pub async fn update_list(State(st): State<AppState>, Path(id): Path<i64>, Json(i
     if let Some(c) = &i.color {
         sqlx::query("UPDATE todo_lists SET color = NULLIF(?, '') WHERE id = ?").bind(c).bind(id).execute(&mut *tx).await?;
     }
+    if let Some(p) = i.private.filter(|p| *p != private) {
+        if p {
+            keep_shared(&mut tx, id, "Mindestens eine Liste muss gemeinsam bleiben").await?;
+            seal(&mut tx, id, me.id).await?;
+        }
+        sqlx::query("UPDATE todo_lists SET private_to = ? WHERE id = ?").bind(p.then_some(me.id)).bind(id).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Löscht die Liste samt ihren Aufgaben; die letzte bleibt immer bestehen
-pub async fn delete_list(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<StatusCode> {
+/// Löscht die Liste samt ihren Aufgaben; die letzte gemeinsame bleibt immer bestehen
+pub async fn delete_list(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Path(id): Path<i64>) -> AppResult<StatusCode> {
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
-    check_list(&mut tx, id).await?;
-    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM todo_lists").fetch_one(&mut *tx).await?;
-    if n <= 1 {
-        return Err(AppError::bad_request("Die letzte Liste lässt sich nicht löschen"));
+    if !check_list(&mut tx, id, me.id).await? {
+        keep_shared(&mut tx, id, "Die letzte gemeinsame Liste lässt sich nicht löschen").await?;
     }
     sqlx::query("DELETE FROM todo_lists WHERE id = ?").bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -582,10 +638,10 @@ pub async fn delete_list(State(st): State<AppState>, Path(id): Path<i64>) -> App
 }
 
 /// Spalte am Ende anfügen; Antwort ist ihre Nummer
-pub async fn create_column(State(st): State<AppState>, Path(list): Path<i64>, Json(i): Json<TodoColumnInput>) -> AppResult<Json<i64>> {
+pub async fn create_column(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Path(list): Path<i64>, Json(i): Json<TodoColumnInput>) -> AppResult<Json<i64>> {
     let name = clean_name(i.name.as_deref(), "Name fehlt")?;
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
-    check_list(&mut tx, list).await?;
+    check_list(&mut tx, list, me.id).await?;
     let id = sqlx::query_scalar(
         "INSERT INTO todo_columns (list_id, name, position) \
          SELECT ?1, ?2, IFNULL(MAX(position), -1) + 1 FROM todo_columns WHERE list_id = ?1 RETURNING id",
@@ -599,8 +655,9 @@ pub async fn create_column(State(st): State<AppState>, Path(list): Path<i64>, Js
 }
 
 /// Liste einer Spalte und deren Spalten in Reihenfolge
-async fn siblings(c: &mut SqliteConnection, column: i64) -> AppResult<(i64, Vec<i64>)> {
-    let list: i64 = sqlx::query_scalar("SELECT list_id FROM todo_columns WHERE id = ?")
+async fn siblings(c: &mut SqliteConnection, column: i64, me: i64) -> AppResult<(i64, Vec<i64>)> {
+    let list: i64 = sqlx::query_scalar(&format!("SELECT list_id FROM todo_columns WHERE id = ?2 AND {IN_VISIBLE}"))
+        .bind(me)
         .bind(column)
         .fetch_optional(&mut *c)
         .await?
@@ -616,9 +673,9 @@ async fn pin_to_first(c: &mut SqliteConnection, list: i64, first: i64) -> AppRes
     Ok(())
 }
 
-pub async fn update_column(State(st): State<AppState>, Path(id): Path<i64>, Json(i): Json<TodoColumnInput>) -> AppResult<StatusCode> {
+pub async fn update_column(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Path(id): Path<i64>, Json(i): Json<TodoColumnInput>) -> AppResult<StatusCode> {
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let (list, mut ids) = siblings(&mut tx, id).await?;
+    let (list, mut ids) = siblings(&mut tx, id, me.id).await?;
     if i.name.is_some() {
         let name = clean_name(i.name.as_deref(), "Name fehlt")?;
         sqlx::query("UPDATE todo_columns SET name = ? WHERE id = ?").bind(name).bind(id).execute(&mut *tx).await?;
@@ -636,9 +693,9 @@ pub async fn update_column(State(st): State<AppState>, Path(id): Path<i64>, Json
 }
 
 /// Löscht die Spalte; ihre Aufgaben rücken in die erste verbleibende
-pub async fn delete_column(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<StatusCode> {
+pub async fn delete_column(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Path(id): Path<i64>) -> AppResult<StatusCode> {
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let (_, ids) = siblings(&mut tx, id).await?;
+    let (_, ids) = siblings(&mut tx, id, me.id).await?;
     if ids.len() <= 1 {
         return Err(AppError::bad_request("Die letzte Spalte lässt sich nicht löschen"));
     }
@@ -670,7 +727,7 @@ mod tests {
     }
 
     async fn shift(st: &AppState, id: i64, column_id: i64, before: Option<i64>) -> AppResult<StatusCode> {
-        move_to(State(st.clone()), Path(id), Json(TodoMove { column_id, before })).await
+        move_to(State(st.clone()), Extension(CurrentUser::main()), Path(id), Json(TodoMove { column_id, before })).await
     }
 
     fn open_ids(t: &Todos) -> Vec<i64> {
@@ -701,7 +758,7 @@ mod tests {
         assert!(!one(&st, a).await.is_done());
 
         // Spalte einer fremden Liste
-        let other = create_list(State(st.clone()), Json(TodoListInput { name: Some("Hof".into()), color: None })).await.unwrap().0;
+        let other = create_list(State(st.clone()), Extension(CurrentUser::main()), Json(TodoListInput { name: Some("Hof".into()), color: None, private: None })).await.unwrap().0;
         let foreign = all(&st).await.lists.iter().find(|l| l.id == other).unwrap().columns[0].id;
         assert_eq!(shift(&st, a, foreign, None).await.unwrap_err().status, StatusCode::BAD_REQUEST);
         change(&st, a, TodoUpdate { list_id: Some(other), ..Default::default() }).await.unwrap();
@@ -715,21 +772,21 @@ mod tests {
         let s = || State(st.clone());
         let a = add(&st, "A").await;
         let cols: Vec<i64> = all(&st).await.lists[0].columns.iter().map(|c| c.id).collect();
-        let review = create_column(s(), Path(1), Json(TodoColumnInput { name: Some("Prüfen".into()), index: None })).await.unwrap().0;
+        let review = create_column(s(), Extension(CurrentUser::main()), Path(1), Json(TodoColumnInput { name: Some("Prüfen".into()), index: None })).await.unwrap().0;
         // Umsortieren ändert die Spalte der Aufgabe nicht
-        update_column(s(), Path(review), Json(TodoColumnInput { name: None, index: Some(0) })).await.unwrap();
+        update_column(s(), Extension(CurrentUser::main()), Path(review), Json(TodoColumnInput { name: None, index: Some(0) })).await.unwrap();
         let t = all(&st).await;
         assert_eq!(t.lists[0].columns.iter().map(|c| c.id).collect::<Vec<_>>(), [review, cols[0], cols[1]]);
         assert_eq!(t.todos[0].column_id, cols[0]);
         // Gelöschte Spalte: Aufgabe rückt in die erste
-        delete_column(s(), Path(cols[0])).await.unwrap();
+        delete_column(s(), Extension(CurrentUser::main()), Path(cols[0])).await.unwrap();
         assert_eq!(one(&st, a).await.column_id, review);
-        delete_column(s(), Path(cols[1])).await.unwrap();
-        assert!(delete_column(s(), Path(review)).await.is_err());
+        delete_column(s(), Extension(CurrentUser::main()), Path(cols[1])).await.unwrap();
+        assert!(delete_column(s(), Extension(CurrentUser::main()), Path(review)).await.is_err());
 
-        assert!(delete_list(s(), Path(1)).await.is_err());
-        let _ = create_list(s(), Json(TodoListInput { name: Some("Hof".into()), color: None })).await.unwrap();
-        delete_list(s(), Path(1)).await.unwrap();
+        assert!(delete_list(s(), Extension(CurrentUser::main()), Path(1)).await.is_err());
+        let _ = create_list(s(), Extension(CurrentUser::main()), Json(TodoListInput { name: Some("Hof".into()), color: None, private: None })).await.unwrap();
+        delete_list(s(), Extension(CurrentUser::main()), Path(1)).await.unwrap();
         assert!(all(&st).await.todos.is_empty());
         // Ohne Liste landet Neues in der ersten vorhandenen
         add(&st, "B").await;
@@ -762,6 +819,80 @@ mod tests {
         sqlx::query("DELETE FROM users").execute(&st.pool).await.unwrap();
         assert_eq!(one(&st, id).await.assignee_id, None);
         assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM todo_days").fetch_one(&st.pool).await.unwrap(), 0);
+        cleanup_test_state(&st);
+    }
+
+    #[tokio::test]
+    async fn private_lists() {
+        use crate::push::tests::{browser, fake, wait_for};
+        let (st, _rx) = test_state().await;
+        let s = || State(st.clone());
+        sqlx::query("INSERT INTO users (id, name, password_hash, admin, created_at) VALUES (1, 'Anna', '', 0, 1), (2, 'Chef', '', 1, 1)").execute(&st.pool).await.unwrap();
+        let anna = || Extension(CurrentUser { id: 1, name: "Anna".into(), admin: false, scoped: false });
+        let chef = || Extension(CurrentUser { id: 2, name: "Chef".into(), admin: true, scoped: false });
+        let input = |private| TodoListInput { name: Some("Geheim".into()), color: None, private: Some(private) };
+        let sees = |user: i64| { let st = st.clone(); async move { load(&st.pool, &Rights::full(), user).await.unwrap() } };
+
+        let list = create_list(s(), anna(), Json(input(true))).await.unwrap().0;
+        let new = |list, assignee| TodoInput { title: "Geschenk".into(), list_id: Some(list), assignee_id: assignee, due: Some("2026-03-04".into()), ..Default::default() };
+        let id = create(s(), Rights::full(), anna(), Json(new(list, None))).await.unwrap().0;
+        let own = sees(1).await;
+        assert_eq!((own.lists.len(), own.lists[1].private, own.todos.len()), (2, true, 1));
+        let column = own.lists[1].columns[0].id;
+
+        // Alle anderen, auch Verwalter und Hauptanmeldung: nichts zu sehen und nichts zu ändern
+        for (n, other) in [(2, chef()), (0, Extension(CurrentUser::main()))] {
+            let t = sees(n).await;
+            assert_eq!((t.lists.len(), t.todos.len()), (1, 0));
+            let o = || other.clone();
+            let name = || Json(TodoColumnInput { name: Some("x".into()), index: None });
+            assert!(create(s(), Rights::full(), o(), Json(new(list, None))).await.is_err());
+            assert!(update(s(), Rights::full(), o(), Path(id), Json(TodoUpdate { note: Some("x".into()), ..Default::default() })).await.is_err());
+            assert!(move_to(s(), o(), Path(id), Json(TodoMove { column_id: column, before: None })).await.is_err());
+            assert!(delete(s(), o(), Path(id)).await.is_err());
+            assert!(update_list(s(), o(), Path(list), Json(input(false))).await.is_err());
+            assert!(delete_list(s(), o(), Path(list)).await.is_err());
+            assert!(create_column(s(), o(), Path(list), name()).await.is_err());
+            assert!(update_column(s(), o(), Path(column), name()).await.is_err());
+            assert!(delete_column(s(), o(), Path(column)).await.is_err());
+            // Eigenes nicht in die fremde Liste schieben
+            let mine = add(&st, "Offen").await;
+            assert!(update(s(), Rights::full(), o(), Path(mine), Json(TodoUpdate { list_id: Some(list), ..Default::default() })).await.is_err());
+            delete(s(), o(), Path(mine)).await.unwrap();
+        }
+
+        // Fälliges aus der privaten Liste nur an sie
+        let (base, seen) = fake().await;
+        for (path, user) in [("anna", 1), ("chef", 2), ("haupt", 0)] {
+            browser(&st, format!("{base}/{path}"), "", true).await;
+            sqlx::query("UPDATE push_devices SET user_id = NULLIF(?, 0) WHERE endpoint LIKE '%/' || ?").bind(user).bind(path).execute(&st.pool).await.unwrap();
+        }
+        sqlx::query("UPDATE push_settings SET todos_day = '2026-03-03'").execute(&st.pool).await.unwrap();
+        remind(&st, date_to_ts("2026-03-04").unwrap() + 8 * 3600).await.unwrap();
+        wait_for(&seen, 1).await;
+        assert_eq!(seen.lock().unwrap().remove(0).0, "/anna");
+
+        // Nicht anderen zuweisen, weder dort noch beim Hineinschieben
+        assert!(create(s(), Rights::full(), anna(), Json(new(list, Some(2)))).await.is_err());
+        let give = TodoUpdate { assignee_id: Some(2), ..Default::default() };
+        assert!(update(s(), Rights::full(), anna(), Path(id), Json(give)).await.is_err());
+        let moved = add(&st, "Zaun").await;
+        let u = TodoUpdate { assignee_id: Some(2), my_day: Some("2026-03-04".into()), ..Default::default() };
+        update(s(), Rights::full(), chef(), Path(moved), Json(u)).await.unwrap();
+        update(s(), Rights::full(), anna(), Path(moved), Json(TodoUpdate { list_id: Some(list), ..Default::default() })).await.unwrap();
+        assert_eq!(sees(1).await.todos.iter().find(|t| t.id == moved).unwrap().assignee_id, None);
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM todo_days").fetch_one(&st.pool).await.unwrap(), 0);
+
+        // Teilen und wieder privat; eine gemeinsame Liste muss bleiben
+        update_list(s(), anna(), Path(list), Json(input(false))).await.unwrap();
+        assert_eq!(sees(2).await.todos.len(), 2);
+        update_list(s(), chef(), Path(1), Json(input(true))).await.unwrap();
+        assert!(update_list(s(), anna(), Path(list), Json(input(true))).await.is_err());
+        assert!(delete_list(s(), anna(), Path(list)).await.is_err());
+        assert_eq!(sees(1).await.lists.len(), 1);
+        // Ohne Angabe nie in eine private Liste
+        assert_eq!(one(&st, add(&st, "A").await).await.list_id, list);
+        delete_list(s(), chef(), Path(1)).await.unwrap();
         cleanup_test_state(&st);
     }
 
