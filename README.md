@@ -106,6 +106,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   das Gerät, das sie hochgeladen hat, bekommt keine. Braucht HTTPS; auf **iPhone
   und iPad** (ab iOS 16.4) muss Büro vorher über „Teilen → Zum Home-Bildschirm“
   installiert sein. Im Desktop-Client gibt es keine Benachrichtigungen.
+- **Suche in den Einstellungen**: findet Abschnitte auch über Stichwörter
+  (z. B. „imap“, „backup“, „logo“) und springt zur passenden Stelle; Eingabe
+  öffnet den ersten Treffer.
 - **Als App installierbar** (PWA): im Browser-Menü „App installieren“ bzw. „Zum
   Home-Bildschirm“; der Name kommt aus Einstellungen → Erscheinungsbild.
 - **Zurück-Taste und Lesezeichen**: Die Ansicht steht in der Adresse

@@ -4,6 +4,7 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
+use super::settings_search as search;
 use crate::api::is_desktop;
 use crate::icons::Icon;
 use crate::state::ctx;
@@ -12,8 +13,8 @@ use crate::state::ctx;
 const SOURCE_URL: &str = env!("CARGO_PKG_REPOSITORY");
 
 /// Bereiche der Einstellungen (links die Liste, rechts der gewählte Bereich)
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Pane {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pane {
     General,
     Appearance,
     Sync,
@@ -31,9 +32,9 @@ enum Pane {
 }
 
 impl Pane {
-    fn all() -> Vec<Pane> {
+    pub fn all(desktop: bool) -> Vec<Pane> {
         let mut v = vec![Pane::General, Pane::Appearance];
-        if is_desktop() {
+        if desktop {
             v.push(Pane::Sync);
         } else {
             v.push(Pane::Offline);
@@ -43,7 +44,7 @@ impl Pane {
         v
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Pane::General => "Allgemein",
             Pane::Appearance => "Erscheinungsbild",
@@ -87,22 +88,66 @@ pub fn Settings() -> impl IntoView {
     let c = ctx();
     let close = move || c.show_settings.set(false);
     let pane = RwSignal::new(Pane::General);
+    let query = RwSignal::new(String::new());
+    let searching = Memo::new(move |_| !query.with(|q| q.trim().is_empty()));
+    let hits = Memo::new(move |_| query.with(|q| search::find(q, is_desktop())));
+    let open = move |e: search::Entry| {
+        query.set(String::new());
+        // Den offenen Bereich nicht neu aufbauen: Eingaben darin blieben sonst nicht stehen
+        if pane.get_untracked() != e.pane {
+            pane.set(e.pane);
+        }
+        search::reveal(e);
+    };
+    let on_key = move |ev: leptos::ev::KeyboardEvent| match ev.key().as_str() {
+        "Enter" => {
+            if let Some(e) = hits.with_untracked(|h| h.first().copied()) {
+                open(e);
+            }
+        }
+        "Escape" => {
+            ev.prevent_default();
+            ev.stop_propagation();
+            query.set(String::new());
+        }
+        _ => {}
+    };
     view! {
         <div class="modal-bg" on:click=move |_| close()>
             <div class="card modal settings" on:click=|ev| ev.stop_propagation()>
                 <div class="settings-head">
                     <h2>"Einstellungen"</h2>
+                    <input type="search" class="settings-search" placeholder="Einstellungen durchsuchen …" aria-label="Einstellungen durchsuchen"
+                        prop:value=move || query.get()
+                        on:input=move |ev| query.set(event_target_value(&ev))
+                        on:keydown=on_key />
                     <button class="icon" title="Schließen" on:click=move |_| close()><Icon name="x" /></button>
                 </div>
                 <div class="settings-body">
                     <nav class="settings-nav">
-                        {Pane::all().into_iter().map(|p| view! {
-                            <button class:active=move || pane.get() == p on:click=move |_| pane.set(p)>
+                        {Pane::all(is_desktop()).into_iter().map(|p| view! {
+                            <button class:active=move || !searching.get() && pane.get() == p
+                                on:click=move |_| { query.set(String::new()); pane.set(p); }>
                                 <Icon name=p.icon() />{p.label()}
                             </button>
                         }).collect_view()}
                     </nav>
-                    <div class="settings-pane">
+                    <Show when=move || searching.get()>
+                        <div class="settings-hits">
+                            {move || hits.get().into_iter().map(|e| view! {
+                                <button on:click=move |_| open(e)>
+                                    <Icon name=e.pane.icon() />
+                                    <span class="grow">{e.title}</span>
+                                    <span class="muted small">{e.pane.label()}</span>
+                                </button>
+                            }).collect_view()}
+                            <Show when=move || hits.with(Vec::is_empty)>
+                                <p class="muted">"Nichts gefunden. Dokumente findet die Suche oben in der Hauptansicht."</p>
+                            </Show>
+                        </div>
+                    </Show>
+                    // Beim Suchen nur ausgeblendet, damit Eingaben stehen bleiben
+                    <div class="settings-pane" class:hidden=move || searching.get()>
                         {move || match pane.get() {
                             Pane::General => view! { <GeneralPane /> }.into_any(),
                             Pane::Appearance => view! { <AppearancePane /> }.into_any(),

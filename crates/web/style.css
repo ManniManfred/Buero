@@ -405,6 +405,15 @@ button.link.th-sort.active { color: var(--accent); }
 .settings-nav button:hover { background: var(--bg); border-color: transparent; }
 .settings-nav button.active { background: var(--accent-soft); color: var(--accent); }
 .settings-pane { flex: 1; min-width: 0; overflow-y: auto; padding: 16px 24px 20px; display: flex; flex-direction: column; gap: 8px; }
+.settings-pane.hidden { display: none; }
+.settings-head { gap: 12px; }
+.settings-search { flex: 1; min-width: 0; max-width: 320px; margin-left: auto; }
+.settings-hits { flex: 1; min-width: 0; overflow-y: auto; padding: 10px 16px; display: flex; flex-direction: column; gap: 2px; }
+.settings-hits button { justify-content: flex-start; text-align: left; border-color: transparent; background: none; padding: 9px 10px; flex-shrink: 0; }
+.settings-hits button:hover, .settings-hits button:focus-visible { background: var(--bg); }
+.settings-hits p { padding: 0 10px; }
+.settings-found { border-radius: 6px; scroll-margin-top: 12px; animation: settings-found 1.8s ease-out; }
+@keyframes settings-found { 0%, 50% { background: var(--accent-soft); box-shadow: 0 0 0 6px var(--accent-soft); } }
 @media (max-width: 640px) {
   .modal.settings { height: 90vh; }
   .settings-body { flex-direction: column; }
