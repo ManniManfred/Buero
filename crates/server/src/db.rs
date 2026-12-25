@@ -85,7 +85,16 @@ impl DocRow {
     }
 }
 
+/// Dokument, sofern es nicht im Papierkorb liegt
 pub async fn get_doc(pool: &SqlitePool, id: i64) -> sqlx::Result<Option<DocRow>> {
+    sqlx::query_as::<_, DocRow>(&format!("SELECT {DOC_COLS} FROM active_documents WHERE id = ?"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// Dokument, auch wenn es im Papierkorb liegt
+pub async fn get_doc_any(pool: &SqlitePool, id: i64) -> sqlx::Result<Option<DocRow>> {
     sqlx::query_as::<_, DocRow>(&format!("SELECT {DOC_COLS} FROM documents WHERE id = ?"))
         .bind(id)
         .fetch_optional(pool)
@@ -125,14 +134,14 @@ async fn memberships(
     Ok(map)
 }
 
-/// Lädt Zusammenfassungen in der Reihenfolge der übergebenen IDs.
+/// Lädt Zusammenfassungen in der Reihenfolge der übergebenen IDs (ohne Papierkorb).
 pub async fn summaries(pool: &SqlitePool, ids: &[i64]) -> sqlx::Result<Vec<DocumentSummary>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     let mut rows: HashMap<i64, DocRow> = HashMap::with_capacity(ids.len());
     for chunk in ids.chunks(500) {
-        let mut qb = QueryBuilder::<Sqlite>::new(format!("SELECT {DOC_COLS} FROM documents WHERE id IN "));
+        let mut qb = QueryBuilder::<Sqlite>::new(format!("SELECT {DOC_COLS} FROM active_documents WHERE id IN "));
         push_ids(&mut qb, chunk);
         for r in qb.build_query_as::<DocRow>().fetch_all(pool).await? {
             rows.insert(r.id, r);
@@ -146,7 +155,7 @@ pub async fn summaries(pool: &SqlitePool, ids: &[i64]) -> sqlx::Result<Vec<Docum
     let parents: Vec<i64> = rows.values().filter_map(|r| r.parent_id).collect();
     let mut parent_titles: HashMap<i64, String> = HashMap::new();
     for chunk in ids.chunks(500) {
-        let mut qb = QueryBuilder::<Sqlite>::new("SELECT parent_id, COUNT(*) FROM documents WHERE parent_id IN ");
+        let mut qb = QueryBuilder::<Sqlite>::new("SELECT parent_id, COUNT(*) FROM active_documents WHERE parent_id IN ");
         push_ids(&mut qb, chunk);
         qb.push(" GROUP BY parent_id");
         children.extend(qb.build_query_as::<(i64, i64)>().fetch_all(pool).await?);
@@ -279,7 +288,7 @@ pub async fn index_docs(pool: &SqlitePool, ids: &[i64]) -> sqlx::Result<Vec<Inde
     for chunk in ids.chunks(200) {
         let mut qb = QueryBuilder::<Sqlite>::new(
             "SELECT id, title, original_filename, description, content, extension, mime, created_at, document_date, \
-             parent_id FROM documents WHERE id IN ",
+             parent_id FROM active_documents WHERE id IN ",
         );
         push_ids(&mut qb, chunk);
         #[allow(clippy::type_complexity)]
@@ -339,14 +348,14 @@ fn farm_search_terms(name: &str, number: &str) -> Vec<String> {
 }
 
 pub async fn docs_with_farm_object(pool: &SqlitePool, object: i64) -> sqlx::Result<Vec<i64>> {
-    sqlx::query_scalar("SELECT document_id FROM document_farm WHERE object_id = ?")
+    sqlx::query_scalar("SELECT df.document_id FROM document_farm df JOIN active_documents d ON d.id = df.document_id WHERE df.object_id = ?")
         .bind(object)
         .fetch_all(pool)
         .await
 }
 
 pub async fn all_doc_ids(pool: &SqlitePool) -> sqlx::Result<Vec<i64>> {
-    sqlx::query_scalar("SELECT id FROM documents").fetch_all(pool).await
+    sqlx::query_scalar("SELECT id FROM active_documents").fetch_all(pool).await
 }
 
 pub async fn docs_in_collections(pool: &SqlitePool, coll_ids: &[i64]) -> sqlx::Result<Vec<i64>> {
@@ -354,20 +363,25 @@ pub async fn docs_in_collections(pool: &SqlitePool, coll_ids: &[i64]) -> sqlx::R
         return Ok(Vec::new());
     }
     let mut qb = QueryBuilder::<Sqlite>::new(
-        "SELECT DISTINCT document_id FROM document_collections WHERE collection_id IN ",
+        "SELECT DISTINCT dc.document_id FROM document_collections dc JOIN active_documents d ON d.id = dc.document_id \
+         WHERE dc.collection_id IN ",
     );
     push_ids(&mut qb, coll_ids);
     qb.build_query_scalar().fetch_all(pool).await
 }
 
 pub async fn docs_with_tag(pool: &SqlitePool, tag: i64) -> sqlx::Result<Vec<i64>> {
-    sqlx::query_scalar("SELECT document_id FROM document_tags WHERE tag_id = ?")
+    sqlx::query_scalar("SELECT dt.document_id FROM document_tags dt JOIN active_documents d ON d.id = dt.document_id WHERE dt.tag_id = ?")
         .bind(tag)
         .fetch_all(pool)
         .await
 }
 
-/// Wird ein Datei-Hash noch von irgendeiner Version referenziert?
+/// Ältestes Dokument (nicht im Papierkorb), das diese Datei in irgendeiner Version enthält
+pub const DOC_WITH_SHA: &str = "SELECT v.document_id FROM document_versions v \
+    JOIN active_documents d ON d.id = v.document_id WHERE v.sha256 = ? ORDER BY v.id LIMIT 1";
+
+/// Wird ein Datei-Hash noch von irgendeiner Version referenziert (auch im Papierkorb)?
 pub async fn sha_in_use(pool: &SqlitePool, sha: &str) -> sqlx::Result<bool> {
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM document_versions WHERE sha256 = ?")
         .bind(sha)
@@ -382,10 +396,10 @@ pub async fn descendants_of(pool: &SqlitePool, ids: &[i64]) -> sqlx::Result<Vec<
         return Ok(Vec::new());
     }
     let mut qb = QueryBuilder::<Sqlite>::new(
-        "WITH RECURSIVE d(id) AS (SELECT id FROM documents WHERE parent_id IN ",
+        "WITH RECURSIVE d(id) AS (SELECT id FROM active_documents WHERE parent_id IN ",
     );
     push_ids(&mut qb, ids);
-    qb.push(" UNION SELECT x.id FROM documents x JOIN d ON x.parent_id = d.id) SELECT id FROM d");
+    qb.push(" UNION SELECT x.id FROM active_documents x JOIN d ON x.parent_id = d.id) SELECT id FROM d");
     let mut out: Vec<i64> = qb.build_query_scalar().fetch_all(pool).await?;
     out.retain(|i| !ids.contains(i));
     out.sort_unstable();

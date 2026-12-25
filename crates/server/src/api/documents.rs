@@ -17,6 +17,7 @@ use shared::{
     UploadResult,
 };
 
+use super::trash::trash_docs;
 use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::search::Query_;
@@ -77,7 +78,7 @@ pub async fn list(
 pub async fn get(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<Json<DocumentDetail>> {
     let row = db::get_doc(&st.pool, id).await?.ok_or_else(AppError::not_found)?;
     let summary = db::summary(&st.pool, id).await?.ok_or_else(AppError::not_found)?;
-    let content_length: i64 = sqlx::query_scalar("SELECT length(content) FROM documents WHERE id = ?")
+    let content_length: i64 = sqlx::query_scalar("SELECT length(content) FROM active_documents WHERE id = ?")
         .bind(id)
         .fetch_one(&st.pool)
         .await?;
@@ -269,7 +270,7 @@ pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<
         let existing: Option<i64> = if always_new {
             None
         } else {
-            sqlx::query_scalar("SELECT document_id FROM document_versions WHERE sha256 = ? ORDER BY id LIMIT 1")
+            sqlx::query_scalar(db::DOC_WITH_SHA)
                 .bind(&u.staged.sha256)
                 .fetch_optional(&st.pool)
                 .await?
@@ -357,7 +358,7 @@ pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<
 async fn drive_names(pool: &sqlx::SqlitePool, collections: &[i64]) -> AppResult<HashMap<String, i64>> {
     let rows: Vec<(i64, String, String)> = if collections.is_empty() {
         sqlx::query_as(
-            "SELECT id, title, original_filename FROM documents d \
+            "SELECT id, title, original_filename FROM active_documents d \
              WHERE NOT EXISTS (SELECT 1 FROM document_collections dc WHERE dc.document_id = d.id) \
              ORDER BY updated_at DESC, id DESC",
         )
@@ -366,7 +367,7 @@ async fn drive_names(pool: &sqlx::SqlitePool, collections: &[i64]) -> AppResult<
     } else {
         let marks = vec!["?"; collections.len()].join(",");
         let sql = format!(
-            "SELECT id, title, original_filename FROM documents d WHERE EXISTS \
+            "SELECT id, title, original_filename FROM active_documents d WHERE EXISTS \
              (SELECT 1 FROM document_collections dc WHERE dc.document_id = d.id AND dc.collection_id IN ({marks})) \
              ORDER BY updated_at DESC, id DESC"
         );
@@ -657,52 +658,19 @@ pub async fn update(
     db::summary(&st.pool, id).await?.map(Json).ok_or_else(AppError::not_found)
 }
 
-pub(crate) async fn delete_docs(st: &AppState, ids: &[i64]) -> AppResult<()> {
-    // Unterdokumente, die bleiben, werden eigenständig (parent_id = NULL) – neu indexieren
-    let mut orphans: Vec<i64> = Vec::new();
-    for chunk in ids.chunks(500) {
-        let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT id FROM documents WHERE parent_id IN (");
-        let mut sep = qb.separated(", ");
-        for id in chunk {
-            sep.push_bind(id);
-        }
-        qb.push(")");
-        orphans.extend(qb.build_query_scalar::<i64>().fetch_all(&st.pool).await?);
-    }
-    orphans.retain(|o| !ids.contains(o));
-    for &id in ids {
-        let shas: Vec<String> =
-            sqlx::query_scalar("SELECT DISTINCT sha256 FROM document_versions WHERE document_id = ?")
-                .bind(id)
-                .fetch_all(&st.pool)
-                .await?;
-        sqlx::query("DELETE FROM documents WHERE id = ?").bind(id).execute(&st.pool).await?;
-        for sha in shas {
-            if !db::sha_in_use(&st.pool, &sha).await? {
-                st.storage.remove(&sha).await;
-            }
-        }
-        let _ = tokio::fs::remove_file(st.storage.thumb_path(id)).await;
-        st.search.delete(id);
-    }
-    let st2 = st.clone();
-    tokio::task::spawn_blocking(move || st2.search.commit()).await??;
-    st.reindex(&orphans).await?;
-    Ok(())
-}
-
 #[derive(Deserialize)]
 pub struct DeleteParams {
     #[serde(default, deserialize_with = "crate::util::de_flag")]
     with_children: bool,
 }
 
+/// In den Papierkorb verschieben (endgültig löschen: `api::trash`)
 pub async fn delete(State(st): State<AppState>, Path(id): Path<i64>, Query(p): Query<DeleteParams>) -> AppResult<StatusCode> {
     let mut ids = vec![id];
     if p.with_children {
         ids.extend(db::descendants_of(&st.pool, &[id]).await?);
     }
-    delete_docs(&st, &ids).await?;
+    trash_docs(&st, &ids).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -710,7 +678,7 @@ pub async fn bulk(State(st): State<AppState>, Json(mut b): Json<BulkUpdate>) -> 
     let children = if b.with_children { db::descendants_of(&st.pool, &b.ids).await? } else { Vec::new() };
     if b.delete {
         b.ids.extend(children);
-        delete_docs(&st, &b.ids).await?;
+        trash_docs(&st, &b.ids).await?;
         return Ok(StatusCode::NO_CONTENT);
     }
     let mut tx = st.pool.begin().await?;
@@ -751,7 +719,7 @@ pub async fn bulk(State(st): State<AppState>, Json(mut b): Json<BulkUpdate>) -> 
 }
 
 pub async fn reprocess(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<StatusCode> {
-    let n = sqlx::query("UPDATE documents SET extract_status = 'pending', extract_error = NULL WHERE id = ?")
+    let n = sqlx::query("UPDATE documents SET extract_status = 'pending', extract_error = NULL WHERE id = ? AND deleted_at IS NULL")
         .bind(id)
         .execute(&st.pool)
         .await?
@@ -908,7 +876,7 @@ pub(crate) async fn serve(path: std::path::PathBuf, mime: &str, req: Request) ->
 }
 
 pub async fn text(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<Response> {
-    let content: Option<String> = sqlx::query_scalar("SELECT content FROM documents WHERE id = ?")
+    let content: Option<String> = sqlx::query_scalar("SELECT content FROM active_documents WHERE id = ?")
         .bind(id)
         .fetch_optional(&st.pool)
         .await?;
@@ -984,7 +952,8 @@ mod tests {
         assert!(st.storage.file_path(&sha).exists());
 
         // Eins löschen: die Datei wird vom anderen noch gebraucht
-        delete_docs(&st, &[old]).await.unwrap();
+        trash_docs(&st, &[old]).await.unwrap();
+        crate::api::trash::purge_docs(&st, &[old]).await.unwrap();
         assert!(db::sha_in_use(&st.pool, &sha).await.unwrap());
         assert!(st.storage.file_path(&sha).exists());
         cleanup_test_state(&st);

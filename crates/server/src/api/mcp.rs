@@ -17,8 +17,8 @@
 //!   und für große Dateien `GET /mcp/documents/{id}/file` – auch bei nur
 //!   lesenden Schlüsseln.
 //! - Bearbeiten nur mit `can_edit` (`update_document`: Titel, Notiz, Datum,
-//!   Tags und Sammlungen ändern), endgültig Löschen nur mit `can_delete`
-//!   (`delete_documents`). Beides nur für sichtbare Dokumente.
+//!   Tags und Sammlungen ändern), Löschen (in den Papierkorb) nur mit
+//!   `can_delete` (`delete_documents`). Beides nur für sichtbare Dokumente.
 //! - Versionen, Verknüpfungen, Pflege von Sammlungen und Tags sowie Schläge
 //!   und Tiere: siehe [`manage`].
 //! - Dokumente aus gesperrten Sammlungen (samt Untersammlungen) werden nie
@@ -482,9 +482,10 @@ fn instructions(perm: Perm) -> String {
     }
     if perm.can_delete {
         s.push_str(
-            " Dieser Zugang darf Dokumente endgültig löschen (delete_documents) sowie Sammlungen \
-             und je nach Zugang Tags, Schläge und Tiere (delete_…) – es gibt keinen \
-             Papierkorb, also nur löschen, wenn der Nutzer es ausdrücklich verlangt.",
+            " Dieser Zugang darf Dokumente in den Papierkorb verschieben (delete_documents); wiederherstellen \
+             oder endgültig löschen kann sie nur der Nutzer in Büro. Sammlungen und je nach Zugang Tags, \
+             Schläge und Tiere (delete_…) werden dagegen sofort endgültig gelöscht. Nur löschen, wenn der \
+             Nutzer es ausdrücklich verlangt.",
         );
     }
     if perm.farm {
@@ -700,7 +701,8 @@ fn tool_defs(perm: Perm) -> Value {
         arr.push(json!({
             "name": "delete_documents",
             "title": "Dokumente löschen",
-            "description": "Dokumente samt aller Versionen endgültig löschen (kein Papierkorb). \
+            "description": "Dokumente samt aller Versionen in den Papierkorb verschieben. Der Nutzer kann sie \
+                in Büro wiederherstellen oder endgültig löschen. \
                 Nur auf ausdrücklichen Wunsch des Nutzers verwenden. Unterdokumente bleiben \
                 als eigenständige Dokumente erhalten, außer with_children ist gesetzt.",
             "inputSchema": {
@@ -1022,7 +1024,10 @@ pub async fn download_file(
 async fn list_collections(st: &AppState, lock: &Access) -> Result<Value, String> {
     // Mitgliedschaften zählen, ohne Dokumente, die (auch) in gesperrten Sammlungen liegen –
     // sonst verriete die Anzahl, dass es sie gibt
-    let members: Vec<(i64, i64)> = sqlx::query_as("SELECT document_id, collection_id FROM document_collections")
+    let members: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT dc.document_id, dc.collection_id FROM document_collections dc \
+         JOIN active_documents d ON d.id = dc.document_id",
+    )
         .fetch_all(&st.pool)
         .await
         .map_err(err)?;
@@ -1144,7 +1149,7 @@ async fn store(
     let mut present = Vec::new();
     for u in std::mem::take(&mut form.uploads) {
         let existing: Option<i64> =
-            sqlx::query_scalar("SELECT document_id FROM document_versions WHERE sha256 = ? ORDER BY id LIMIT 1")
+            sqlx::query_scalar(db::DOC_WITH_SHA)
                 .bind(&u.staged.sha256)
                 .fetch_optional(&st.pool)
                 .await
@@ -1548,7 +1553,7 @@ async fn delete_documents(st: &AppState, lock: &Access, args: &Value) -> Result<
         kept_children = children.iter().filter(|c| !seen.contains(c)).count();
         all.extend(seen.into_iter().filter(|c| !all.contains(c)).collect::<Vec<_>>());
     }
-    super::documents::delete_docs(st, &all).await.map_err(|e| e.message)?;
+    super::trash::trash_docs(st, &all).await.map_err(|e| e.message)?;
     let mut out = json!({ "deleted": all });
     if kept_children > 0 {
         out["children_kept"] = json!(kept_children);

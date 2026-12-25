@@ -64,7 +64,7 @@ const RIGHTS: [Right; 6] = [
     },
     Right {
         label: "Löschen",
-        text: "Dokumente, Sammlungen, Tags, Schläge und Tiere endgültig löschen (kein Papierkorb)",
+        text: "Dokumente in den Papierkorb verschieben; Sammlungen, Tags, Schläge und Tiere endgültig löschen",
         get: |t| t.can_delete,
         update: |on| ApiTokenUpdate { can_delete: Some(on), ..Default::default() },
         deletes: true,
@@ -75,8 +75,8 @@ const RIGHTS: [Right; 6] = [
 async fn confirm_delete_right(name: &str) -> bool {
     crate::dialog::confirm(
         format!("„{name}“ das Löschen erlauben?"),
-        "Der KI-Assistent kann damit sichtbare Dokumente samt aller Versionen endgültig löschen, \
-         außerdem Sammlungen, Tags, Schläge und Tiere – es gibt keinen Papierkorb.",
+        "Der KI-Assistent kann damit sichtbare Dokumente in den Papierkorb verschieben, \
+         außerdem Sammlungen, Tags, Schläge und Tiere löschen – diese endgültig, ohne Papierkorb.",
     )
     .ok("Erlauben")
     .danger()
@@ -231,7 +231,7 @@ pub fn McpSection() -> impl IntoView {
             "später – Hochladen, Tags vergeben, Einordnen in Sammlungen und Eintragen eines fehlenden Datums. "
             "Mit „Bearbeiten“ dürfen sie Titel, Notiz, Datum, Tags und Sammlungen von Dokumenten ändern, neue Versionen hochladen, "
             "Dokumente verknüpfen, Sammlungen und Tags umbenennen sowie Schläge und Tiere pflegen, "
-            "mit „Löschen“ Dokumente, Sammlungen, Tags, Schläge und Tiere endgültig löschen (ohne Papierkorb). Gelesene Inhalte gehen an den Anbieter des Assistenten. "
+            "mit „Löschen“ Dokumente in den Papierkorb verschieben sowie Sammlungen, Tags, Schläge und Tiere endgültig löschen. Gelesene Inhalte gehen an den Anbieter des Assistenten. "
             "Sammlungen lassen sich über „Bearbeiten“ sperren; ihre Dokumente (samt Untersammlungen) liefert der Zugang nie aus. "
             "Jeden Schlüssel kann man außerdem auf ausgewählte Sammlungen (samt Untersammlungen) beschränken – "
             "er sieht dann nur deren Dokumente, nicht den Eingang, und lädt nur dorthin hoch."

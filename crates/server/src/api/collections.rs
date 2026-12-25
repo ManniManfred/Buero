@@ -15,7 +15,7 @@ use crate::util::now;
 pub async fn list(State(st): State<AppState>) -> AppResult<Json<Vec<Collection>>> {
     let rows: Vec<(i64, Option<i64>, String, Option<String>, i64, bool)> = sqlx::query_as(
         "SELECT c.id, c.parent_id, c.name, c.color, \
-         (SELECT COUNT(*) FROM document_collections dc WHERE dc.collection_id = c.id), c.ai_locked \
+         (SELECT COUNT(*) FROM document_collections dc JOIN active_documents d ON d.id = dc.document_id WHERE dc.collection_id = c.id), c.ai_locked \
          FROM collections c ORDER BY c.name COLLATE NOCASE",
     )
     .fetch_all(&st.pool)

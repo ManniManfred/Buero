@@ -58,7 +58,7 @@ impl From<Row> for FarmObject {
 }
 
 const SELECT: &str = "SELECT o.id, o.kind, o.name, o.number, o.area, o.crop, o.species, o.sex, o.birth_date, o.note, \
-     o.archived, (SELECT COUNT(*) FROM document_farm df WHERE df.object_id = o.id) AS document_count \
+     o.archived, (SELECT COUNT(*) FROM document_farm df JOIN active_documents d ON d.id = df.document_id WHERE df.object_id = o.id) AS document_count \
      FROM farm_objects o";
 
 /// Hektar mit Dezimalkomma und höchstens zwei Nachkommastellen: „2,5“
@@ -292,7 +292,7 @@ pub async fn dashboard(State(st): State<AppState>) -> AppResult<Json<FarmDashboa
     let unassigned = format!(
         "WHERE parent_id IS NULL AND created_at >= {since} AND id NOT IN (SELECT document_id FROM document_farm)"
     );
-    d.unassigned_count = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM documents {unassigned}")).fetch_one(&st.pool).await?;
+    d.unassigned_count = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM active_documents {unassigned}")).fetch_one(&st.pool).await?;
     d.unassigned = super::dashboard::briefs(&st.pool, &format!("{unassigned} ORDER BY created_at DESC, id DESC LIMIT 8")).await?;
     Ok(Json(d))
 }

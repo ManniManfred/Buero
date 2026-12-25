@@ -351,7 +351,9 @@ fn Main() -> impl IntoView {
                 <crate::components::farm_io::HitNotice />
                 <crate::components::onedrive::BackupNotice />
                 <Show when=move || !c.dashboard.get()
-                    fallback=move || if c.farm_dashboard.get() {
+                    fallback=move || if c.trash.get() {
+                        view! { <crate::components::trash::TrashView /> }.into_any()
+                    } else if c.farm_dashboard.get() {
                         view! { <crate::components::farm_dashboard::FarmDashboardView /> }.into_any()
                     } else {
                         view! { <crate::components::dashboard::DashboardView /> }.into_any()

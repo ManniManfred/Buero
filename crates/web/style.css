@@ -270,6 +270,14 @@ button.link.th-sort.active { color: var(--accent); }
 .empty { text-align: center; color: var(--muted); padding: 80px 20px; }
 .more { display: block; margin: 16px auto; }
 
+/* Papierkorb */
+.trash-head { gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--panel); }
+.trash-head h2 { flex: 1; }
+.trash-hint { margin: 12px 10px 8px; }
+.row.trash-row { grid-template-columns: 20px 56px 1fr auto; }
+.trash-row .meta { flex-wrap: wrap; gap: 2px 12px; }
+.trash-actions { display: flex; gap: 6px; align-self: center; }
+
 /* Detail */
 .detail {
   border-left: 1px solid var(--border); background: var(--panel); overflow-y: auto; height: calc(100vh - var(--tb));
@@ -621,7 +629,7 @@ a.button:hover { border-color: var(--accent); }
 }
 @media (max-width: 600px) {
   .toolbar { padding: 8px 10px; gap: 6px; }
-  .toolbar .btn-text, .dashboard-head .btn-text { display: none; }
+  .toolbar .btn-text, .dashboard-head .btn-text, .trash-actions .btn-text { display: none; }
   .toolbar button.primary, .dashboard-head button:not(.icon) { padding: 8px 10px; }
   .search input { font-size: 16px; } /* verhindert Auto-Zoom unter iOS */
   .dashboard { padding: 12px 10px 24px; gap: 12px; }

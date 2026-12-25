@@ -7,7 +7,7 @@
 //! Lesezeichen und Neuladen landen an derselben Stelle.
 //!
 //! Aufbau der Adresse (Teile in dieser Reihenfolge, alle optional):
-//! `#/uebersicht` bzw. `#/betrieb[/schlaege|/tiere|/austausch]` (Bereich Betrieb) · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` ·
+//! `#/uebersicht`, `#/papierkorb` bzw. `#/betrieb[/schlaege|/tiere|/austausch]` (Bereich Betrieb) · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` ·
 //! `/text/<id>` · `/office/<id>` · `/craft/<id>` · `/tupfer/<id>` · `/noten/<id>` · `/diashow/<id>` · `/einstellungen` · `/scannen`,
 //! dahinter `?q=…&tags=1,2&bezug=3,4&art=pdf&sort=…&unter=1` (`bezug`: Schläge bzw. Tiere).
 //! Zu `/text/<id>` gehört `ansicht=vorschau` bzw. `ansicht=beides` (Markdown; ohne Angabe nur der Text).
@@ -25,6 +25,8 @@ struct Route {
     dashboard: bool,
     /// Betriebs-Übersicht statt der allgemeinen (nur mit `dashboard`)
     farm_dashboard: bool,
+    /// Papierkorb statt der Übersicht (nur mit `dashboard`)
+    trash: bool,
     /// Reiter im Bereich Betrieb (leer = Übersicht)
     farm_tab: String,
     // Liste (in der Übersicht nicht Teil der Adresse)
@@ -57,6 +59,7 @@ impl Route {
         let mut r = Route {
             dashboard,
             farm_dashboard: dashboard && c.farm_dashboard.get(),
+            trash: dashboard && c.trash.get(),
             farm_tab: if dashboard && c.farm_dashboard.get() { c.farm_tab.get() } else { String::new() },
             doc: c.selected.get(),
             text: c.text_doc.get(),
@@ -125,7 +128,7 @@ impl Route {
             h.push_str(&s);
         };
         if self.dashboard {
-            seg(if self.farm_dashboard { "betrieb" } else { "uebersicht" }.into());
+            seg(if self.trash { "papierkorb" } else if self.farm_dashboard { "betrieb" } else { "uebersicht" }.into());
             if self.farm_dashboard && !self.farm_tab.is_empty() {
                 seg(self.farm_tab.clone());
             }
@@ -194,6 +197,10 @@ impl Route {
             let mut id = || parts.next().and_then(|s| s.parse::<i64>().ok());
             match p {
                 "uebersicht" => r.dashboard = true,
+                "papierkorb" => {
+                    r.dashboard = true;
+                    r.trash = true;
+                }
                 "betrieb" => {
                     r.dashboard = true;
                     r.farm_dashboard = true;
@@ -233,7 +240,7 @@ impl Route {
         }
         if r.dashboard {
             // Die Übersicht hat keine Liste: Filter in der Adresse gelten nicht
-            r = Route { dashboard: true, farm_dashboard: r.farm_dashboard, farm_tab: r.farm_tab.clone(), ..r.base_layers_only() };
+            r = Route { dashboard: true, farm_dashboard: r.farm_dashboard, trash: r.trash, farm_tab: r.farm_tab.clone(), ..r.base_layers_only() };
         }
         if r.text.is_none() {
             r.text_view.clear();
@@ -285,6 +292,7 @@ impl Route {
         }
         if self.dashboard {
             set(c.farm_dashboard, &self.farm_dashboard);
+            set(c.trash, &self.trash);
             set(c.farm_tab, &self.farm_tab);
         }
         set(c.dashboard, &self.dashboard);

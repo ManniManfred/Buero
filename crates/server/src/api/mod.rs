@@ -36,6 +36,7 @@ mod onedrive;
 mod shares;
 mod sync;
 mod tags;
+pub(crate) mod trash;
 mod uploads;
 
 pub fn router(state: AppState) -> Router {
@@ -53,6 +54,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/documents/{id}/preview", get(documents::preview))
         .route("/api/documents/{id}/text", get(documents::text))
         .route("/api/documents/{id}/versions", post(documents::new_version))
+        .route("/api/trash", get(trash::list))
+        .route("/api/trash/restore", post(trash::restore))
+        .route("/api/trash/delete", post(trash::purge))
         .route("/api/uploads", post(uploads::create))
         .route("/api/uploads/{id}", axum::routing::put(uploads::put_chunk).delete(uploads::delete))
         .route("/api/documents/{id}/reprocess", post(documents::reprocess))
@@ -322,20 +326,22 @@ async fn stats(State(st): State<AppState>) -> AppResult<Json<Stats>> {
     let (documents, total_size, pending, failed): (i64, i64, i64, i64) = sqlx::query_as(
         "SELECT COUNT(*), IFNULL(SUM(size), 0), \
          IFNULL(SUM(extract_status IN ('pending','processing')), 0), \
-         IFNULL(SUM(extract_status = 'failed'), 0) FROM documents",
+         IFNULL(SUM(extract_status = 'failed'), 0) FROM active_documents",
     )
     .fetch_one(&st.pool)
     .await?;
     let unfiled: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM documents d WHERE NOT EXISTS (SELECT 1 FROM document_collections dc WHERE dc.document_id = d.id)",
+        "SELECT COUNT(*) FROM active_documents d WHERE NOT EXISTS (SELECT 1 FROM document_collections dc WHERE dc.document_id = d.id)",
     )
     .fetch_one(&st.pool)
     .await?;
-    Ok(Json(Stats { documents, total_size, pending, failed, unfiled }))
+    let trash: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM documents WHERE deleted_at IS NOT NULL").fetch_one(&st.pool).await?;
+    Ok(Json(Stats { documents, total_size, pending, failed, unfiled, trash }))
 }
 
 async fn tasks(State(st): State<AppState>) -> AppResult<Json<shared::BackgroundTasks>> {
-    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM documents WHERE extract_status = 'pending'")
+    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM active_documents WHERE extract_status = 'pending'")
         .fetch_one(&st.pool)
         .await?;
     Ok(Json(shared::BackgroundTasks { tasks: crate::tasks::list(), queued, now: crate::util::now() }))
@@ -347,7 +353,7 @@ async fn reindex(State(st): State<AppState>) -> AppResult<Json<serde_json::Value
 }
 
 async fn reprocess_failed(State(st): State<AppState>) -> AppResult<StatusCode> {
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM documents WHERE extract_status = 'failed'")
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM active_documents WHERE extract_status = 'failed'")
         .fetch_all(&st.pool)
         .await?;
     for id in ids {

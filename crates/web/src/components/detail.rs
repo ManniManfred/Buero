@@ -391,16 +391,16 @@ fn DetailBody(
             <button class="danger" title="Löschen" on:click=move |_| {
                 let children = s.child_count;
                 spawn_local(async move {
-                    let mut d = crate::dialog::confirm("Dokument löschen?", "Das Dokument wird samt aller Versionen endgültig gelöscht.")
-                        .ok("Löschen")
+                    let mut d = crate::dialog::confirm("In den Papierkorb verschieben?", "Im Papierkorb lässt sich das Dokument wiederherstellen oder endgültig löschen.")
+                        .ok("In den Papierkorb")
                         .danger();
                     if children > 0 {
-                        d = d.check(format!("Auch die {children} Unterdokument(e) löschen (sonst bleiben sie eigenständig)"), false);
+                        d = d.check(format!("Auch die {children} Unterdokument(e) verschieben (sonst bleiben sie eigenständig)"), false);
                     }
                     if let Some(a) = d.ask().await {
                         let url = format!("/api/documents/{id}{}", if a.checked { "?with_children=true" } else { "" });
                         match c.api.send_empty::<()>("DELETE", &url, None).await {
-                            Ok(()) => { c.selected.set(None); c.load_meta(); c.reload(); }
+                            Ok(()) => { c.notify("In den Papierkorb verschoben", false); c.selected.set(None); c.load_meta(); c.reload(); }
                             Err(e) => c.notify(e, true),
                         }
                     }

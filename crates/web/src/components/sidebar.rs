@@ -150,6 +150,7 @@ pub fn Sidebar() -> impl IntoView {
         c.unfiled.track();
         c.dashboard.track();
         c.farm_dashboard.track();
+        c.trash.track();
         c.farm_tab.track();
         c.kind.track();
         c.farm_filter.track();
@@ -185,8 +186,8 @@ pub fn Sidebar() -> impl IntoView {
                 </span>
             </div>
             <nav>
-                <div class="nav-item" class:active=move || c.dashboard.get() && !c.farm_dashboard.get()
-                    on:click=move |_| { c.farm_dashboard.set(false); c.dashboard.set(true); }
+                <div class="nav-item" class:active=move || c.dashboard.get() && !c.farm_dashboard.get() && !c.trash.get()
+                    on:click=move |_| { c.farm_dashboard.set(false); c.trash.set(false); c.dashboard.set(true); }
                     title="Speicherplatz und Kennzahlen">
                     <span class="label"><Icon name="dashboard" />"Übersicht"</span>
                 </div>
@@ -220,6 +221,11 @@ pub fn Sidebar() -> impl IntoView {
                     title="Dokumente, die noch keiner Sammlung zugeordnet sind">
                     <span class="label"><Icon name="inbox" />"Eingang"</span>
                     <span class="count">{move || c.stats.get().unfiled}</span>
+                </div>
+                <div class="nav-item" class:active=move || c.dashboard.get() && c.trash.get() on:click=move |_| c.open_trash()
+                    title="Gelöschte Dokumente wiederherstellen oder endgültig löschen">
+                    <span class="label"><Icon name="trash" />"Papierkorb"</span>
+                    <span class="count">{move || c.stats.get().trash}</span>
                 </div>
             </nav>
 

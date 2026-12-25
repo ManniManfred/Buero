@@ -107,6 +107,7 @@ pub struct ListParams {
 pub async fn list(State(st): State<AppState>, Query(p): Query<ListParams>) -> AppResult<Json<Vec<Share>>> {
     let rows: Vec<ShareRow> = sqlx::query_as(&format!(
         "SELECT {SHARE_COLS} FROM shares WHERE (?1 IS NULL OR document_id = ?1) AND (?2 IS NULL OR collection_id = ?2) \
+         AND (document_id IS NULL OR document_id IN (SELECT id FROM active_documents)) \
          ORDER BY created_at DESC"
     ))
     .bind(p.document_id)
@@ -198,7 +199,12 @@ async fn open_share(st: &AppState, token: &str, key: Option<&str>) -> AppResult<
         .bind(token)
         .fetch_optional(&st.pool)
         .await?;
-    let row = row.ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "Diesen Link gibt es nicht (mehr)"))?;
+    let gone = || AppError::new(StatusCode::NOT_FOUND, "Diesen Link gibt es nicht (mehr)");
+    let row = row.ok_or_else(gone)?;
+    if let Some(d) = row.document_id {
+        // Liegt das Dokument im Papierkorb, ruht die Freigabe
+        db::get_doc(&st.pool, d).await?.ok_or_else(gone)?;
+    }
     if row.expires_at.is_some_and(|e| e <= now()) {
         return Err(AppError::new(StatusCode::GONE, "Dieser Link ist abgelaufen"));
     }

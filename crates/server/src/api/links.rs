@@ -22,7 +22,7 @@ pub async fn get(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<J
         None => None,
     };
     let child_ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM documents WHERE parent_id = ? ORDER BY IFNULL(document_date, ''), title COLLATE NOCASE",
+        "SELECT id FROM active_documents WHERE parent_id = ? ORDER BY IFNULL(document_date, ''), title COLLATE NOCASE",
     )
     .bind(id)
     .fetch_all(&st.pool)
@@ -64,7 +64,7 @@ pub async fn set_parent(st: &AppState, child: i64, parent: i64) -> AppResult<()>
             break;
         }
     }
-    sqlx::query("UPDATE documents SET parent_id = ? WHERE id = ?").bind(parent).bind(child).execute(&st.pool).await?;
+    sqlx::query("UPDATE documents SET parent_id = ?, former_parent_id = NULL WHERE id = ?").bind(parent).bind(child).execute(&st.pool).await?;
     // Ein Verweis zwischen beiden ist damit überflüssig
     sqlx::query("DELETE FROM document_links WHERE a_id = ? AND b_id = ?")
         .bind(child.min(parent))

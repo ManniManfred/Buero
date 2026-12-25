@@ -552,11 +552,19 @@ pub(super) async fn visible_tags(st: &AppState, lock: &Access) -> Result<Vec<(i6
             .fetch_all(&st.pool)
             .await
             .map_err(err)?;
-    let used: Vec<(i64, i64)> =
-        sqlx::query_as("SELECT tag_id, document_id FROM document_tags").fetch_all(&st.pool).await.map_err(err)?;
+    let used: Vec<(i64, i64, bool)> = sqlx::query_as(
+        "SELECT dt.tag_id, dt.document_id, d.deleted_at IS NOT NULL FROM document_tags dt JOIN documents d ON d.id = dt.document_id",
+    )
+    .fetch_all(&st.pool)
+    .await
+    .map_err(err)?;
     let hidden = hidden_docs(st, lock).await?;
     let mut total: std::collections::HashMap<i64, (usize, usize)> = std::collections::HashMap::new();
-    for (t, d) in used {
+    for (t, d, trashed) in used {
+        // Papierkorb zählt nicht mit; hängt der Tag dort an einem gesperrten Dokument, bleibt er verborgen
+        if trashed && !hidden.contains(&d) {
+            continue;
+        }
         let n = total.entry(t).or_default();
         n.0 += 1;
         n.1 += usize::from(!hidden.contains(&d));

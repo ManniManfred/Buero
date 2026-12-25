@@ -218,7 +218,7 @@ where
     F: std::future::Future<Output = bool>,
 {
     let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, extension FROM documents WHERE has_thumbnail = 0 AND extract_status = 'done' \
+        "SELECT id, extension FROM active_documents WHERE has_thumbnail = 0 AND extract_status = 'done' \
          AND IFNULL(preview_failed_sha, '') <> sha256 ORDER BY updated_at DESC",
     )
     .fetch_all(&st.pool)

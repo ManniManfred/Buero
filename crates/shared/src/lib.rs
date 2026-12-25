@@ -265,6 +265,7 @@ pub struct BulkUpdate {
     pub add_farm: Vec<i64>,
     #[serde(default)]
     pub remove_farm: Vec<i64>,
+    /// In den Papierkorb verschieben
     #[serde(default)]
     pub delete: bool,
     /// Sammlungsänderungen bzw. Löschen auch für alle Unterdokumente
@@ -336,6 +337,30 @@ pub struct Stats {
     pub pending: i64,
     pub failed: i64,
     pub unfiled: i64,
+    /// Dokumente im Papierkorb (in den anderen Zahlen nicht enthalten)
+    #[serde(default)]
+    pub trash: i64,
+}
+
+/// Dokument im Papierkorb (`GET /api/trash`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TrashItem {
+    pub id: i64,
+    pub title: String,
+    pub original_filename: String,
+    pub kind: String,
+    pub size: i64,
+    pub has_thumbnail: bool,
+    /// Zeitpunkt des Löschens (Unix-Sekunden)
+    pub deleted_at: i64,
+    /// Sammlungen, in denen es nach dem Wiederherstellen wieder liegt
+    pub collection_ids: Vec<i64>,
+}
+
+/// Dokumente im Papierkorb wiederherstellen bzw. endgültig löschen
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TrashIds {
+    pub ids: Vec<i64>,
 }
 
 /// Übersicht (Dashboard): Speicherplatz und Kennzahlen
@@ -780,7 +805,7 @@ pub struct ApiToken {
     /// Darf Dokumente bearbeiten (Titel, Notiz, Datum, Tags, Sammlungen)
     #[serde(default)]
     pub can_edit: bool,
-    /// Darf Dokumente endgültig löschen
+    /// Darf Dokumente in den Papierkorb verschieben sowie Sammlungen, Tags, Schläge und Tiere löschen
     #[serde(default)]
     pub can_delete: bool,
     /// Nur diese Sammlungen (samt Untersammlungen); `None` = alle nicht gesperrten

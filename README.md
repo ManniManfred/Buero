@@ -146,6 +146,14 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Liegt ein Unterdokument in einer Sammlung, in der sein Dokument nicht
   erscheint, steht es dort direkt in der Liste (mit Hinweis auf das Dokument).
   Verschieben in Sammlungen und Löschen fragt, ob Unterdokumente mitgehen.
+- **Papierkorb**: Gelöschte Dokumente landen zuerst im Papierkorb (links in der
+  Seitenleiste) und lassen sich dort samt Versionen, Sammlungen, Tags und
+  Freigaben **wiederherstellen** oder **endgültig löschen**, einzeln, mehrere
+  auf einmal oder alle („Papierkorb leeren“). Solange sie dort liegen, fehlen sie
+  in Suche, Listen, Laufwerk und Sync-Ordner, und ihre Freigabelinks ruhen. Von
+  selbst wird der Papierkorb nicht geleert; sein Inhalt belegt weiter
+  Speicherplatz. Sammlungen und Tags löscht Büro ohne Papierkorb (die Dokumente
+  bleiben).
 - **Versionen**: bearbeitete Dateien als neue Version hochladen; alte Versionen
   bleiben abrufbar.
 - **Freigaben**: Links zu einem Dokument oder einer ganzen Sammlung (inkl.
@@ -190,8 +198,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   `curl -H "Authorization: Bearer bmcp_…" -F file=@brief.pdf -F tags=jagdhorn https://…/mcp/upload`
   Mit den Häkchen **„Bearbeiten“** und **„Löschen“** darf ein Schlüssel außerdem
   sichtbare Dokumente ändern (`update_document`: Titel, Notiz, Datum, Tags und
-  Sammlungen hinzufügen/entfernen) bzw. endgültig löschen (`delete_documents`,
-  ohne Papierkorb, optional samt Unterdokumenten). Ein eingeschränkter Schlüssel
+  Sammlungen hinzufügen/entfernen) bzw. in den Papierkorb verschieben
+  (`delete_documents`, optional samt Unterdokumenten; endgültig löschen und
+  wiederherstellen geht nur in Büro selbst). Ein eingeschränkter Schlüssel
   kann ein Dokument dabei nicht aus all seinen freigegebenen Sammlungen nehmen.
   „Bearbeiten“ erlaubt außerdem **neue Versionen** (`upload_version`; große
   Dateien per multipart, Feld `file`, an
@@ -877,7 +886,7 @@ Für beide Arten gilt:
   Ordner anlegen, umbenennen, verschieben und (leer) löschen wirkt auf die
   Sammlungen.
 - **Löschen** nimmt ein Dokument nur aus der Sammlung. Nur im Ordner `Eingang`
-  wird es endgültig gelöscht.
+  kommt es in den Papierkorb.
 - Temporäre Dateien (Sperrdateien wie `~$…` oder `.~lock…`, `*.tmp`, versteckte
   Dateien) bleiben lokal und werden nicht hochgeladen. Damit klappt das
   Speichern aus Word, Excel, LibreOffice & Co. direkt im Laufwerk.
@@ -946,14 +955,16 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `GET` | `/api/documents?q=&collections=&tags=&kind=&unfiled=&sort=&offset=&limit=` | Suche & Liste |
 | `POST` | `/api/documents` | Upload (multipart: `file` beliebig oft, optional `collection_ids`, `tag_ids`, `title`, `document_date`, `always_new=1` (gleichen Inhalt nicht als Duplikat erkennen), `same_name=version` (gleichnamiges Dokument der Zielsammlung bekommt eine neue Version, Antwort `new_version: true`)) |
 | `POST` | `/api/documents/same-name` | Vor dem Upload prüfen: `[{ "filename", "collection_id" }]` → je Eintrag das gleichnamige Dokument am Ziel oder `null` |
-| `GET/PATCH/DELETE` | `/api/documents/{id}` | Details / ändern (Titel, Notiz, Datum, Sammlungen, Tags) / löschen |
+| `GET/PATCH/DELETE` | `/api/documents/{id}` | Details / ändern (Titel, Notiz, Datum, Sammlungen, Tags) / in den Papierkorb verschieben |
 | `GET` | `/api/documents/{id}/file[?download=true&version=N]` | Datei (unterstützt Range-Requests) |
 | `GET` | `/api/documents/{id}/thumbnail` · `/text` | Vorschaubild · erkannter Text |
 | `POST` | `/api/documents/{id}/versions` | Neue Version hochladen |
 | `POST` | `/api/uploads` | Upload in Teilstücken beginnen → `{ "id" }` |
 | `PUT/DELETE` | `/api/uploads/{id}?offset=N` | Teilstück anhängen (rohe Bytes, `offset` = bisher übertragen) / verwerfen. Abschließen mit `POST /api/documents` oder `…/versions`: Feld `upload_id` (Wert: Kennung, `filename`: Dateiname) statt `file` |
 | `POST` | `/api/documents/{id}/reprocess` | Texterkennung wiederholen |
-| `POST` | `/api/documents/bulk` | Mehrere Dokumente: Sammlungen/Tags hinzufügen/entfernen, löschen |
+| `POST` | `/api/documents/bulk` | Mehrere Dokumente: Sammlungen/Tags hinzufügen/entfernen, in den Papierkorb verschieben |
+| `GET` | `/api/trash` | Dokumente im Papierkorb |
+| `POST` | `/api/trash/restore` · `/api/trash/delete` | Wiederherstellen · endgültig löschen: `{ "ids": [1, 2] }` |
 | `GET/POST` | `/api/collections` · `PATCH/DELETE /api/collections/{id}` | Sammlungen (mit `parent_id`) |
 | `GET` | `/api/sync?since=` | Alle Dokumente und Sammlungen in Kurzform für den Sync-Ordner → `{ "state", "unchanged", "collections", "documents" }`; mit `since` = letzter `state` nur dann Listen, wenn sich etwas geändert hat |
 | `GET/POST` | `/api/tags` · `PATCH/DELETE /api/tags/{id}` | Tags |

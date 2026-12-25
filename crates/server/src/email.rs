@@ -308,6 +308,7 @@ pub async fn info(st: &AppState, doc_id: i64) -> anyhow::Result<shared::EmailInf
         out.thread = refs(
             st,
             "SELECT document_id, subject, sender, sent_at FROM emails WHERE thread_id = ? \
+             AND document_id IN (SELECT id FROM active_documents) \
              ORDER BY IFNULL(sent_at, 0), seq",
             &thread,
         )
@@ -322,7 +323,8 @@ pub async fn info(st: &AppState, doc_id: i64) -> anyhow::Result<shared::EmailInf
     out.attached_to = refs(
         st,
         "SELECT e.document_id, e.subject, e.sender, e.sent_at FROM email_attachments a \
-         JOIN emails e ON e.document_id = a.email_id WHERE a.document_id = ? ORDER BY IFNULL(e.sent_at, 0)",
+         JOIN emails e ON e.document_id = a.email_id WHERE a.document_id = ? \
+         AND e.document_id IN (SELECT id FROM active_documents) ORDER BY IFNULL(e.sent_at, 0)",
         &doc_id.to_string(),
     )
     .await?;

@@ -13,7 +13,7 @@ use crate::state::AppState;
 
 pub async fn list(State(st): State<AppState>) -> AppResult<Json<Vec<Tag>>> {
     let rows: Vec<(i64, String, Option<String>, i64)> = sqlx::query_as(
-        "SELECT t.id, t.name, t.color, (SELECT COUNT(*) FROM document_tags dt WHERE dt.tag_id = t.id) \
+        "SELECT t.id, t.name, t.color, (SELECT COUNT(*) FROM document_tags dt JOIN active_documents d ON d.id = dt.document_id WHERE dt.tag_id = t.id) \
          FROM tags t ORDER BY t.name COLLATE NOCASE",
     )
     .fetch_all(&st.pool)

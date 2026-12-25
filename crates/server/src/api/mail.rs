@@ -203,7 +203,7 @@ async fn in_collection(st: &AppState, collection: i64, ids_sql: &str, arg: Optio
 }
 
 async fn mails_in(st: &AppState, collection: i64) -> AppResult<Vec<i64>> {
-    in_collection(st, collection, "SELECT document_id AS id FROM emails", None).await
+    in_collection(st, collection, "SELECT e.document_id AS id FROM emails e JOIN active_documents d ON d.id = e.document_id", None).await
 }
 
 /// Mails samt ihrer Anhänge von einer Sammlung in eine andere verschieben

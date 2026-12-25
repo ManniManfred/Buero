@@ -32,6 +32,7 @@ pub mod splitter;
 pub mod tasks;
 pub mod titlebar;
 pub mod toolbar;
+pub mod trash;
 pub mod tupfer;
 pub mod update;
 pub mod upload;

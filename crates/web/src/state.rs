@@ -88,6 +88,8 @@ pub struct Ctx {
     pub dashboard: RwSignal<bool>,
     /// Bei `dashboard`: die Betriebs-Übersicht (Schläge und Tiere) statt der allgemeinen
     pub farm_dashboard: RwSignal<bool>,
+    /// Bei `dashboard`: der Papierkorb (geht der Betriebs-Übersicht vor)
+    pub trash: RwSignal<bool>,
     /// Reiter im Bereich „Betrieb“: [`FARM_TABS`] (leer = Übersicht)
     pub farm_tab: RwSignal<String>,
     /// HI-Tier-Zugang samt Stand des täglichen Abrufs (nur bei eingeschaltetem Betrieb)
@@ -161,6 +163,7 @@ impl Ctx {
             show_settings: RwSignal::new(false),
             dashboard: RwSignal::new(false),
             farm_dashboard: RwSignal::new(false),
+            trash: RwSignal::new(false),
             farm_tab: RwSignal::new(String::new()),
             hit: RwSignal::new(None),
             update: RwSignal::new(None),
@@ -202,7 +205,16 @@ impl Ctx {
     pub fn open_farm(&self, tab: &str) {
         self.show_settings.set(false);
         self.farm_tab.set(tab.to_string());
+        self.trash.set(false);
         self.farm_dashboard.set(true);
+        self.dashboard.set(true);
+    }
+
+    /// Papierkorb statt der Dokumentliste zeigen
+    pub fn open_trash(&self) {
+        self.selected.set(None);
+        self.farm_dashboard.set(false);
+        self.trash.set(true);
         self.dashboard.set(true);
     }
 

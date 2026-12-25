@@ -127,7 +127,7 @@ pub fn DriveSection() -> impl IntoView {
                 "Die Sammlungen erscheinen als Ordner im Dateimanager, Dokumente ohne Sammlung im Ordner "
                 "„Eingang“. Öffnen, Ändern (neue Version), Hineinkopieren (Upload), Umbenennen und "
                 "Verschieben wirken direkt in Büro. Löschen entfernt ein Dokument nur aus der Sammlung – "
-                "im „Eingang“ wird es gelöscht."
+                "im „Eingang“ kommt es in den Papierkorb."
             </p>
             <Show when=is_sync>
                 <p class="muted small">

@@ -241,10 +241,10 @@ fn BulkBar() -> impl IntoView {
                     let n = c.checked.with_untracked(|s| s.len());
                     let what = if n == 1 { "1 Dokument".to_string() } else { format!("{n} Dokumente") };
                     crate::dialog::confirm_then(
-                        crate::dialog::confirm(format!("{what} löschen?"), "Die Dokumente werden samt aller Versionen endgültig gelöscht.")
-                            .ok("Löschen")
+                        crate::dialog::confirm(format!("{what} in den Papierkorb verschieben?"), "Im Papierkorb lassen sie sich wiederherstellen oder endgültig löschen.")
+                            .ok("In den Papierkorb")
                             .danger(),
-                        move || bulk(c, BulkUpdate { ids: ids(), delete: true, ..Default::default() }, "Gelöscht"),
+                        move || bulk(c, BulkUpdate { ids: ids(), delete: true, ..Default::default() }, "In den Papierkorb verschoben"),
                     );
                 }>"Löschen"</button>
                 <button class="link" on:click=move |_| c.checked.set(Default::default())>"Auswahl aufheben"</button>

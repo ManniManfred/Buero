@@ -47,7 +47,7 @@ pub fn spawn(state: AppState, mut rx: mpsc::UnboundedReceiver<i64>) -> tokio::ta
 /// Unvollständige Aufträge nach einem Neustart wieder einreihen.
 pub async fn requeue_pending(state: &AppState) -> anyhow::Result<()> {
     let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM documents WHERE extract_status IN ('pending', 'processing') ORDER BY id",
+        "SELECT id FROM active_documents WHERE extract_status IN ('pending', 'processing') ORDER BY id",
     )
     .fetch_all(&state.pool)
     .await?;
@@ -238,7 +238,7 @@ pub fn spawn_name_scans(state: AppState) {
 
 async fn name_scans(state: &AppState) -> anyhow::Result<()> {
     let rows: Vec<(i64, String, String)> = sqlx::query_as(
-        "SELECT id, title, extension FROM documents WHERE extract_status = 'done' AND IFNULL(content, '') <> ''",
+        "SELECT id, title, extension FROM active_documents WHERE extract_status = 'done' AND IFNULL(content, '') <> ''",
     )
     .fetch_all(&state.pool)
     .await?;

@@ -49,7 +49,7 @@ async fn load(pool: &SqlitePool, epoch: &str, since: &str) -> sqlx::Result<SyncL
         members.entry(d).or_default().push(c);
     }
     let documents = sqlx::query_as::<_, (i64, String, String, i64, i64, i64)>(
-        "SELECT id, title, original_filename, size, version, IFNULL(file_mtime, updated_at) FROM documents ORDER BY id",
+        "SELECT id, title, original_filename, size, version, IFNULL(file_mtime, updated_at) FROM active_documents ORDER BY id",
     )
     .fetch_all(&mut *tx)
     .await?

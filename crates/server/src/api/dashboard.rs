@@ -21,29 +21,31 @@ pub async fn dashboard(State(st): State<AppState>) -> AppResult<Json<Dashboard>>
     let (documents, documents_size, pending, failed): (i64, i64, i64, i64) = sqlx::query_as(
         "SELECT COUNT(*), IFNULL(SUM(size), 0), \
          IFNULL(SUM(extract_status IN ('pending','processing')), 0), \
-         IFNULL(SUM(extract_status = 'failed'), 0) FROM documents",
+         IFNULL(SUM(extract_status = 'failed'), 0) FROM active_documents",
     )
     .fetch_one(pool)
     .await?;
     let (old_versions, old_versions_size): (i64, i64) = sqlx::query_as(
         "SELECT COUNT(*), IFNULL(SUM(v.size), 0) FROM document_versions v \
-         JOIN documents d ON d.id = v.document_id WHERE v.version <> d.version",
+         JOIN active_documents d ON d.id = v.document_id WHERE v.version <> d.version",
     )
     .fetch_one(pool)
     .await?;
     let count = |sql: &'static str| async move { sqlx::query_scalar::<_, i64>(sql).fetch_one(pool).await };
     let unfiled = count(
-        "SELECT COUNT(*) FROM documents d WHERE NOT EXISTS \
+        "SELECT COUNT(*) FROM active_documents d WHERE NOT EXISTS \
          (SELECT 1 FROM document_collections dc WHERE dc.document_id = d.id)",
     )
     .await?;
     let collections = count("SELECT COUNT(*) FROM collections").await?;
     let tags = count("SELECT COUNT(*) FROM tags").await?;
-    let shares = count("SELECT COUNT(*) FROM shares").await?;
+    let shares = count(
+        "SELECT COUNT(*) FROM shares WHERE document_id IS NULL OR document_id IN (SELECT id FROM active_documents)",
+    ).await?;
 
     // Dokumentart wird aus Endung/MIME-Typ abgeleitet, daher in Rust gruppieren
     let rows: Vec<(String, String, i64, i64)> = sqlx::query_as(
-        "SELECT extension, mime, COUNT(*), IFNULL(SUM(size), 0) FROM documents GROUP BY extension, mime",
+        "SELECT extension, mime, COUNT(*), IFNULL(SUM(size), 0) FROM active_documents GROUP BY extension, mime",
     )
     .fetch_all(pool)
     .await?;
@@ -60,7 +62,7 @@ pub async fn dashboard(State(st): State<AppState>) -> AppResult<Json<Dashboard>>
     // Letzte 12 Monate, auch solche ohne neue Dokumente
     let month_rows: Vec<(String, i64, i64)> = sqlx::query_as(
         "SELECT strftime('%Y-%m', created_at, 'unixepoch', 'localtime') AS m, COUNT(*), IFNULL(SUM(size), 0) \
-         FROM documents WHERE created_at >= CAST(strftime('%s', date('now', 'localtime', 'start of month', '-11 months'), 'utc') AS INTEGER) \
+         FROM active_documents WHERE created_at >= CAST(strftime('%s', date('now', 'localtime', 'start of month', '-11 months'), 'utc') AS INTEGER) \
          GROUP BY m",
     )
     .fetch_all(pool)
@@ -107,7 +109,7 @@ pub async fn dashboard(State(st): State<AppState>) -> AppResult<Json<Dashboard>>
 
 pub(crate) async fn briefs(pool: &sqlx::SqlitePool, order: &str) -> AppResult<Vec<DocumentBrief>> {
     let rows: Vec<(i64, String, String, String, i64, i64)> = sqlx::query_as(&format!(
-        "SELECT id, title, extension, mime, size, created_at FROM documents {order}"
+        "SELECT id, title, extension, mime, size, created_at FROM active_documents {order}"
     ))
     .fetch_all(pool)
     .await?;

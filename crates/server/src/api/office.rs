@@ -235,7 +235,8 @@ async fn end_session(st: &AppState, id: i64, key: &str) -> AppResult<()> {
 }
 
 async fn save_from_url(st: &AppState, id: i64, url: &str, filetype: Option<&str>) -> AppResult<()> {
-    let doc = db::get_doc(&st.pool, id).await?.ok_or_else(AppError::not_found)?;
+    // Auch im Papierkorb: Änderungen einer noch offenen Bearbeitung nicht verlieren
+    let doc = db::get_doc_any(&st.pool, id).await?.ok_or_else(AppError::not_found)?;
     let resp = st
         .http
         .get(url)
