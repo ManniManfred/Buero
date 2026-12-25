@@ -13,7 +13,7 @@
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::Response;
-use axum::Json;
+use axum::{Extension, Json};
 use futures_util::TryStreamExt;
 use rand::RngCore;
 use serde::Deserialize;
@@ -22,8 +22,10 @@ use serde_json::{json, Value};
 use shared::{office_document_type, office_editable, Features, OfficeConfig};
 
 use super::documents::{add_version, guess_mime, serve_document, Upload};
+use crate::auth::CurrentUser;
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::history;
 use crate::rights::Rights;
 use crate::sign;
 use crate::state::AppState;
@@ -45,6 +47,7 @@ pub async fn features(State(st): State<AppState>) -> Json<Features> {
 pub async fn config(
     State(st): State<AppState>,
     rights: Rights,
+    Extension(me): Extension<CurrentUser>,
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> AppResult<Json<OfficeConfig>> {
@@ -107,7 +110,8 @@ pub async fn config(
             "lang": "de",
             "region": "de-DE",
             "callbackUrl": callback_url,
-            "user": { "id": "buero", "name": "Büro" },
+            // Die Nummer kommt mit der Rückmeldung zurück, für den Verlauf
+            "user": { "id": format!("buero-{}", me.id), "name": if me.id == 0 { "Büro" } else { &me.name } },
             "customization": {
                 // „Speichern“-Knopf: legt sofort eine neue Version an
                 "forcesave": true,
@@ -222,7 +226,7 @@ async fn handle_callback(st: &AppState, id: i64, body: &Value) -> AppResult<()> 
                 .and_then(|u| u.as_str())
                 .ok_or_else(|| AppError::bad_request("Rückmeldung ohne Datei-URL"))?;
             let filetype = body.get("filetype").and_then(|f| f.as_str());
-            save_from_url(st, id, url, filetype).await?;
+            history::act_as(editor(st, body).await, save_from_url(st, id, url, filetype)).await?;
             if status == 2 {
                 end_session(st, id, key).await?;
             }
@@ -234,6 +238,17 @@ async fn handle_callback(st: &AppState, id: i64, body: &Value) -> AppResult<()> 
         _ => {}
     }
     Ok(())
+}
+
+/// Wer zuletzt bearbeitet hat (`users` enthält die Nummern aus [`config`])
+async fn editor(st: &AppState, body: &Value) -> String {
+    let id = body["users"][0].as_str().and_then(|u| u.strip_prefix("buero-")).and_then(|u| u.parse::<i64>().ok());
+    let name = match id {
+        Some(0) => Some("Hauptanmeldung".to_string()),
+        Some(id) => sqlx::query_scalar("SELECT name FROM users WHERE id = ?").bind(id).fetch_optional(&st.pool).await.unwrap_or_default(),
+        None => None,
+    };
+    name.unwrap_or_else(|| "Euro-Office".into())
 }
 
 async fn end_session(st: &AppState, id: i64, key: &str) -> AppResult<()> {

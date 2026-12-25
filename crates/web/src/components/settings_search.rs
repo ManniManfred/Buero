@@ -58,6 +58,7 @@ const ENTRIES: &[Entry] = &[
     e(Pane::Camera, "Auslöser", "Schlüssel Handy MacroDroid Bewegung curl HTTP"),
     e(Pane::Farm, "Betrieb: Schläge und Tiere", "Landwirtschaft Feld Acker Herde Rinder Ohrmarke Feldblock HI-Tier HIT Import Export Wetter Vorhersage Nachrichten RSS"),
     e(Pane::Mcp, "KI-Zugang (MCP)", "Claude ChatGPT Assistent Schlüssel Token API Rechte gesperrte Sammlungen Aufgaben"),
+    e(Pane::History, "Verlauf", "Änderungen Protokoll nachvollziehen wer wann was geändert gelöscht Historie Audit"),
     e(Pane::Backup, "Datensicherung", "Backup herunterladen wiederherstellen einspielen Export tar"),
     e(Pane::Backup, "Automatisch nach OneDrive", "Backup Sicherung Microsoft Cloud verschlüsseln Passwort Zeitplan täglich wöchentlich aufbewahren wiederherstellen"),
     e(Pane::Maintenance, "Editoren", "WordCraft GridCraft DeckCraft Tupfer Designer Word Excel PowerPoint Versionen aktualisieren"),

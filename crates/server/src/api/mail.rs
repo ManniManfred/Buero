@@ -223,6 +223,7 @@ pub async fn move_mails(State(st): State<AppState>, Json(m): Json<shared::MailMo
     }
     docs.sort_unstable();
     docs.dedup();
+    let before = crate::history::take(&st.pool, crate::history::Kind::Document, &docs).await;
     let mut tx = st.pool.begin().await?;
     for d in &docs {
         sqlx::query("DELETE FROM document_collections WHERE document_id = ? AND collection_id = ?")
@@ -239,6 +240,7 @@ pub async fn move_mails(State(st): State<AppState>, Json(m): Json<shared::MailMo
         }
     }
     tx.commit().await?;
+    before.record(&st.pool).await;
     st.reindex(&docs).await?;
     Ok(Json(mails.len() as i64))
 }

@@ -196,6 +196,7 @@ async fn reuse(
 async fn name_scan(state: &AppState, id: i64, title: &str, text: &str) -> anyhow::Result<bool> {
     let today = crate::util::fmt_date(crate::util::now());
     let guess = crate::autotitle::guess(text, &today);
+    let before = crate::history::take(&state.pool, crate::history::Kind::Document, &[id]).await;
     let mut changed = false;
     if let Some(t) = &guess.title {
         let done = sqlx::query("UPDATE documents SET title = ?, updated_at = ? WHERE id = ? AND title = ?")
@@ -218,6 +219,7 @@ async fn name_scan(state: &AppState, id: i64, title: &str, text: &str) -> anyhow
             .await?;
         changed |= done.rows_affected() > 0;
     }
+    before.record(&state.pool).await;
     Ok(changed)
 }
 

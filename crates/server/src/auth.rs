@@ -111,8 +111,9 @@ pub async fn require_auth(
             active_user(&state, id).await.ok_or_else(AppError::unauthorized)?
         }
     };
+    let actor = crate::history::user_name(&user);
     req.extensions_mut().insert(user);
-    Ok(next.run(req).await)
+    Ok(crate::history::act_as(actor, next.run(req)).await)
 }
 
 /// Nur für Verwalter; läuft nach [`require_auth`]

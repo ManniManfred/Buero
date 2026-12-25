@@ -9,6 +9,7 @@ use shared::{Tag, TagInput};
 
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::history::{self, Kind};
 use crate::rights::Rights;
 use crate::state::AppState;
 
@@ -67,6 +68,7 @@ pub async fn create(State(st): State<AppState>, rights: Rights, Json(i): Json<Ta
 
 pub async fn update(State(st): State<AppState>, rights: Rights, Path(id): Path<i64>, Json(i): Json<TagInput>) -> AppResult<Json<Tag>> {
     check_all_editable(&st, &rights, id).await?;
+    let before = history::take(&st.pool, Kind::Tag, &[id]).await;
     if let Some(name) = i.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         sqlx::query("UPDATE tags SET name = ? WHERE id = ?").bind(name).bind(id).execute(&st.pool).await
             .map_err(|e| match &e {
@@ -75,6 +77,7 @@ pub async fn update(State(st): State<AppState>, rights: Rights, Path(id): Path<i
                 _ => e.into(),
             })?;
     }
+    before.record(&st.pool).await;
     if let Some(c) = i.color {
         sqlx::query("UPDATE tags SET color = ? WHERE id = ?")
             .bind(Some(c).filter(|c| !c.is_empty())).bind(id).execute(&st.pool).await?;
@@ -87,10 +90,14 @@ pub async fn update(State(st): State<AppState>, rights: Rights, Path(id): Path<i
 pub async fn delete(State(st): State<AppState>, rights: Rights, Path(id): Path<i64>) -> AppResult<StatusCode> {
     check_all_editable(&st, &rights, id).await?;
     let docs = db::docs_with_tag(&st.pool, id).await?;
+    let before = history::take(&st.pool, Kind::Document, &docs).await;
+    let before_tag = history::take(&st.pool, Kind::Tag, &[id]).await;
     let n = sqlx::query("DELETE FROM tags WHERE id = ?").bind(id).execute(&st.pool).await?.rows_affected();
     if n == 0 {
         return Err(AppError::not_found());
     }
+    before_tag.record(&st.pool).await;
+    before.record(&st.pool).await;
     st.reindex(&docs).await?;
     Ok(StatusCode::NO_CONTENT)
 }

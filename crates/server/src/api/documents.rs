@@ -20,6 +20,7 @@ use shared::{
 use super::trash::trash_docs;
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::history::{self, Kind};
 use crate::rights::Rights;
 use crate::search::Query_;
 use crate::state::AppState;
@@ -278,6 +279,7 @@ pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<
         };
         if let Some(doc) = same {
             let id = doc.id;
+            let before = history::take(&st.pool, Kind::Document, &[id]).await;
             let changed = add_version(st, &doc, u, if single { file_mtime } else { None }).await?;
             if changed {
                 // Eine evtl. offene Euro-Office-Sitzung bezieht sich auf die alte Fassung
@@ -287,6 +289,7 @@ pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<
                 sqlx::query("INSERT OR IGNORE INTO document_tags (document_id, tag_id) SELECT ?, id FROM tags WHERE id = ?")
                     .bind(id).bind(t).execute(&st.pool).await?;
             }
+            before.record(&st.pool).await;
             touched.push(id);
             // Gleicher Inhalt wie die aktuelle Version: nichts geändert
             results.push((id, !changed, changed, Vec::new()));
@@ -347,6 +350,7 @@ pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
+            history::event(&st.pool, Kind::Document, &[id], "created", Some(&u.filename)).await;
             (id, false)
         };
         if duplicate && !link_duplicates {
@@ -354,6 +358,7 @@ pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<
             continue;
         }
         // Zuordnungen auch bei Duplikaten ergänzen
+        let before = if duplicate { Some(history::take(&st.pool, Kind::Document, &[id]).await) } else { None };
         let mut linked = Vec::new();
         for c in &collections {
             let r = sqlx::query("INSERT OR IGNORE INTO document_collections (document_id, collection_id) SELECT ?, id FROM collections WHERE id = ?")
@@ -365,6 +370,9 @@ pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<
         for t in &tags {
             sqlx::query("INSERT OR IGNORE INTO document_tags (document_id, tag_id) SELECT ?, id FROM tags WHERE id = ?")
                 .bind(id).bind(t).execute(&st.pool).await?;
+        }
+        if let Some(b) = before {
+            b.record(&st.pool).await;
         }
         touched.push(id);
         if !duplicate {
@@ -631,6 +639,7 @@ pub(crate) async fn add_version(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    history::event(&st.pool, Kind::Document, &[id], "version", Some(&version.to_string())).await;
     let _ = tokio::fs::remove_file(st.storage.thumb_path(id)).await;
     let _ = st.jobs.send(id);
     Ok(true)
@@ -657,6 +666,9 @@ pub async fn update(
     } else {
         Vec::new()
     };
+    let mut touched = children.clone();
+    touched.push(id);
+    let before = history::take(&st.pool, Kind::Document, &touched).await;
     let mut tx = st.pool.begin().await?;
     if let Some(t) = u.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         sqlx::query("UPDATE documents SET title = ? WHERE id = ?").bind(t).bind(id).execute(&mut *tx).await?;
@@ -708,8 +720,7 @@ pub async fn update(
     }
     sqlx::query("UPDATE documents SET updated_at = ? WHERE id = ?").bind(now()).bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
-    let mut touched = children;
-    touched.push(id);
+    before.record(&st.pool).await;
     st.reindex(&touched).await?;
     Ok(Json(rights.summary(&st.pool, id).await?))
 }
@@ -742,6 +753,7 @@ pub async fn bulk(State(st): State<AppState>, rights: Rights, Json(mut b): Json<
     rights.check_edit(&st.pool, &b.ids).await?;
     rights.check_collections(&[b.add_collections.as_slice(), &b.remove_collections].concat())?;
     let children = rights.editable(&st.pool, &children).await?;
+    let before = history::take(&st.pool, Kind::Document, &[b.ids.as_slice(), &children].concat()).await;
     let mut tx = st.pool.begin().await?;
     // Sammlungen auch für Unterdokumente, Tags, Schläge und Tiere nur für die gewählten Dokumente
     for &id in b.ids.iter().chain(children.iter()) {
@@ -778,6 +790,7 @@ pub async fn bulk(State(st): State<AppState>, rights: Rights, Json(mut b): Json<
         rights.check_filed(&mut tx, &b.ids).await?;
     }
     tx.commit().await?;
+    before.record(&st.pool).await;
     st.reindex(&b.ids).await?;
     Ok(StatusCode::NO_CONTENT)
 }

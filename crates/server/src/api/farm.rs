@@ -17,6 +17,7 @@ use shared::{
 
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::history::{self, Kind};
 use crate::rights::Rights;
 use crate::state::AppState;
 use crate::util::{now, valid_date};
@@ -157,6 +158,7 @@ pub async fn create(State(st): State<AppState>, Json(i): Json<FarmObjectInput>) 
     .bind(now())
     .fetch_one(&st.pool)
     .await?;
+    history::event(&st.pool, Kind::Farm, &[id], "created", None).await;
     Ok(Json(get_one(&st, id).await?))
 }
 
@@ -166,6 +168,7 @@ pub async fn update(
     Json(i): Json<FarmObjectInput>,
 ) -> AppResult<Json<FarmObject>> {
     let i = clean(i)?;
+    let before = history::take(&st.pool, Kind::Farm, &[id]).await;
     let n = sqlx::query(
         "UPDATE farm_objects SET kind = ?, name = ?, number = ?, area = ?, crop = ?, species = ?, sex = ?, \
          birth_date = ?, note = ?, archived = ? WHERE id = ?",
@@ -187,6 +190,7 @@ pub async fn update(
     if n == 0 {
         return Err(AppError::not_found());
     }
+    before.record(&st.pool).await;
     // Name und Nummer stehen im Suchindex der Dokumente
     let docs = db::docs_with_farm_object(&st.pool, id).await?;
     st.reindex(&docs).await?;
@@ -196,10 +200,14 @@ pub async fn update(
 /// Löscht den Schlag bzw. das Tier; die Dokumente bleiben erhalten.
 pub async fn delete(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<StatusCode> {
     let docs = db::docs_with_farm_object(&st.pool, id).await?;
+    let before = history::take(&st.pool, Kind::Document, &docs).await;
+    let before_farm = history::take(&st.pool, Kind::Farm, &[id]).await;
     let n = sqlx::query("DELETE FROM farm_objects WHERE id = ?").bind(id).execute(&st.pool).await?.rows_affected();
     if n == 0 {
         return Err(AppError::not_found());
     }
+    before_farm.record(&st.pool).await;
+    before.record(&st.pool).await;
     st.reindex(&docs).await?;
     Ok(StatusCode::NO_CONTENT)
 }

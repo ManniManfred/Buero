@@ -26,6 +26,7 @@ use crate::db;
 use crate::rights::Rights;
 use crate::security;
 use crate::error::{AppError, AppResult};
+use crate::history::{self, Kind};
 use crate::sign;
 use crate::state::AppState;
 use crate::util::now;
@@ -158,6 +159,8 @@ pub async fn create(State(st): State<AppState>, rights: Rights, Json(i): Json<Sh
         Some(p) => Some(tokio::task::spawn_blocking(move || security::hash_password(&p)).await.map_err(anyhow::Error::from)?),
         None => None,
     };
+    let (kind, target) = if let Some(d) = i.document_id { (Kind::Document, d) } else { (Kind::Collection, i.collection_id.unwrap_or(0)) };
+    let before = history::take(&st.pool, kind, &[target]).await;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO shares (token, document_id, collection_id, password_hash, allow_upload, expires_at, note, created_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
@@ -172,6 +175,7 @@ pub async fn create(State(st): State<AppState>, rights: Rights, Json(i): Json<Sh
     .bind(now())
     .fetch_one(&st.pool)
     .await?;
+    before.record(&st.pool).await;
     let row: ShareRow = sqlx::query_as(&format!("SELECT {SHARE_COLS} FROM shares WHERE id = ?"))
         .bind(id)
         .fetch_one(&st.pool)
@@ -183,10 +187,17 @@ pub async fn delete(State(st): State<AppState>, rights: Rights, Path(id): Path<i
     if !rights.is_full() && !visible(&st, &rights, None, None).await?.iter().any(|s| s.id == id) {
         return Err(AppError::not_found());
     }
+    let target: Option<(Option<i64>, Option<i64>)> =
+        sqlx::query_as("SELECT document_id, collection_id FROM shares WHERE id = ?").bind(id).fetch_optional(&st.pool).await?;
+    let (doc, coll) = target.unwrap_or_default();
+    let before_doc = history::take(&st.pool, Kind::Document, doc.as_slice()).await;
+    let before_coll = history::take(&st.pool, Kind::Collection, coll.as_slice()).await;
     let n = sqlx::query("DELETE FROM shares WHERE id = ?").bind(id).execute(&st.pool).await?.rows_affected();
     if n == 0 {
         return Err(AppError::not_found());
     }
+    before_doc.record(&st.pool).await;
+    before_coll.record(&st.pool).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -396,7 +407,7 @@ pub async fn public_upload(
     form.link_duplicates = false;
     // Fremde dürfen keine vorhandenen Dokumente überschreiben
     form.same_name_version = false;
-    let results = store_uploads(&st, form).await?;
+    let results = history::act_as("Freigabelink", store_uploads(&st, form)).await?;
     let stored = results.iter().filter(|r| !r.duplicate).count();
     tracing::info!("Freigabe {}: {stored} Datei(en) hochgeladen ({} bereits vorhanden)", row.id, results.len() - stored);
     // Nicht verraten, ob eine Datei schon im Archiv liegt

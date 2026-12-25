@@ -645,7 +645,7 @@ const REPEATS: [(&str, &str); 9] = [
     ("1y", "Jährlich"),
 ];
 
-fn repeat_label(r: &str) -> String {
+pub fn repeat_label(r: &str) -> String {
     if let Some((_, label)) = REPEATS.iter().find(|(v, _)| *v == r) {
         return label.to_string();
     }
@@ -1031,6 +1031,10 @@ fn TodoForm(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
         <Show when=move || c.features.with(|f| f.farm)>
             <div class="field-label">"Schläge und Tiere"</div>
             <FarmLinks id=id todo=todo />
+        </Show>
+
+        <Show when=move || !private.get()>
+            <crate::components::history::HistorySection url=format!("/api/todos/{id}/history") />
         </Show>
 
         <div class="todo-foot">

@@ -29,6 +29,7 @@ pub use desktop::server_version;
 mod farm_info;
 pub(crate) use farm_info::Cache as FarmInfoCache;
 mod farm_io;
+mod history;
 pub(crate) mod links;
 mod mail;
 mod mcp;
@@ -66,6 +67,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/farm/news/feeds", axum::routing::put(farm_info::put_feeds))
         .route("/api/webapps", get(crate::webapps::list))
         .route("/api/webapps/check", post(crate::webapps::check_now))
+        .route("/api/history", get(history::all))
         .route("/api/admin/reindex", post(reindex))
         .route("/api/admin/reprocess-failed", post(reprocess_failed))
         .route("/api/admin/backup", get(backup::backup))
@@ -109,6 +111,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/uploads", post(uploads::create))
         .route("/api/uploads/{id}", axum::routing::put(uploads::put_chunk).delete(uploads::delete))
         .route("/api/documents/{id}/reprocess", post(documents::reprocess))
+        .route("/api/documents/{id}/history", get(history::document))
         .route("/api/documents/{id}/email", get(mail::email_info))
         .route("/api/documents/{id}/links", get(links::get).post(links::add))
         .route("/api/documents/{id}/links/{target}", axum::routing::delete(links::remove))
@@ -131,6 +134,7 @@ pub fn router(state: AppState) -> Router {
         // Aufgaben (To-dos); /api/tasks sind die Hintergrundaufgaben des Servers
         .route("/api/todos", get(todos::list).post(todos::create))
         .route("/api/todos/{id}", axum::routing::patch(todos::update).delete(todos::delete))
+        .route("/api/todos/{id}/history", get(history::todo))
         .route("/api/todos/{id}/move", post(todos::move_to))
         .route("/api/todo-lists", post(todos::create_list))
         .route("/api/todo-lists/{id}", axum::routing::patch(todos::update_list).delete(todos::delete_list))
@@ -153,6 +157,14 @@ pub fn router(state: AppState) -> Router {
         .merge(admin)
         .route_layer(middleware::from_fn_with_state(state.clone(), crate::auth::require_auth));
 
+    // KI-Zugang, geprüft über eigene Zugangsschlüssel (api_tokens)
+    let mcp = Router::new()
+        .route("/mcp", get(mcp::get_mcp).post(mcp::post_mcp))
+        .route("/mcp/upload", post(mcp::upload_multipart))
+        .route("/mcp/documents/{id}/file", get(mcp::download_file))
+        .route("/mcp/documents/{id}/versions", post(mcp::upload_version_multipart))
+        .route_layer(middleware::from_fn_with_state(state.clone(), mcp::name_actor));
+
     let public = Router::new()
         .route("/api/health", get(|| async { "ok" }))
         .route("/api/public/branding", get(branding::get))
@@ -164,11 +176,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/auth/login", post(auth::login))
         .route("/api/desktop", get(desktop::list))
         .route("/api/desktop/update", get(desktop::update))
-        // KI-Zugang, geprüft über eigene Zugangsschlüssel (api_tokens)
-        .route("/mcp", get(mcp::get_mcp).post(mcp::post_mcp))
-        .route("/mcp/upload", post(mcp::upload_multipart))
-        .route("/mcp/documents/{id}/file", get(mcp::download_file))
-        .route("/mcp/documents/{id}/versions", post(mcp::upload_version_multipart))
         // Auslöser für Kamera-Aufnahmen (z. B. vom Handy), geprüft über eigenen Schlüssel
         .route("/api/blink/trigger", post(blink::trigger))
         .route("/api/blink/helper/poll", post(blink::helper_poll))
@@ -210,6 +217,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .merge(public)
         .merge(protected)
+        .merge(mcp)
         .merge(tupfer)
         .merge(craft)
         .nest_service("/notenleser/sounds", sounds)

@@ -13,6 +13,7 @@ mod db;
 mod email;
 mod error;
 mod extract;
+mod history;
 mod mail;
 mod musescore;
 mod onedrive;

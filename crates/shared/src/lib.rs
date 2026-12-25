@@ -1888,3 +1888,33 @@ pub struct PushDevice {
     pub last_sent_at: Option<i64>,
     pub last_error: Option<String>,
 }
+
+/// Eintrag im Verlauf: wer wann was geändert hat
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Change {
+    pub id: i64,
+    pub at: i64,
+    /// Benutzer, „Hauptanmeldung“, „KI-Zugang …“, „Postfach“ …
+    pub actor: String,
+    /// `document`, `collection`, `tag`, `farm`, `todo`, `todo_list` oder `user`
+    pub kind: String,
+    pub object_id: i64,
+    /// Name des Objekts vor der Änderung
+    pub title: String,
+    /// Geändertes Feld bzw. Ereignis, z. B. `title`, `collection`, `created`
+    pub field: String,
+    /// Nummer der Sammlung, des Dokuments, Tags … um das es geht
+    pub ref_id: Option<i64>,
+    /// `None` = vorher leer bzw. nicht zugeordnet
+    pub old: Option<String>,
+    pub new: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ChangeList {
+    /// Neueste zuerst
+    pub items: Vec<Change>,
+    pub more: bool,
+    /// Alle, die etwas geändert haben
+    pub actors: Vec<String>,
+}

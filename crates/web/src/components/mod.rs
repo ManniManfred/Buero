@@ -9,6 +9,7 @@ pub mod farm;
 pub mod farm_dashboard;
 pub mod farm_info;
 pub mod farm_io;
+pub mod history;
 pub mod dashboard;
 pub mod desktop;
 pub mod diashow;

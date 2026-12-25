@@ -18,7 +18,8 @@ use shared::{
 use crate::auth::CurrentUser;
 use crate::blink::local_date_time;
 use crate::error::{AppError, AppResult};
-use crate::push::{self, Kind, Message};
+use crate::history::{self, Kind};
+use crate::push::{self, Message};
 use crate::rights::Rights;
 use crate::state::AppState;
 use crate::util::{date_to_ts, fmt_date, now, valid_date};
@@ -370,7 +371,7 @@ async fn notify_assigned(st: &AppState, me: &CurrentUser, id: i64, user: i64) {
         let head = if me.id == 0 { "Neue Aufgabe für dich".into() } else { format!("Neue Aufgabe von {}", me.name) };
         let due = due.map(|d| format!("\nFällig am {}.{}.{}", &d[8..], &d[5..7], &d[..4])).unwrap_or_default();
         let msg = Message::new(&head, &format!("{}{due}", push::shorten(&title, 300)), format!("/#/aufgaben/mir/aufgabe/{id}"), "");
-        push::notify(st, Kind::Todos(user), msg).await;
+        push::notify(st, push::Kind::Todos(user), msg).await;
     }
 }
 
@@ -417,7 +418,7 @@ async fn remind(st: &AppState, now: i64) -> anyhow::Result<()> {
         .fetch_all(&st.pool)
         .await?;
         if due.iter().any(|t| t.2 > last) {
-            push::notify(st, Kind::Todos(user), due_message(&due, &today)).await;
+            push::notify(st, push::Kind::Todos(user), due_message(&due, &today)).await;
         }
     }
     Ok(())
@@ -434,6 +435,17 @@ fn due_message(due: &[(i64, String, String)], today: &str) -> Message {
         _ => (format!("{} Aufgaben fällig", due.len()), "/#/aufgaben/mein-tag".into()),
     };
     Message::new(&head, &lines.join("\n"), url, "aufgaben")
+}
+
+/// Die Aufgabe und ihre beim Abhaken angelegte nächste
+async fn with_next(st: &AppState, id: i64) -> AppResult<Vec<i64>> {
+    let next: Option<i64> = sqlx::query_scalar("SELECT successor_id FROM todos WHERE id = ?").bind(id).fetch_optional(&st.pool).await?.flatten();
+    Ok([id].into_iter().chain(next).collect())
+}
+
+/// Sieht der Benutzer die Aufgabe? Sonst „nicht gefunden“
+pub(super) async fn check_visible(st: &AppState, id: i64, me: i64) -> AppResult<()> {
+    list_of_todo(&mut *st.pool.acquire().await?, id, me).await.map(|_| ())
 }
 
 /// Aufgabe anlegen; Antwort ist ihre Nummer
@@ -475,6 +487,7 @@ pub async fn create(State(st): State<AppState>, rights: Rights, Extension(me): E
     add_steps(&mut tx, id, &i.steps).await?;
     link(&mut tx, &rights, id, &i.document_ids, &i.farm_ids).await?;
     tx.commit().await?;
+    history::event(&st.pool, Kind::Todo, &[id], "created", None).await;
     notify_assigned(&st, &me, id, assignee).await;
     Ok(Json(id))
 }
@@ -486,6 +499,8 @@ pub async fn update(
     Path(id): Path<i64>,
     Json(u): Json<TodoUpdate>,
 ) -> AppResult<StatusCode> {
+    let ids = with_next(&st, id).await?;
+    let before = history::take(&st.pool, Kind::Todo, &ids).await;
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
     let list = list_of_todo(&mut tx, id, me.id).await?;
     let (was_done, assignee): (bool, i64) =
@@ -567,6 +582,9 @@ pub async fn update(
         succeed(&mut tx, id).await?;
     }
     tx.commit().await?;
+    before.record(&st.pool).await;
+    let next: Vec<i64> = with_next(&st, id).await?.into_iter().filter(|n| !ids.contains(n)).collect();
+    history::event(&st.pool, Kind::Todo, &next, "created", None).await;
     if let Some(a) = u.assignee_id.filter(|a| *a != assignee && !private) {
         notify_assigned(&st, &me, id, a).await;
     }
@@ -575,6 +593,8 @@ pub async fn update(
 
 /// Karte in eine Spalte ihrer Liste schieben, vor eine andere oder ans Ende
 pub async fn move_to(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Path(id): Path<i64>, Json(m): Json<TodoMove>) -> AppResult<StatusCode> {
+    let ids = with_next(&st, id).await?;
+    let before = history::take(&st.pool, Kind::Todo, &ids).await;
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
     let list = list_of_todo(&mut tx, id, me.id).await?;
     check_column(&mut tx, m.column_id, list).await?;
@@ -600,14 +620,17 @@ pub async fn move_to(State(st): State<AppState>, Extension(me): Extension<Curren
         }
     }
     tx.commit().await?;
+    before.record(&st.pool).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn delete(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Path(id): Path<i64>) -> AppResult<StatusCode> {
+    let before = history::take(&st.pool, Kind::Todo, &[id]).await;
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
     list_of_todo(&mut tx, id, me.id).await?;
     sqlx::query("DELETE FROM todos WHERE id = ?").bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
+    before.record(&st.pool).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -631,10 +654,12 @@ pub async fn create_list(State(st): State<AppState>, Extension(me): Extension<Cu
             .await?;
     }
     tx.commit().await?;
+    history::event(&st.pool, Kind::TodoList, &[id], "created", None).await;
     Ok(Json(id))
 }
 
 pub async fn update_list(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Path(id): Path<i64>, Json(i): Json<TodoListInput>) -> AppResult<StatusCode> {
+    let before = history::take(&st.pool, Kind::TodoList, &[id]).await;
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
     let private = check_list(&mut tx, id, me.id).await?;
     if i.name.is_some() {
@@ -653,11 +678,15 @@ pub async fn update_list(State(st): State<AppState>, Extension(me): Extension<Cu
         sqlx::query("UPDATE todo_lists SET private_to = ? WHERE id = ?").bind(p.then_some(me.id)).bind(id).execute(&mut *tx).await?;
     }
     tx.commit().await?;
+    before.record(&st.pool).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Löscht die Liste samt ihren Aufgaben; die letzte gemeinsame bleibt immer bestehen
 pub async fn delete_list(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Path(id): Path<i64>) -> AppResult<StatusCode> {
+    let todos: Vec<i64> = sqlx::query_scalar("SELECT id FROM todos WHERE list_id = ?").bind(id).fetch_all(&st.pool).await?;
+    let before_todos = history::take(&st.pool, Kind::Todo, &todos).await;
+    let before = history::take(&st.pool, Kind::TodoList, &[id]).await;
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
     if !check_list(&mut tx, id, me.id).await? {
         only_admin(&me)?;
@@ -665,6 +694,8 @@ pub async fn delete_list(State(st): State<AppState>, Extension(me): Extension<Cu
     }
     sqlx::query("DELETE FROM todo_lists WHERE id = ?").bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
+    before_todos.record(&st.pool).await;
+    before.record(&st.pool).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

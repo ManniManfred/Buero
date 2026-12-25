@@ -12,6 +12,7 @@ use shared::{DocumentLinks, LinkInput};
 
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::history::{self, Kind};
 use crate::rights::Rights;
 use crate::state::AppState;
 use crate::util::now;
@@ -107,12 +108,14 @@ pub async fn add(State(st): State<AppState>, rights: Rights, Path(id): Path<i64>
             }
         }
     }
+    let before = history::take(&st.pool, Kind::Document, &[id, i.target]).await;
     match i.kind.as_str() {
         "child" => set_parent(&st, i.target, id).await?,
         "parent" => set_parent(&st, id, i.target).await?,
         "related" => relate(&st, id, i.target).await?,
         _ => return Err(AppError::bad_request("Unbekannte Art der Verknüpfung")),
     }
+    before.record(&st.pool).await;
     st.reindex(&[id, i.target]).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -120,6 +123,7 @@ pub async fn add(State(st): State<AppState>, rights: Rights, Path(id): Path<i64>
 /// Verknüpfung zwischen zwei Dokumenten lösen (Unterdokument oder Verweis)
 pub async fn remove(State(st): State<AppState>, rights: Rights, Path((id, target)): Path<(i64, i64)>) -> AppResult<StatusCode> {
     rights.check_edit(&st.pool, &[id, target]).await?;
+    let before = history::take(&st.pool, Kind::Document, &[id, target]).await;
     sqlx::query("UPDATE documents SET parent_id = NULL WHERE (id = ? AND parent_id = ?) OR (id = ? AND parent_id = ?)")
         .bind(id)
         .bind(target)
@@ -132,6 +136,7 @@ pub async fn remove(State(st): State<AppState>, rights: Rights, Path((id, target
         .bind(id.max(target))
         .execute(&st.pool)
         .await?;
+    before.record(&st.pool).await;
     st.reindex(&[id, target]).await?;
     Ok(StatusCode::NO_CONTENT)
 }

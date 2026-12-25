@@ -13,6 +13,7 @@ use shared::{PasswordChange, User, UserCollection, UserInput, UserScope, MIN_PAS
 
 use crate::auth::{hash_token, CurrentUser};
 use crate::error::{AppError, AppResult};
+use crate::history::{self, Kind};
 use crate::security::{hash_password, verify_password_async};
 use crate::state::AppState;
 use crate::util::now;
@@ -111,6 +112,7 @@ pub async fn create(State(st): State<AppState>, Json(i): Json<UserInput>) -> App
         store_scope(&mut tx, id, s).await?;
     }
     tx.commit().await?;
+    history::event(&st.pool, Kind::User, &[id], "created", None).await;
     tracing::info!("Benutzer „{name}“ angelegt");
     Ok(Json(get_one(&st, id).await?))
 }
@@ -137,6 +139,7 @@ pub async fn update(
         Some(p) => Some(new_hash(p).await?),
         None => None,
     };
+    let before = history::take(&st.pool, Kind::User, &[id]).await;
     let mut tx = st.pool.begin().await?;
     let n = sqlx::query(
         "UPDATE users SET name = IFNULL(?, name), password_hash = IFNULL(?, password_hash), admin = IFNULL(?, admin), \
@@ -164,12 +167,14 @@ pub async fn update(
         }
     }
     tx.commit().await?;
+    before.record(&st.pool).await;
     Ok(Json(get_one(&st, id).await?))
 }
 
 /// Löscht den Zugang samt Anmeldungen; Dokumente und Aufgaben bleiben
 pub async fn delete(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Path(id): Path<i64>) -> AppResult<StatusCode> {
     not_self(&me, id)?;
+    let before = history::take(&st.pool, Kind::User, &[id]).await;
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
     let n = sqlx::query("DELETE FROM users WHERE id = ?").bind(id).execute(&mut *tx).await?.rows_affected();
     if n == 0 {
@@ -178,6 +183,7 @@ pub async fn delete(State(st): State<AppState>, Extension(me): Extension<Current
     // Private Aufgabenlisten sieht sonst niemand; teilen darf sie nur ihr Besitzer
     sqlx::query("DELETE FROM todo_lists WHERE private_to = ?").bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
+    before.record(&st.pool).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -201,6 +207,7 @@ pub async fn change_password(
     attempt.success();
     let hash = new_hash(i.new).await?;
     let token = headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+    let before = history::take(&st.pool, Kind::User, &[me.id]).await;
     let mut tx = st.pool.begin().await?;
     sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?").bind(hash).bind(me.id).execute(&mut *tx).await?;
     let current = hash_token(token.unwrap_or_default().trim());
@@ -208,11 +215,12 @@ pub async fn change_password(
         sqlx::query(sql).bind(me.id).bind(&current).execute(&mut *tx).await?;
     }
     tx.commit().await?;
+    before.record(&st.pool).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::state::{cleanup_test_state, test_state};
     use axum::body::Body;
@@ -221,7 +229,7 @@ mod tests {
     use std::net::SocketAddr;
     use tower::ServiceExt;
 
-    async fn call(app: &axum::Router, method: &str, path: &str, token: &str, body: Value) -> (StatusCode, Value) {
+    pub(in crate::api) async fn call(app: &axum::Router, method: &str, path: &str, token: &str, body: Value) -> (StatusCode, Value) {
         let mut req = Request::builder().method(method).uri(path).header("content-type", "application/json");
         if !token.is_empty() {
             req = req.header("authorization", format!("Bearer {token}"));
@@ -234,7 +242,7 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
-    async fn login(app: &axum::Router, name: &str, password: &str) -> Option<String> {
+    pub(in crate::api) async fn login(app: &axum::Router, name: &str, password: &str) -> Option<String> {
         let (s, v) = call(app, "POST", "/api/auth/login", "", json!({ "username": name, "password": password })).await;
         s.is_success().then(|| v["token"].as_str().unwrap().to_string())
     }
@@ -317,7 +325,7 @@ mod tests {
         cleanup_test_state(&st);
     }
 
-    async fn upload(app: &axum::Router, token: &str, name: &str, content: &str, collections: &str) -> (StatusCode, Value) {
+    pub(in crate::api) async fn upload(app: &axum::Router, token: &str, name: &str, content: &str, collections: &str) -> (StatusCode, Value) {
         let body = format!(
             "--X\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\r\n{content}\r\n\
              --X\r\nContent-Disposition: form-data; name=\"collection_ids\"\r\n\r\n{collections}\r\n--X--\r\n"
@@ -510,7 +518,7 @@ mod tests {
         cleanup_test_state(&st);
     }
 
-    async fn test_state_with_password() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<i64>) {
+    pub(in crate::api) async fn test_state_with_password() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<i64>) {
         let (mut st, rx) = test_state().await;
         std::sync::Arc::get_mut(&mut st.inner).unwrap().config.password = Some("haupt".into());
         (st, rx)

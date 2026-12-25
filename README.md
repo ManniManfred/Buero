@@ -278,6 +278,15 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   - Untersammlungen lassen sich anlegen und ändern, die freigegebene Sammlung selbst nicht.
   - **Gemeinsam bleiben** Aufgaben (Titel, Notizen; außer in privaten Listen), Schläge und Tiere; verknüpfte Dokumente
     erscheinen nur, wenn man sie sehen darf.
+- **Verlauf**: Büro zeichnet auf, **wer wann was geändert hat** – Dokumente (Titel, Datum, Sammlungen, Tags,
+  Verknüpfungen, Versionen, Freigabelinks, Papierkorb), Sammlungen, Tags, Schläge und Tiere, Aufgaben und Benutzer.
+  Dokumente und Aufgaben zeigen ihren Verlauf ganz unten zum Aufklappen, für alle, die sie sehen; Namen von
+  Sammlungen und Dokumenten, die man nicht sehen darf, fehlen darin. **Alles zusammen** mit Suche und Filter
+  sehen Verwalter unter Einstellungen → Verlauf, auch endgültig Gelöschtes. Als Person erscheint der Benutzer, „Hauptanmeldung“,
+  „KI-Zugang“ mit Namen des Schlüssels, „Postfach“, „Kamera“, „Freigabelink“ oder „Büro (automatisch)“ (Titel aus dem Inhalt, Mail-Anhänge).
+  Von Notizen, Teilschritten und Passwörtern steht nur da, dass sie geändert wurden; private Aufgabenlisten,
+  „Mein Tag“ und Einstellungen wie Postfächer oder KI-Schlüssel werden nicht aufgezeichnet. Einträge gibt es ab der Version, die den Verlauf
+  einführt; sie bleiben dauerhaft und sind Teil der Datensicherung.
 - **Datensicherung**: Backup als tar-Archiv herunterladen und wieder einspielen,
   direkt in der Oberfläche; auf Wunsch automatisch täglich oder wöchentlich nach
   **OneDrive** (siehe [Sicherung nach OneDrive](#sicherung-nach-onedrive)).
@@ -1060,6 +1069,7 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `GET` | `/api/sync?since=` | Alle Dokumente und Sammlungen in Kurzform für den Sync-Ordner → `{ "state", "unchanged", "collections", "documents" }`; mit `since` = letzter `state` nur dann Listen, wenn sich etwas geändert hat |
 | `GET/POST` | `/api/tags` · `PATCH/DELETE /api/tags/{id}` | Tags |
 | `GET/POST` | `/api/todos` · `PATCH/DELETE /api/todos/{id}` | Aufgaben samt Listen · anlegen, ändern, löschen. `repeat`: Anzahl und Einheit `d`, `w`, `m`, `y`, z. B. `2w`; `1t` = werktags; leer = keine |
+| `GET` | `/api/documents/{id}/history` · `/api/todos/{id}/history` · `/api/history?q=&actor=&kind=&before=` | Verlauf eines Dokuments bzw. einer Aufgabe · alles (nur Verwalter; je 100, weiter mit `before` = letzte `id`) |
 | `POST` | `/api/todos/{id}/move` | Karte im Board verschieben: `{ "column_id", "before" }` (vor diese Aufgabe, sonst ans Ende) |
 | `POST` | `/api/todo-lists` · `PATCH/DELETE /api/todo-lists/{id}` · `POST /api/todo-lists/{id}/columns` · `PATCH/DELETE /api/todo-columns/{id}` | Aufgabenlisten (`{ "name", "color", "private" }`) · Board-Spalten |
 | `GET` | `/api/stats` | Anzahl, Größe, offene Verarbeitung |

@@ -503,6 +503,8 @@ fn DetailBody(
                     }).collect_view()}
                 </ul>
             })}
+
+            <crate::components::history::HistorySection url=format!("/api/documents/{id}/history") />
         </div>
     }
 }

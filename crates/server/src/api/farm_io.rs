@@ -30,6 +30,7 @@ use shared::{FarmImport, FarmImportRow, FarmObject, FarmObjectInput, SignedLink,
 use super::farm::{clean, format_area, list};
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::history::{self, Kind};
 use crate::state::AppState;
 use crate::util::{fmt_date, now, valid_date};
 
@@ -781,6 +782,9 @@ pub async fn import(State(st): State<AppState>, Query(q): Query<ImportQuery>, bo
 
 /// Geplante Änderungen speichern (eine Transaktion) und den Suchindex nachziehen
 pub(super) async fn apply(st: &AppState, result: &mut FarmImport, plans: Vec<Option<Plan>>) -> AppResult<()> {
+    let known: Vec<i64> = plans.iter().filter_map(|p| if let Some(Plan::Update(id, _)) = p { Some(*id) } else { None }).collect();
+    let before = history::take(&st.pool, Kind::Farm, &known).await;
+    let mut added = Vec::new();
     let mut tx = st.pool.begin().await?;
     let mut changed = Vec::new();
     for (row, plan) in result.rows.iter_mut().zip(plans) {
@@ -804,6 +808,7 @@ pub(super) async fn apply(st: &AppState, result: &mut FarmImport, plans: Vec<Opt
                 .fetch_one(&mut *tx)
                 .await?;
                 row.id = Some(id);
+                added.push(id);
             }
             Some(Plan::Update(id, i)) => {
                 sqlx::query(
@@ -828,6 +833,8 @@ pub(super) async fn apply(st: &AppState, result: &mut FarmImport, plans: Vec<Opt
         }
     }
     tx.commit().await?;
+    before.record(&st.pool).await;
+    history::event(&st.pool, Kind::Farm, &added, "created", None).await;
     // Name und Nummer stehen im Suchindex der zugeordneten Dokumente
     let mut docs = Vec::new();
     for id in changed {

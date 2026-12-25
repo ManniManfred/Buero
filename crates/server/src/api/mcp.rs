@@ -44,6 +44,7 @@ use shared::{ApiToken, ApiTokenCreated, ApiTokenInput, ApiTokenScope, ApiTokenUp
 use crate::auth::{hash_token, token_from_request};
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::history::{self, Kind};
 use crate::search::Query_;
 use crate::state::AppState;
 use crate::util::now;
@@ -287,6 +288,19 @@ async fn check_token(st: &AppState, token: Option<String>) -> AppResult<Perm> {
         scoped: t.scoped,
         farm: !t.scoped && super::farm::enabled(st).await,
     })
+}
+
+/// Name des Zugangsschlüssels für den Verlauf; geprüft wird der Schlüssel erst im Endpunkt
+pub async fn name_actor(State(st): State<AppState>, req: Request, next: axum::middleware::Next) -> Response {
+    let name: Option<String> = match bearer(&req) {
+        Some(t) => sqlx::query_scalar("SELECT name FROM api_tokens WHERE token_hash = ?")
+            .bind(hash_token(&t))
+            .fetch_optional(&st.pool)
+            .await
+            .unwrap_or_default(),
+        None => None,
+    };
+    history::act_as(format!("KI-Zugang „{}“", name.unwrap_or_default()), next.run(req)).await
 }
 
 fn unauthorized(e: AppError) -> Response {
@@ -1270,6 +1284,7 @@ async fn add_tags(st: &AppState, lock: &Access, args: &Value) -> Result<Value, S
     if tag_ids.is_empty() {
         return Err("Parameter tags fehlt".into());
     }
+    let before = history::take(&st.pool, Kind::Document, &docs).await;
     for d in &docs {
         for t in &tag_ids {
             sqlx::query("INSERT OR IGNORE INTO document_tags (document_id, tag_id) VALUES (?, ?)")
@@ -1280,6 +1295,7 @@ async fn add_tags(st: &AppState, lock: &Access, args: &Value) -> Result<Value, S
                 .map_err(err)?;
         }
     }
+    before.record(&st.pool).await;
     st.reindex(&docs).await.map_err(err)?;
     Ok(json!({ "documents": docs.len(), "tags": names }))
 }
@@ -1324,6 +1340,7 @@ async fn collection_by_path(st: &AppState, lock: &Access, path: &[String]) -> Re
                     .await
                     .map_err(err)?;
                 let id = find().await.map_err(err)?.ok_or_else(hidden)?;
+                history::event(&st.pool, Kind::Collection, &[id], "created", None).await;
                 created.insert(id);
                 id
             }
@@ -1379,6 +1396,7 @@ async fn add_to_collection(st: &AppState, lock: &Access, args: &Value) -> Result
     if !missing.is_empty() {
         return Err(format!("Dokument(e) nicht gefunden: {missing:?}"));
     }
+    let before = history::take(&st.pool, Kind::Document, &docs).await;
     for d in &docs {
         sqlx::query("INSERT OR IGNORE INTO document_collections (document_id, collection_id) VALUES (?, ?)")
             .bind(d)
@@ -1387,6 +1405,7 @@ async fn add_to_collection(st: &AppState, lock: &Access, args: &Value) -> Result
             .await
             .map_err(err)?;
     }
+    before.record(&st.pool).await;
     st.reindex(&docs).await.map_err(err)?;
     let tree = db::collection_tree(&st.pool).await.map_err(err)?;
     Ok(json!({ "collection_id": collection, "path": paths(&tree, &[collection]).remove(0), "documents": docs.len() }))
@@ -1421,6 +1440,7 @@ async fn set_document_dates(st: &AppState, lock: &Access, args: &Value) -> Resul
     if !missing.is_empty() {
         return Err(format!("Dokument(e) nicht gefunden: {missing:?}"));
     }
+    let before = history::take(&st.pool, Kind::Document, &ids).await;
     let (mut set, mut skipped) = (Vec::new(), Vec::new());
     for (id, date) in &items {
         let n = sqlx::query("UPDATE documents SET document_date = ? WHERE id = ? AND IFNULL(document_date, '') = ''")
@@ -1432,6 +1452,7 @@ async fn set_document_dates(st: &AppState, lock: &Access, args: &Value) -> Resul
             .rows_affected();
         if n > 0 { set.push(*id) } else { skipped.push(*id) }
     }
+    before.record(&st.pool).await;
     st.reindex(&set).await.map_err(err)?;
     Ok(json!({ "set": set.len(), "skipped": skipped }))
 }
@@ -1498,6 +1519,7 @@ async fn update_document(st: &AppState, lock: &Access, args: &Value, farm: bool)
         remove_t.extend(t);
     }
 
+    let before = history::take(&st.pool, Kind::Document, &[id]).await;
     let mut tx = st.pool.begin().await.map_err(err)?;
     if let Some(t) = &title {
         sqlx::query("UPDATE documents SET title = ? WHERE id = ?").bind(t).bind(id).execute(&mut *tx).await.map_err(err)?;
@@ -1542,6 +1564,7 @@ async fn update_document(st: &AppState, lock: &Access, args: &Value, farm: bool)
     }
     sqlx::query("UPDATE documents SET updated_at = ? WHERE id = ?").bind(now()).bind(id).execute(&mut *tx).await.map_err(err)?;
     tx.commit().await.map_err(err)?;
+    before.record(&st.pool).await;
     st.reindex(&[id]).await.map_err(err)?;
     get_document(st, lock, &json!({ "id": id, "max_chars": 0 }), farm).await
 }

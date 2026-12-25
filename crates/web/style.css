@@ -370,6 +370,15 @@ button.link.th-sort.active { color: var(--accent); }
 .info { font-size: 13px; border-collapse: collapse; table-layout: fixed; width: 100%; }
 .info td { padding: 2px 0; }
 .info td:first-child { color: var(--muted); width: 110px; }
+.history { margin-top: 14px; }
+.history > summary { cursor: pointer; }
+.change-list { list-style: none; margin: 8px 0; padding: 0; font-size: 13px; }
+.change-list li { padding: 6px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.change-list li:first-child { border-top: 0; }
+.change-title, button.link.change-title { padding: 0; font-weight: 600; text-align: left; white-space: normal; }
+.change-filter { display: flex; flex-wrap: wrap; gap: 8px; }
+.change-filter input { flex: 1 1 180px; }
+.change-filter select { flex: 0 1 auto; width: auto; max-width: 100%; }
 .versions { margin: 0; padding-left: 18px; font-size: 13px; }
 
 /* Upload */

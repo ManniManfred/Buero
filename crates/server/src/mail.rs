@@ -24,6 +24,7 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls;
 
 use crate::state::AppState;
+use crate::history::{self, Kind};
 use crate::util::now;
 
 type Session = async_imap::Session<TlsStream<TcpStream>>;
@@ -214,7 +215,7 @@ pub async fn run(st: &AppState, account_id: i64) -> Result<usize> {
         .unwrap_or_default();
     let _task = crate::tasks::start("mail", format!("Mail-Abruf {name}").trim(), "Verbinden …", None)
         .live(move || progress(account_id).map(|p| progress_text(&p)));
-    let res = tokio::time::timeout(Duration::from_secs(30 * 60), run_inner(st, account_id)).await;
+    let res = tokio::time::timeout(Duration::from_secs(30 * 60), history::act_as("Postfach", run_inner(st, account_id))).await;
     let res = match res {
         Ok(r) => r,
         Err(_) => Err(anyhow::anyhow!("Abruf nach 30 Minuten abgebrochen")),
@@ -473,17 +474,21 @@ async fn sub_collection(st: &AppState, folder: i64, parent: i64, auto: Option<i6
         }
     }
     let label = shared::mail_folder_collection_name(name);
-    sqlx::query("INSERT OR IGNORE INTO collections (parent_id, name, color, created_at) VALUES (?, ?, NULL, ?)")
+    let added = sqlx::query("INSERT OR IGNORE INTO collections (parent_id, name, color, created_at) VALUES (?, ?, NULL, ?)")
         .bind(parent)
         .bind(&label)
         .bind(now())
         .execute(&st.pool)
-        .await?;
+        .await?
+        .rows_affected();
     let id: i64 = sqlx::query_scalar("SELECT id FROM collections WHERE parent_id = ? AND name = ?")
         .bind(parent)
         .bind(&label)
         .fetch_one(&st.pool)
         .await?;
+    if added > 0 {
+        history::event(&st.pool, Kind::Collection, &[id], "created", None).await;
+    }
     sqlx::query("UPDATE mail_folders SET auto_collection_id = ? WHERE id = ?").bind(id).bind(folder).execute(&st.pool).await?;
     Ok(id)
 }
@@ -527,6 +532,7 @@ async fn resort(st: &AppState, s: &mut Session, account: i64, f: &Folder) -> Res
         docs.sort_unstable();
         docs.dedup();
         if !docs.is_empty() {
+            let before = history::take(&st.pool, Kind::Document, &docs).await;
             let mut tx = st.pool.begin().await?;
             for d in &docs {
                 sqlx::query("DELETE FROM document_collections WHERE document_id = ? AND collection_id = ?")
@@ -541,6 +547,7 @@ async fn resort(st: &AppState, s: &mut Session, account: i64, f: &Folder) -> Res
                     .await?;
             }
             tx.commit().await?;
+            before.record(&st.pool).await;
             st.reindex(&docs).await?;
             moved += docs.len();
         }

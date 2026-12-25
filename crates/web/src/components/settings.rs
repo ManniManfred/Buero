@@ -26,6 +26,7 @@ pub enum Pane {
     Camera,
     Farm,
     Mcp,
+    History,
     Backup,
     Maintenance,
     Search,
@@ -47,7 +48,7 @@ impl Pane {
         }
         v.push(Pane::Shares);
         if admin {
-            v.extend([Pane::Mail, Pane::Camera, Pane::Farm, Pane::Mcp, Pane::Backup, Pane::Maintenance]);
+            v.extend([Pane::Mail, Pane::Camera, Pane::Farm, Pane::Mcp, Pane::History, Pane::Backup, Pane::Maintenance]);
         }
         v.extend([Pane::Search, Pane::About]);
         v
@@ -66,6 +67,7 @@ impl Pane {
             Pane::Camera => "Kameras",
             Pane::Farm => "Betrieb",
             Pane::Mcp => "KI-Zugang",
+            Pane::History => "Verlauf",
             Pane::Backup => "Datensicherung",
             Pane::Maintenance => "Wartung",
             Pane::Search => "Suche – Tipps",
@@ -86,6 +88,7 @@ impl Pane {
             Pane::Camera => "video",
             Pane::Farm => "sprout",
             Pane::Mcp => "lock",
+            Pane::History => "history",
             Pane::Backup => "save",
             Pane::Maintenance => "rotate",
             Pane::Search => "search",
@@ -171,6 +174,7 @@ pub fn Settings() -> impl IntoView {
                             Pane::Camera => view! { <crate::components::blink::BlinkSection /> }.into_any(),
                             Pane::Farm => view! { <crate::components::farm::FarmSection /> }.into_any(),
                             Pane::Mcp => view! { <crate::components::mcp::McpSection /> }.into_any(),
+                            Pane::History => view! { <crate::components::history::HistoryPane /> }.into_any(),
                             Pane::Backup => view! { <BackupSection /> }.into_any(),
                             Pane::Maintenance => view! { <MaintenancePane /> }.into_any(),
                             Pane::Search => view! { <SearchTips /> }.into_any(),

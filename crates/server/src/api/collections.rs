@@ -9,6 +9,7 @@ use shared::{Collection, CollectionInput};
 
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::history::{self, Kind};
 use crate::rights::Rights;
 use crate::state::AppState;
 use crate::util::now;
@@ -92,6 +93,7 @@ pub async fn create(State(st): State<AppState>, rights: Rights, Json(i): Json<Co
     .fetch_one(&st.pool)
     .await
     .map_err(map_unique)?;
+    history::event(&st.pool, Kind::Collection, &[id], "created", None).await;
     // `rights` kennt die neue Sammlung noch nicht; die übergeordnete ist bearbeitbar
     Ok(Json(get_one(&st, Rights::full(), id).await?))
 }
@@ -111,6 +113,7 @@ pub async fn update(
         return Err(AppError::new(StatusCode::FORBIDDEN, "Die Sperre für den KI-Zugang kannst du nicht ändern"));
     }
     let subtree = db::descendants(&tree, id);
+    let before = history::take(&st.pool, Kind::Collection, &[id]).await;
     // Alles oder nichts: scheitert das Verschieben, bleibt auch der alte Name
     let mut tx = st.pool.begin().await?;
     if let Some(name) = i.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
@@ -142,6 +145,7 @@ pub async fn update(
         sqlx::query("UPDATE collections SET ai_locked = ? WHERE id = ?").bind(l).bind(id).execute(&mut *tx).await?;
     }
     tx.commit().await?;
+    before.record(&st.pool).await;
     // Namen und Vorfahren stecken im Index -> betroffene Dokumente neu indexieren
     let docs = db::docs_in_collections(&st.pool, &subtree).await?;
     st.reindex(&docs).await?;
@@ -155,6 +159,8 @@ pub async fn delete(State(st): State<AppState>, rights: Rights, Path(id): Path<i
     }
     let subtree = db::descendants(&tree, id);
     let docs = db::docs_in_collections(&st.pool, &subtree).await?;
+    let before = history::take(&st.pool, Kind::Document, &docs).await;
+    let before_coll = history::take(&st.pool, Kind::Collection, &subtree).await;
     let mut tx = st.pool.begin().await?;
     let n = sqlx::query("DELETE FROM collections WHERE id = ?").bind(id).execute(&mut *tx).await?.rows_affected();
     if n == 0 {
@@ -162,6 +168,8 @@ pub async fn delete(State(st): State<AppState>, rights: Rights, Path(id): Path<i
     }
     rights.check_filed(&mut tx, &docs).await?;
     tx.commit().await?;
+    before_coll.record(&st.pool).await;
+    before.record(&st.pool).await;
     st.reindex(&docs).await?;
     Ok(StatusCode::NO_CONTENT)
 }

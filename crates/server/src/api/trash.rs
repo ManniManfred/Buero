@@ -13,6 +13,7 @@ use shared::{TrashIds, TrashItem};
 
 use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::history::{self, Kind};
 use crate::rights::Rights;
 use crate::state::AppState;
 use crate::util::now;
@@ -50,6 +51,7 @@ pub(crate) async fn trash_docs(st: &AppState, ids: &[i64]) -> AppResult<()> {
     if trashed.is_empty() {
         return Ok(());
     }
+    history::event(&st.pool, Kind::Document, &trashed, "trashed", None).await;
     let st2 = st.clone();
     tokio::task::spawn_blocking(move || {
         for id in trashed {
@@ -95,6 +97,7 @@ async fn restore_docs(st: &AppState, ids: &[i64]) -> AppResult<()> {
         .await?;
     }
     tx.commit().await?;
+    history::event(&st.pool, Kind::Document, &restored, "restored", None).await;
 
     // Zurückgelassene Unterdokumente wieder anhängen, sofern sie nicht
     // inzwischen woanders hängen oder sich ein Kreis ergäbe
@@ -129,6 +132,7 @@ pub(crate) async fn purge_docs(st: &AppState, ids: &[i64]) -> AppResult<()> {
             .bind(id)
             .fetch_all(&st.pool)
             .await?;
+        let before = history::take(&st.pool, Kind::Document, &[id]).await;
         let n = sqlx::query("DELETE FROM documents WHERE id = ? AND deleted_at IS NOT NULL")
             .bind(id)
             .execute(&st.pool)
@@ -137,6 +141,7 @@ pub(crate) async fn purge_docs(st: &AppState, ids: &[i64]) -> AppResult<()> {
         if n == 0 {
             continue;
         }
+        before.record(&st.pool).await;
         for sha in shas {
             if !db::sha_in_use(&st.pool, &sha).await? {
                 st.storage.remove(&sha).await;

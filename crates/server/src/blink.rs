@@ -321,7 +321,7 @@ async fn store(st: &AppState, camera: &str, path: &std::path::Path, started: i64
         silent: true,
         ..Default::default()
     };
-    let res = crate::api::documents::store_uploads(st, form).await.map_err(|e| anyhow!(e.message))?;
+    let res = crate::history::act_as("Kamera", crate::api::documents::store_uploads(st, form)).await.map_err(|e| anyhow!(e.message))?;
     res.into_iter().next().map(|r| r.document.id).context("Video wurde nicht gespeichert")
 }
 
