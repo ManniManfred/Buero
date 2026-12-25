@@ -102,6 +102,7 @@ async fn run(config: &config::Config) -> anyhow::Result<bool> {
             seen_base: Default::default(),
             push: Default::default(),
             webapps: webapps::WebApps::new(config),
+            farm_info: Default::default(),
         }),
     };
 
