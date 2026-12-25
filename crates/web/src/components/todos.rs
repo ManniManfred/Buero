@@ -113,8 +113,8 @@ fn create_list(c: Ctx) {
 fn list_menu(c: Ctx, l: TodoList) {
     spawn_local(async move {
         let mut choices = vec![choice("rename", "Umbenennen", "pencil"), choice("color", "Farbe", "tag")];
-        // Eine gemeinsame Liste muss bleiben
-        let spare = l.private || c.todos.with_untracked(|t| t.lists.iter().filter(|x| !x.private).count() > 1);
+        // Eine gemeinsame Liste muss bleiben, und anderen nehmen dürfen sie nur Verwalter
+        let spare = l.private || c.is_admin() && c.todos.with_untracked(|t| t.lists.iter().filter(|x| !x.private).count() > 1);
         if l.private {
             choices.push(choice("share", "Mit allen teilen", "users"));
         } else if spare && c.todos.with_untracked(|t| !t.users.is_empty()) {
@@ -252,6 +252,46 @@ fn grouped(t: &Todos, tab: &str, me: i64, today: &str, tomorrow: &str) -> (Vec<(
     (groups.into_iter().filter(|(_, v): &(String, Vec<Todo>)| !v.is_empty()).collect(), done)
 }
 
+/// Wie die Dokumentsuche (`sw.js`): Groß-/Kleinschreibung und Umlaute sind egal, „Dünger“ = „duenger“ = „dunger“
+fn fold(s: &str) -> String {
+    s.to_lowercase()
+        .replace('ß', "ss")
+        .replace(['ä', 'á', 'à', 'â'], "a")
+        .replace(['ö', 'ó', 'ò', 'ô'], "o")
+        .replace(['ü', 'ú', 'ù', 'û'], "u")
+        .replace(['é', 'è', 'ê', 'ë'], "e")
+        .replace("ae", "a")
+        .replace("oe", "o")
+        .replace("ue", "u")
+}
+
+/// Offene und erledigte Aufgaben, in denen alle Wörter vorkommen: in Titel, Notiz, Teilschritten,
+/// Liste, Zuständigem oder Verknüpftem. Ohne Suchtext leer.
+fn found(t: &Todos, farm: &[FarmObject], query: &str) -> Vec<Todo> {
+    let query = fold(query);
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let hit = |x: &&Todo| {
+        let mut text = vec![x.title.clone(), x.note.clone()];
+        text.extend(x.steps.iter().map(|s| s.title.clone()));
+        text.extend(x.documents.iter().map(|d| d.title.clone()));
+        text.extend(t.lists.iter().filter(|l| l.id == x.list_id).map(|l| l.name.clone()));
+        text.extend(t.users.iter().filter(|u| Some(u.id) == x.assignee_id).map(|u| u.name.clone()));
+        text.extend(farm.iter().filter(|o| x.farm_ids.contains(&o.id)).map(|o| o.label()));
+        let text = fold(&text.join("\n"));
+        words.iter().all(|w| text.contains(w))
+    };
+    t.todos.iter().filter(hit).cloned().collect()
+}
+
+/// Treffer für `query` unter dem, was der Benutzer sieht
+fn hits(c: Ctx, query: &str) -> Vec<Todo> {
+    let farm = if c.features.with(|f| f.farm) { c.farm.get() } else { Vec::new() };
+    c.todos.with(|t| found(t, &farm, query))
+}
+
 /// Zeilen für `<For>` mit dem heutigen Tag, von dem ihre Anzeige abhängt
 fn dated(c: Ctx, v: Vec<Todo>) -> Vec<(String, Todo)> {
     let today = c.today.get();
@@ -325,8 +365,11 @@ pub fn TodoView() -> impl IntoView {
         let id = list_of_tab(&tab.get())?;
         c.todos.with(|t| t.lists.iter().find(|l| l.id == id).cloned())
     });
+    let searching = Memo::new(move |_| c.todo_query.with(|q| !q.trim().is_empty()));
+    on_cleanup(move || c.todo_query.set(String::new()));
     let title = move || match tab.get().as_str() {
-        "mein-tag" => "Mein Tag".to_string(),
+        _ if searching.get() => "Suche".to_string(),
+        "mein-tag" => "Mein Tag".into(),
         "mir" => "Mir zugewiesen".into(),
         "wichtig" => "Wichtig".into(),
         "geplant" => "Geplant".into(),
@@ -346,8 +389,8 @@ pub fn TodoView() -> impl IntoView {
                 <button class="icon mobile-only" title="Listen" aria-label="Listen" on:click=move |_| c.sidebar_open.set(true)>
                     <Icon name="menu" />
                 </button>
-                <h2 class="ellipsis">{title}{move || list.get().is_some_and(|l| l.private).then(private_mark)}</h2>
-                {move || list.get().map(|l| view! {
+                <h2 class="ellipsis">{title}{move || (!searching.get() && list.get().is_some_and(|l| l.private)).then(private_mark)}</h2>
+                {move || list.get().filter(|_| !searching.get()).map(|l| view! {
                     <div class="todo-head-actions">
                         <div class="segmented">
                             <button type="button" class:active=move || !is_board() on:click=move |_| show("liste")>
@@ -360,14 +403,83 @@ pub fn TodoView() -> impl IntoView {
                     </div>
                 })}
             </div>
+            <TodoSearch />
             {move || {
                 let t = tab.get();
+                if searching.get() {
+                    return view! { <TodoResults /> }.into_any();
+                }
                 match list_of_tab(&t) {
                     Some(id) if t.starts_with("board/") => view! { <Board list=id /> }.into_any(),
                     _ => view! { <TodoRows tab=t /> }.into_any(),
                 }
             }}
         </div>
+    }
+}
+
+/// Suchfeld über alle Listen
+#[component]
+fn TodoSearch() -> impl IntoView {
+    let c = ctx();
+    let input = NodeRef::<leptos::html::Input>::new();
+    view! {
+        <div class="search todo-search">
+            <Icon name="search" class="search-icon" />
+            <input id="todo-search" node_ref=input type="search" autocomplete="off" spellcheck="false"
+                placeholder="Alle Aufgaben durchsuchen …" aria-label="Aufgaben durchsuchen"
+                prop:value=move || c.todo_query.get()
+                on:input=move |ev| c.todo_query.set(event_target_value(&ev)) />
+            <Show when=move || !c.todo_query.with(String::is_empty)>
+                <button type="button" class="icon search-clear" title="Suche löschen" aria-label="Suche löschen"
+                    on:click=move |_| {
+                        c.todo_query.set(String::new());
+                        if let Some(i) = input.get_untracked() { let _ = i.focus(); }
+                    }><Icon name="x" /></button>
+            </Show>
+        </div>
+    }
+}
+
+#[component]
+fn TodoResults() -> impl IntoView {
+    let c = ctx();
+    let data = Memo::new(move |_| {
+        let t = c.todos.with(|t| Todos { lists: t.lists.clone(), ..Default::default() });
+        let todos = hits(c, &c.todo_query.get());
+        grouped(&Todos { todos, ..t }, "alle", me(c), "", "")
+    });
+    // Mehr Erledigte lädt die Oberfläche nicht
+    let capped = move || c.todos.with(|t| t.todos.iter().filter(|x| x.is_done()).count() >= 500);
+    view! {
+        <div class="todo-list">
+            <Show when=move || data.with(|d| d.0.is_empty() && d.1.is_empty())>
+                <p class="muted small">"Nichts gefunden."</p>
+            </Show>
+            <Groups data=data open_done=true />
+            <Show when=capped>
+                <p class="muted small">"Durchsucht werden alle offenen und die letzten 500 erledigten Aufgaben."</p>
+            </Show>
+        </div>
+    }
+}
+
+/// Hinweis in der Dokumentsuche, dass auch Aufgaben passen
+#[component]
+pub fn TodoHits() -> impl IntoView {
+    let c = ctx();
+    let count = Memo::new(move |_| hits(c, &c.query.get()).iter().filter(|t| !t.is_done()).count());
+    view! {
+        <Show when=move || { count.get() > 0 }>
+            <button type="button" class="link todo-hits" on:click=move |_| {
+                let q = c.query.get_untracked();
+                c.open_todos("alle");
+                c.todo_query.set(q);
+            }>
+                <Icon name="check" class="sm" />
+                {move || match count.get() { 1 => "Eine offene Aufgabe passt zur Suche".to_string(), n => format!("{n} offene Aufgaben passen zur Suche") }}
+            </button>
+        </Show>
     }
 }
 
@@ -428,13 +540,27 @@ fn TodoRows(tab: String) -> impl IntoView {
     };
     let placeholder = if tab == "geplant" { "Aufgabe für heute hinzufügen" } else { "Aufgabe hinzufügen" };
     let data = Memo::new(move |_| c.todos.with(|t| grouped(t, &tab, me(c), &c.today.get(), &day(1))));
-    let names = Memo::new(move |_| data.with(|d| d.0.iter().map(|g| g.0.clone()).collect::<Vec<_>>()));
     view! {
         <div class="todo-list">
             <QuickAdd placeholder=placeholder input=add />
-            <Show when=move || names.with(Vec::is_empty)>
+            <Show when=move || data.with(|d| d.0.is_empty())>
                 <p class="muted small">{empty}</p>
             </Show>
+            <Groups data=data show_list=show_list />
+        </div>
+    }
+}
+
+/// Aufgaben in Gruppen, darunter die erledigten
+#[component]
+fn Groups(
+    data: Memo<(Vec<(String, Vec<Todo>)>, Vec<Todo>)>,
+    #[prop(optional)] show_list: bool,
+    #[prop(optional)] open_done: bool,
+) -> impl IntoView {
+    let c = ctx();
+    let names = Memo::new(move |_| data.with(|d| d.0.iter().map(|g| g.0.clone()).collect::<Vec<_>>()));
+    view! {
             <For each=move || names.get() key=|n| n.clone() let:name>
                 {(!name.is_empty()).then(|| view! { <div class="todo-group">{name.clone()}</div> })}
                 <For each={let name = name.clone(); move || dated(c, data.with(|d| d.0.iter().find(|g| g.0 == name).map(|g| g.1.clone()).unwrap_or_default()))}
@@ -443,14 +569,13 @@ fn TodoRows(tab: String) -> impl IntoView {
                 </For>
             </For>
             <Show when=move || data.with(|d| !d.1.is_empty())>
-                <details class="todo-done">
+                <details class="todo-done" open=open_done>
                     <summary>{move || format!("Erledigt ({})", data.with(|d| d.1.len()))}</summary>
                     <For each=move || dated(c, data.with(|d| d.1.clone())) key=row_key let:t>
                         <TodoRow t=t.1 show_list=show_list />
                     </For>
                 </details>
             </Show>
-        </div>
     }
 }
 
@@ -1156,6 +1281,27 @@ pub fn TodoCard() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search() {
+        let t = Todos {
+            lists: vec![TodoList { id: 1, name: "Hof".into(), ..Default::default() }],
+            todos: vec![
+                Todo { id: 1, list_id: 1, title: "Dünger bestellen".into(), farm_ids: vec![7], ..Default::default() },
+                Todo { id: 2, title: "Büro".into(), note: "Rechnung über Straßenbau".into(), done_at: Some(1), ..Default::default() },
+                Todo { id: 3, title: "Zaun".into(), steps: vec![TodoStep { title: "Pfähle".into(), done: false }], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let farm = [FarmObject { id: 7, name: "Hinterm Haus".into(), ..Default::default() }];
+        let ids = |q: &str| found(&t, &farm, q).iter().map(|x| x.id).collect::<Vec<_>>();
+        for q in ["dünger", "DUENGER", "dunger best", "hof hinterm"] {
+            assert_eq!(ids(q), [1], "{q}");
+        }
+        assert_eq!(ids("strassen"), [2]);
+        assert_eq!(ids("pfaehle"), [3]);
+        assert!(ids("dünger zaun").is_empty() && ids("  ").is_empty());
+    }
 
     #[test]
     fn views() {

@@ -197,6 +197,14 @@ async fn seal(c: &mut SqliteConnection, list: i64, me: i64) -> AppResult<()> {
     Ok(())
 }
 
+/// Eine gemeinsame Liste nehmen nur Verwalter den anderen weg
+fn only_admin(me: &CurrentUser) -> AppResult<()> {
+    if !me.admin {
+        return Err(AppError::new(StatusCode::FORBIDDEN, "Gemeinsame Listen löschen oder privat machen dürfen nur Verwalter"));
+    }
+    Ok(())
+}
+
 /// Mindestens eine gemeinsame Liste bleibt: Dorthin kommen Aufgaben ohne Angabe
 async fn keep_shared(c: &mut SqliteConnection, id: i64, message: &str) -> AppResult<()> {
     let others: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM todo_lists WHERE private_to IS NULL AND id <> ?").bind(id).fetch_one(c).await?;
@@ -617,6 +625,7 @@ pub async fn update_list(State(st): State<AppState>, Extension(me): Extension<Cu
     }
     if let Some(p) = i.private.filter(|p| *p != private) {
         if p {
+            only_admin(&me)?;
             keep_shared(&mut tx, id, "Mindestens eine Liste muss gemeinsam bleiben").await?;
             seal(&mut tx, id, me.id).await?;
         }
@@ -630,6 +639,7 @@ pub async fn update_list(State(st): State<AppState>, Extension(me): Extension<Cu
 pub async fn delete_list(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Path(id): Path<i64>) -> AppResult<StatusCode> {
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
     if !check_list(&mut tx, id, me.id).await? {
+        only_admin(&me)?;
         keep_shared(&mut tx, id, "Die letzte gemeinsame Liste lässt sich nicht löschen").await?;
     }
     sqlx::query("DELETE FROM todo_lists WHERE id = ?").bind(id).execute(&mut *tx).await?;
@@ -886,9 +896,16 @@ mod tests {
         // Teilen und wieder privat; eine gemeinsame Liste muss bleiben
         update_list(s(), anna(), Path(list), Json(input(false))).await.unwrap();
         assert_eq!(sees(2).await.todos.len(), 2);
+        // Gemeinsames nehmen nur Verwalter weg; umbenennen darf jeder
+        assert_eq!(update_list(s(), anna(), Path(list), Json(input(true))).await.unwrap_err().status, StatusCode::FORBIDDEN);
+        assert_eq!(delete_list(s(), anna(), Path(list)).await.unwrap_err().status, StatusCode::FORBIDDEN);
+        update_list(s(), anna(), Path(list), Json(input(false))).await.unwrap();
         update_list(s(), chef(), Path(1), Json(input(true))).await.unwrap();
-        assert!(update_list(s(), anna(), Path(list), Json(input(true))).await.is_err());
-        assert!(delete_list(s(), anna(), Path(list)).await.is_err());
+        assert_eq!(update_list(s(), chef(), Path(list), Json(input(true))).await.unwrap_err().status, StatusCode::BAD_REQUEST);
+        assert_eq!(delete_list(s(), chef(), Path(list)).await.unwrap_err().status, StatusCode::BAD_REQUEST);
+        // Eigene private Listen darf jeder löschen
+        let own = create_list(s(), anna(), Json(input(true))).await.unwrap().0;
+        delete_list(s(), anna(), Path(own)).await.unwrap();
         assert_eq!(sees(1).await.lists.len(), 1);
         // Ohne Angabe nie in eine private Liste
         assert_eq!(one(&st, add(&st, "A").await).await.list_id, list);

@@ -102,6 +102,8 @@ pub struct Ctx {
     /// Bei `dashboard`: der Bereich „Aufgaben“ mit dieser Ansicht – eine aus [`TODO_TABS`],
     /// `liste/<id>` oder `board/<id>`; leer = nicht offen
     pub todo_tab: RwSignal<String>,
+    /// Suchtext im Bereich „Aufgaben“
+    pub todo_query: RwSignal<String>,
     /// Aufgabe, die gerade im Bearbeiten-Dialog offen ist
     pub todo: RwSignal<Option<i64>>,
     /// Reiter im Bereich „Betrieb“: [`FARM_TABS`] (leer = Übersicht)
@@ -182,6 +184,7 @@ impl Ctx {
             farm_dashboard: RwSignal::new(false),
             trash: RwSignal::new(false),
             todo_tab: RwSignal::new(String::new()),
+            todo_query: RwSignal::new(String::new()),
             todo: RwSignal::new(None),
             farm_tab: RwSignal::new(String::new()),
             hit: RwSignal::new(None),
@@ -244,6 +247,7 @@ impl Ctx {
         self.farm_dashboard.set(false);
         self.trash.set(false);
         self.todo_tab.set(tab.to_string());
+        self.todo_query.set(String::new());
         self.dashboard.set(true);
     }
 

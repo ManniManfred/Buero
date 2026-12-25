@@ -1074,6 +1074,8 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 .todo-meta > span { display: inline-flex; align-items: center; gap: 3px; }
 .todo-meta .chip { max-width: 200px; padding: 0 7px; }
 .todo-date { color: var(--accent); }
+.todo-search { flex: none; max-width: 860px; width: 100%; }
+.todo-hits { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; }
 .todo-private { margin-left: 6px; color: var(--muted); }
 .todo-date.late { color: var(--danger); font-weight: 600; }
 .todo-star.on { color: #d97706; }

@@ -363,7 +363,8 @@ fn Main() -> impl IntoView {
         let typing = matches!(tag.as_str(), "INPUT" | "TEXTAREA" | "SELECT");
         if ev.key() == "/" && !typing {
             ev.prevent_default();
-            if let Some(el) = document().get_element_by_id("search") {
+            // Im Bereich „Aufgaben“ deren Suche
+            if let Some(el) = document().get_element_by_id("todo-search").or_else(|| document().get_element_by_id("search")) {
                 if let Ok(i) = wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlInputElement>(el) {
                     let _ = i.focus();
                     i.select();

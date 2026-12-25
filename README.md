@@ -251,7 +251,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   beim Zuständigen bzw. ohne Zuständigen bei allen. Listen, Aufgaben und Stern sind gemeinsam,
   außer in **privaten Listen** (Häkchen beim Anlegen oder „Privat machen“ im Menü der Liste): Die
   sieht nur, wem sie gehören, auch Verwalter nicht; sie stehen aber in jeder Datensicherung und werden mit dem Benutzer gelöscht.
-  Mindestens eine Liste bleibt gemeinsam. Geladen werden alle offenen und die letzten 500 erledigten Aufgaben.
+  Mindestens eine Liste bleibt gemeinsam; gemeinsame Listen löschen oder privat machen dürfen nur Verwalter.
+  Die **Suche** über den Aufgaben (Taste `/`) findet Wörter in Titel, Notiz, Teilschritten, Liste, Zuständigem und
+  Verknüpftem; passen Aufgaben zu einer Dokumentsuche, steht das über deren Treffern. Geladen werden alle offenen und die letzten 500 erledigten Aufgaben.
 - **Benutzer** (Einstellungen → Benutzer): Zugänge mit Namen und eigenem Passwort, dazu
   bleibt die **Hauptanmeldung** ohne Namen mit `BUERO_PASSWORD` bestehen. **Verwalter** –
   immer auch die Hauptanmeldung – sehen alles und dürfen außerdem Benutzer, Erscheinungsbild,

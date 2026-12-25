@@ -18,6 +18,7 @@ pub fn Results() -> impl IntoView {
     };
     view! {
         <div class="results" id="results" tabindex="0" on:keydown=move |ev| on_key(c, &ev)>
+            <crate::components::todos::TodoHits />
             <Show when=move || !c.results.with(|r| r.is_empty())
                 fallback=move || view! {
                     <div class="empty">
