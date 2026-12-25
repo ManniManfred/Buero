@@ -333,7 +333,11 @@ fn Main() -> impl IntoView {
                 }
             }
         } else if ev.key() == "Escape" && !crate::dialog::is_open() {
-            c.selected.set(None);
+            if c.todo.get_untracked().is_some() {
+                c.todo.set(None);
+            } else {
+                c.selected.set(None);
+            }
         }
     });
 
@@ -351,7 +355,9 @@ fn Main() -> impl IntoView {
                 <crate::components::farm_io::HitNotice />
                 <crate::components::onedrive::BackupNotice />
                 <Show when=move || !c.dashboard.get()
-                    fallback=move || if c.trash.get() {
+                    fallback=move || if c.todo_tab.with(|t| !t.is_empty()) {
+                        view! { <crate::components::todos::TodoView /> }.into_any()
+                    } else if c.trash.get() {
                         view! { <crate::components::trash::TrashView /> }.into_any()
                     } else if c.farm_dashboard.get() {
                         view! { <crate::components::farm_dashboard::FarmDashboardView /> }.into_any()
@@ -376,6 +382,7 @@ fn Main() -> impl IntoView {
         <Show when=move || c.scan.get()>
             <components::scan::Scanner />
         </Show>
+        {move || c.todo.get().map(|id| view! { <components::todos::TodoDialog id=id /> })}
         {move || c.share_target.get().map(|t| view! { <components::share::ShareDialog target=t /> })}
         {move || c.office_doc.get().map(|id| {
             let title = c.results.with_untracked(|r| r.iter().find(|d| d.id == id).map(|d| d.title.clone()))

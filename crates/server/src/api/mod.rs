@@ -36,6 +36,7 @@ mod onedrive;
 mod shares;
 mod sync;
 mod tags;
+mod todos;
 pub(crate) mod trash;
 mod uploads;
 
@@ -87,6 +88,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/farm/export-link/{kind}", post(farm_io::export_link))
         .route("/api/farm/{id}", axum::routing::patch(farm::update).delete(farm::delete))
         .route("/api/tags/{id}", axum::routing::patch(tags::update).delete(tags::delete))
+        // Aufgaben (To-dos); /api/tasks sind die Hintergrundaufgaben des Servers
+        .route("/api/todos", get(todos::list).post(todos::create))
+        .route("/api/todos/{id}", axum::routing::patch(todos::update).delete(todos::delete))
+        .route("/api/todos/{id}/move", post(todos::move_to))
+        .route("/api/todo-lists", post(todos::create_list))
+        .route("/api/todo-lists/{id}", axum::routing::patch(todos::update_list).delete(todos::delete_list))
+        .route("/api/todo-lists/{id}/columns", post(todos::create_column))
+        .route("/api/todo-columns/{id}", axum::routing::patch(todos::update_column).delete(todos::delete_column))
         .route("/api/shares", get(shares::list).post(shares::create))
         .route("/api/shares/{id}", axum::routing::delete(shares::delete))
         .route("/api/features", get(office::features))

@@ -7,7 +7,7 @@
 //! Lesezeichen und Neuladen landen an derselben Stelle.
 //!
 //! Aufbau der Adresse (Teile in dieser Reihenfolge, alle optional):
-//! `#/uebersicht`, `#/papierkorb` bzw. `#/betrieb[/schlaege|/tiere|/austausch]` (Bereich Betrieb) · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` ·
+//! `#/uebersicht`, `#/papierkorb`, `#/aufgaben/<ansicht>` (`mein-tag`, `wichtig`, `geplant`, `alle`, `liste/<id>`, `board/<id>`) bzw. `#/betrieb[/schlaege|/tiere|/austausch]` (Bereich Betrieb) · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` · `/aufgabe/<id>` ·
 //! `/text/<id>` · `/office/<id>` · `/craft/<id>` · `/tupfer/<id>` · `/noten/<id>` · `/diashow/<id>` · `/einstellungen` · `/scannen`,
 //! dahinter `?q=…&tags=1,2&bezug=3,4&art=pdf&sort=…&unter=1` (`bezug`: Schläge bzw. Tiere).
 //! Zu `/text/<id>` gehört `ansicht=vorschau` bzw. `ansicht=beides` (Markdown; ohne Angabe nur der Text).
@@ -27,6 +27,8 @@ struct Route {
     farm_dashboard: bool,
     /// Papierkorb statt der Übersicht (nur mit `dashboard`)
     trash: bool,
+    /// Ansicht im Bereich Aufgaben (nur mit `dashboard`; leer = nicht offen)
+    todo_tab: String,
     /// Reiter im Bereich Betrieb (leer = Übersicht)
     farm_tab: String,
     // Liste (in der Übersicht nicht Teil der Adresse)
@@ -40,6 +42,7 @@ struct Route {
     sort: String,
     // Ebenen darüber
     doc: Option<i64>,
+    todo: Option<i64>,
     text: Option<i64>,
     /// Ansicht im Markdown-Editor (nur mit `text`; leer = nur Text)
     text_view: String,
@@ -60,8 +63,10 @@ impl Route {
             dashboard,
             farm_dashboard: dashboard && c.farm_dashboard.get(),
             trash: dashboard && c.trash.get(),
+            todo_tab: if dashboard { c.todo_tab.get() } else { String::new() },
             farm_tab: if dashboard && c.farm_dashboard.get() { c.farm_tab.get() } else { String::new() },
             doc: c.selected.get(),
+            todo: c.todo.get(),
             text: c.text_doc.get(),
             text_view: if c.text_doc.get().is_some() { c.text_view.get() } else { String::new() },
             office: c.office_doc.get(),
@@ -88,7 +93,7 @@ impl Route {
 
     /// Ohne die Ebenen (Detailansicht, Editoren, Einstellungen, Scanner)
     fn base(&self) -> Self {
-        Route { doc: None, text: None, text_view: String::new(), office: None, craft: None, tupfer: None, noten: None, diashow: None, settings: false, scan: false, ..self.clone() }
+        Route { doc: None, todo: None, text: None, text_view: String::new(), office: None, craft: None, tupfer: None, noten: None, diashow: None, settings: false, scan: false, ..self.clone() }
     }
 
     /// `self` entsteht aus `old` nur durch Schließen von Ebenen
@@ -99,6 +104,7 @@ impl Route {
         self != old
             && self.base() == old.base()
             && sub(&self.doc, &old.doc)
+            && sub(&self.todo, &old.todo)
             && sub(&self.text, &old.text)
             && (self.text.is_none() || self.text_view == old.text_view)
             && sub(&self.office, &old.office)
@@ -128,7 +134,7 @@ impl Route {
             h.push_str(&s);
         };
         if self.dashboard {
-            seg(if self.trash { "papierkorb" } else if self.farm_dashboard { "betrieb" } else { "uebersicht" }.into());
+            seg(if !self.todo_tab.is_empty() { format!("aufgaben/{}", self.todo_tab) } else if self.trash { "papierkorb".into() } else if self.farm_dashboard { "betrieb".into() } else { "uebersicht".into() });
             if self.farm_dashboard && !self.farm_tab.is_empty() {
                 seg(self.farm_tab.clone());
             }
@@ -139,6 +145,7 @@ impl Route {
         let ids = [
             ("sammlung", self.collection),
             ("dokument", self.doc),
+            ("aufgabe", self.todo),
             ("text", self.text),
             ("office", self.office),
             ("craft", self.craft),
@@ -208,11 +215,23 @@ impl Route {
                         r.farm_tab = tab.to_string();
                     }
                 }
+                "aufgaben" => {
+                    r.dashboard = true;
+                    r.todo_tab = crate::state::TODO_TABS[0].into();
+                    if let Some(tab) = parts.next_if(|t| crate::state::TODO_TABS.contains(t)) {
+                        r.todo_tab = tab.into();
+                    } else if let Some(view) = parts.next_if(|t| matches!(*t, "liste" | "board")) {
+                        if let Some(id) = parts.next().and_then(|s| s.parse::<i64>().ok()) {
+                            r.todo_tab = format!("{view}/{id}");
+                        }
+                    }
+                }
                 "eingang" => r.unfiled = true,
                 "einstellungen" => r.settings = true,
                 "scannen" => r.scan = true,
                 "sammlung" => r.collection = id(),
                 "dokument" => r.doc = id(),
+                "aufgabe" => r.todo = id(),
                 "text" => r.text = id(),
                 "office" => r.office = id(),
                 "craft" => r.craft = id(),
@@ -240,7 +259,7 @@ impl Route {
         }
         if r.dashboard {
             // Die Übersicht hat keine Liste: Filter in der Adresse gelten nicht
-            r = Route { dashboard: true, farm_dashboard: r.farm_dashboard, trash: r.trash, farm_tab: r.farm_tab.clone(), ..r.base_layers_only() };
+            r = Route { dashboard: true, farm_dashboard: r.farm_dashboard, trash: r.trash, todo_tab: r.todo_tab.clone(), farm_tab: r.farm_tab.clone(), ..r.base_layers_only() };
         }
         if r.text.is_none() {
             r.text_view.clear();
@@ -255,6 +274,7 @@ impl Route {
     fn base_layers_only(&self) -> Self {
         Route {
             doc: self.doc,
+            todo: self.todo,
             text: self.text,
             text_view: self.text_view.clone(),
             office: self.office,
@@ -293,10 +313,12 @@ impl Route {
         if self.dashboard {
             set(c.farm_dashboard, &self.farm_dashboard);
             set(c.trash, &self.trash);
+            set(c.todo_tab, &self.todo_tab);
             set(c.farm_tab, &self.farm_tab);
         }
         set(c.dashboard, &self.dashboard);
         set(c.selected, &self.doc);
+        set(c.todo, &self.todo);
         set(c.text_view, &self.text_view);
         set(c.text_doc, &self.text);
         set(c.office_doc, &self.office);

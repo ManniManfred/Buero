@@ -64,6 +64,7 @@ pub fn DashboardView() -> impl IntoView {
                     <Icon name="history" /><span class="btn-text">"Aktualisieren"</span>
                 </button>
             </div>
+            <crate::components::todos::TodoCard />
             {move || match data.get() {
                 None => view! { <p class="muted">"Lade…"</p> }.into_any(),
                 Some(Err(e)) => view! { <p class="error-text">{e}</p> }.into_any(),

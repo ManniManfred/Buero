@@ -31,6 +31,7 @@ pub mod sidebar;
 pub mod splitter;
 pub mod tasks;
 pub mod titlebar;
+pub mod todos;
 pub mod toolbar;
 pub mod trash;
 pub mod tupfer;

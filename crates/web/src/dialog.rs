@@ -225,12 +225,12 @@ fn DialogView(d: Dialog, sig: RwSignal<Option<Dialog>>) -> impl IntoView {
     let ok_btn = NodeRef::<leptos::html::Button>::new();
     let first_choice = NodeRef::<leptos::html::Button>::new();
     request_animation_frame(move || {
-        if let Some(i) = input.get_untracked() {
+        if let Some(i) = input.try_get_untracked().flatten() {
             let _ = i.focus();
             i.select();
-        } else if let Some(b) = first_choice.get_untracked() {
+        } else if let Some(b) = first_choice.try_get_untracked().flatten() {
             let _ = b.focus();
-        } else if let Some(b) = ok_btn.get_untracked() {
+        } else if let Some(b) = ok_btn.try_get_untracked().flatten() {
             let _ = b.focus();
         }
     });

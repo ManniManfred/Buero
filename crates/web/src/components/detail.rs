@@ -458,6 +458,8 @@ fn DetailBody(
             <TagEditor id=id detail=detail />
             <crate::components::farm::FarmEditor id=id detail=detail />
 
+            <crate::components::todos::TodoSection doc=id />
+
             <crate::components::links::LinksSection id=id title=s.title.clone() />
 
             <div class="field-label">"Infos"</div>

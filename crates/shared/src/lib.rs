@@ -1428,3 +1428,165 @@ pub struct HitFetch {
     #[serde(default)]
     pub apply: bool,
 }
+
+// ---------------------------------------------------------------------------
+// Aufgaben (To-dos) – nicht zu verwechseln mit [`BackgroundTask`]
+// ---------------------------------------------------------------------------
+
+/// Spalte im Board einer Liste. „Erledigt“ ist keine Spalte, sondern folgt aus [`Todo::done_at`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TodoColumn {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TodoList {
+    pub id: i64,
+    pub name: String,
+    pub color: Option<String>,
+    /// Mindestens eine, in Anzeigereihenfolge
+    pub columns: Vec<TodoColumn>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TodoStep {
+    pub title: String,
+    #[serde(default)]
+    pub done: bool,
+}
+
+/// Verknüpftes Dokument einer Aufgabe
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TodoDocument {
+    pub id: i64,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Todo {
+    pub id: i64,
+    pub list_id: i64,
+    /// Spalte im Board (bei erledigten: die, in die sie beim Wiederöffnen zurückkehrt)
+    pub column_id: i64,
+    pub title: String,
+    pub note: String,
+    /// Fällig am `YYYY-MM-DD`
+    pub due: Option<String>,
+    pub starred: bool,
+    /// Tag `YYYY-MM-DD`, für den die Aufgabe in „Mein Tag“ steht
+    pub my_day: Option<String>,
+    pub created_at: i64,
+    pub done_at: Option<i64>,
+    pub steps: Vec<TodoStep>,
+    /// Ohne Dokumente im Papierkorb
+    pub documents: Vec<TodoDocument>,
+    /// Schläge und Tiere
+    pub farm_ids: Vec<i64>,
+}
+
+impl Todo {
+    pub fn is_done(&self) -> bool {
+        self.done_at.is_some()
+    }
+    /// Offen und fällig (heute oder früher)
+    pub fn is_due(&self, today: &str) -> bool {
+        !self.is_done() && self.due.as_deref().is_some_and(|d| d <= today)
+    }
+    /// Gehört in „Mein Tag“: dafür vorgemerkt oder fällig
+    pub fn in_my_day(&self, today: &str) -> bool {
+        self.my_day.as_deref() == Some(today) || self.is_due(today)
+    }
+}
+
+/// `GET /api/todos`: alle Listen, alle offenen und die zuletzt erledigten Aufgaben
+/// (offene in der Reihenfolge ihrer Liste, danach erledigte, neueste zuerst)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Todos {
+    pub lists: Vec<TodoList>,
+    pub todos: Vec<Todo>,
+}
+
+/// Aufgabe anlegen (`POST /api/todos`); sie kommt an den Anfang der Liste
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TodoInput {
+    pub title: String,
+    /// Ohne Angabe die erste Liste
+    #[serde(default)]
+    pub list_id: Option<i64>,
+    /// Ohne Angabe die erste Spalte
+    #[serde(default)]
+    pub column_id: Option<i64>,
+    #[serde(default)]
+    pub due: Option<String>,
+    #[serde(default)]
+    pub starred: bool,
+    #[serde(default)]
+    pub my_day: Option<String>,
+    #[serde(default)]
+    pub document_ids: Vec<i64>,
+    #[serde(default)]
+    pub farm_ids: Vec<i64>,
+}
+
+/// Aufgabe ändern (`PATCH /api/todos/{id}`); nur angegebene Felder
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TodoUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// In eine andere Liste (dort in die erste Spalte)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_id: Option<i64>,
+    /// Leer = kein Datum
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starred: Option<bool>,
+    /// Leer = aus „Mein Tag“ nehmen
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub my_day: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<bool>,
+    /// Ersetzt alle Teilschritte
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<TodoStep>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_documents: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_documents: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_farm: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_farm: Vec<i64>,
+}
+
+/// Karte im Board verschieben (`POST /api/todos/{id}/move`); öffnet erledigte wieder
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TodoMove {
+    pub column_id: i64,
+    /// Vor diese Aufgabe derselben Liste; ohne Angabe ans Ende
+    #[serde(default)]
+    pub before: Option<i64>,
+}
+
+/// Liste anlegen oder ändern (`/api/todo-lists`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TodoListInput {
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Leer = keine Farbe
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+/// Spalte anlegen (`POST /api/todo-lists/{id}/columns`) oder ändern (`PATCH /api/todo-columns/{id}`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TodoColumnInput {
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Neue Stelle in der Reihenfolge (ab 0)
+    #[serde(default)]
+    pub index: Option<usize>,
+}

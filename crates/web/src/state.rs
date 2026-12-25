@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::{Collection, DocumentSummary, FarmObject, Features, ListResponse, Stats, Tag};
+use shared::{Collection, DocumentSummary, FarmObject, Features, ListResponse, Stats, Tag, Todos};
 
 use crate::api::Api;
 
@@ -46,6 +46,9 @@ pub const HIT_DISMISSED_KEY: &str = "buero.hit_dismissed";
 /// Reiter im Bereich „Betrieb“ (Teil der Adresse `#/betrieb/<reiter>`)
 pub const FARM_TABS: [&str; 3] = ["schlaege", "tiere", "austausch"];
 
+/// Feste Ansichten im Bereich „Aufgaben“ (Teil der Adresse `#/aufgaben/<ansicht>`)
+pub const TODO_TABS: [&str; 4] = ["mein-tag", "wichtig", "geplant", "alle"];
+
 #[derive(Clone, Copy)]
 pub struct Ctx {
     pub api: Api,
@@ -54,6 +57,8 @@ pub struct Ctx {
     /// Landwirtschaft: Schläge und Tiere (auch abgegebene)
     pub farm: RwSignal<Vec<FarmObject>>,
     pub stats: RwSignal<Stats>,
+    /// Aufgaben mit ihren Listen
+    pub todos: RwSignal<Todos>,
 
     pub query: RwSignal<String>,
     pub collection: RwSignal<Option<i64>>,
@@ -90,6 +95,11 @@ pub struct Ctx {
     pub farm_dashboard: RwSignal<bool>,
     /// Bei `dashboard`: der Papierkorb (geht der Betriebs-Übersicht vor)
     pub trash: RwSignal<bool>,
+    /// Bei `dashboard`: der Bereich „Aufgaben“ mit dieser Ansicht – eine aus [`TODO_TABS`],
+    /// `liste/<id>` oder `board/<id>`; leer = nicht offen
+    pub todo_tab: RwSignal<String>,
+    /// Aufgabe, die gerade im Bearbeiten-Dialog offen ist
+    pub todo: RwSignal<Option<i64>>,
     /// Reiter im Bereich „Betrieb“: [`FARM_TABS`] (leer = Übersicht)
     pub farm_tab: RwSignal<String>,
     /// HI-Tier-Zugang samt Stand des täglichen Abrufs (nur bei eingeschaltetem Betrieb)
@@ -139,6 +149,7 @@ impl Ctx {
             tags: RwSignal::new(Vec::new()),
             farm: RwSignal::new(Vec::new()),
             stats: RwSignal::new(Stats::default()),
+            todos: RwSignal::new(Todos::default()),
             query: RwSignal::new(String::new()),
             collection: RwSignal::new(None),
             include_sub: RwSignal::new(false),
@@ -164,6 +175,8 @@ impl Ctx {
             dashboard: RwSignal::new(false),
             farm_dashboard: RwSignal::new(false),
             trash: RwSignal::new(false),
+            todo_tab: RwSignal::new(String::new()),
+            todo: RwSignal::new(None),
             farm_tab: RwSignal::new(String::new()),
             hit: RwSignal::new(None),
             update: RwSignal::new(None),
@@ -206,6 +219,7 @@ impl Ctx {
         self.show_settings.set(false);
         self.farm_tab.set(tab.to_string());
         self.trash.set(false);
+        self.todo_tab.set(String::new());
         self.farm_dashboard.set(true);
         self.dashboard.set(true);
     }
@@ -214,8 +228,26 @@ impl Ctx {
     pub fn open_trash(&self) {
         self.selected.set(None);
         self.farm_dashboard.set(false);
+        self.todo_tab.set(String::new());
         self.trash.set(true);
         self.dashboard.set(true);
+    }
+
+    /// Bereich „Aufgaben“ mit einer Ansicht öffnen (siehe `todo_tab`)
+    pub fn open_todos(&self, tab: &str) {
+        self.farm_dashboard.set(false);
+        self.trash.set(false);
+        self.todo_tab.set(tab.to_string());
+        self.dashboard.set(true);
+    }
+
+    /// Aufgaben neu laden
+    pub async fn load_todos(&self) {
+        if let Ok(v) = self.api.get::<Todos>("/api/todos").await {
+            if self.todos.with_untracked(|t| *t != v) {
+                self.todos.set(v);
+            }
+        }
     }
 
     /// Dokumente der Liste vom Anfang des Bereichs bis `id` (einschließlich, in beide Richtungen).
@@ -316,6 +348,7 @@ impl Ctx {
             if c.features.get_untracked().farm {
                 c.load_farm().await;
             }
+            c.load_todos().await;
         });
     }
 

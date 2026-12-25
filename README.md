@@ -215,6 +215,19 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Sammlungen. Nicht gelöscht wird, woran für den Schlüssel unsichtbare Dokumente
   hängen; die Sperre einer Sammlung lässt sich per MCP nicht ändern.
   Die Sammlungsauswahl eines Schlüssels ist ein aufklappbarer Baum mit Suchfeld.
+- **Aufgaben** (Bereich „Aufgaben“ in der Navigation): Listen mit Fälligkeit, Stern,
+  Teilschritten und Notiz. Feste Ansichten: **Mein Tag** (dafür Vorgemerktes – Sonne an
+  der Aufgabe – sowie alles Fällige und Überfällige), Wichtig, Geplant und Alle
+  (`#/aufgaben/mein-tag`, `…/wichtig`, `…/geplant`, `…/alle`, `…/liste/3`).
+  Jede Liste lässt sich auch als **Board** zeigen (`#/aufgaben/board/3`): Karten per
+  Drag & Drop umsortieren und zwischen Spalten verschieben (auf dem Smartphone über „Spalte“ in der
+  geöffneten Aufgabe), eigene Spalten anlegen, umbenennen, umordnen und löschen;
+  „Erledigt“ ist immer die letzte Spalte. Aufgaben lassen sich – freiwillig – mit
+  beliebig vielen **Dokumenten, Schlägen und Tieren verknüpfen**; umgekehrt zeigen die
+  Detailansicht eines Dokuments und das Formular eines Schlags bzw. Tiers ihre Aufgaben
+  und legen dort neue an. Dokumente im Papierkorb sind solange ausgeblendet, bei
+  endgültig Gelöschtem bleibt die Aufgabe ohne Verknüpfung stehen. Die Übersicht zeigt, was
+  heute ansteht. Geladen werden alle offenen und die letzten 500 erledigten Aufgaben.
 - **Datensicherung**: Backup als tar-Archiv herunterladen und wieder einspielen,
   direkt in der Oberfläche; auf Wunsch automatisch täglich oder wöchentlich nach
   **OneDrive** (siehe [Sicherung nach OneDrive](#sicherung-nach-onedrive)).
@@ -968,6 +981,9 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `GET/POST` | `/api/collections` · `PATCH/DELETE /api/collections/{id}` | Sammlungen (mit `parent_id`) |
 | `GET` | `/api/sync?since=` | Alle Dokumente und Sammlungen in Kurzform für den Sync-Ordner → `{ "state", "unchanged", "collections", "documents" }`; mit `since` = letzter `state` nur dann Listen, wenn sich etwas geändert hat |
 | `GET/POST` | `/api/tags` · `PATCH/DELETE /api/tags/{id}` | Tags |
+| `GET/POST` | `/api/todos` · `PATCH/DELETE /api/todos/{id}` | Aufgaben samt Listen · anlegen, ändern, löschen |
+| `POST` | `/api/todos/{id}/move` | Karte im Board verschieben: `{ "column_id", "before" }` (vor diese Aufgabe, sonst ans Ende) |
+| `POST` | `/api/todo-lists` · `PATCH/DELETE /api/todo-lists/{id}` · `POST /api/todo-lists/{id}/columns` · `PATCH/DELETE /api/todo-columns/{id}` | Aufgabenlisten · Board-Spalten |
 | `GET` | `/api/stats` | Anzahl, Größe, offene Verarbeitung |
 | `GET/POST` | `/api/shares[?document_id=&collection_id=]` · `DELETE /api/shares/{id}` | Freigabelinks |
 | `GET` | `/api/features` · `/api/office/config/{id}` | Aktive Zusatzfunktionen (mit Versionen der Craft-Editoren) · Euro-Office-Editor-Konfiguration |

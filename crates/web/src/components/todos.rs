@@ -1,0 +1,1069 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Manfred Roßkamp
+
+//! Aufgaben: Bereich mit festen Ansichten („Mein Tag“, …), eigenen Listen und
+//! Board, Bearbeiten-Dialog sowie die Abschnitte bei Dokumenten, Schlägen und
+//! Tieren. (`tasks.rs` zeigt dagegen die Hintergrundaufgaben des Servers.)
+
+use std::sync::{Arc, Mutex};
+
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use serde::Serialize;
+use shared::{
+    FarmObject, ListResponse, Todo, TodoColumnInput, TodoInput, TodoList, TodoListInput, TodoMove, TodoStep, TodoUpdate, Todos,
+};
+use wasm_bindgen::JsCast;
+
+use crate::components::farm::{self, Pick};
+use crate::dialog::{self, choice};
+use crate::icons::Icon;
+use crate::state::{ctx, Ctx};
+use crate::util::{format_date, format_ts};
+
+/// So viele erledigte Karten zeigt das Board
+const BOARD_DONE: usize = 20;
+/// So viele Aufgaben zeigt die Karte in der Übersicht
+const CARD_LIMIT: usize = 8;
+
+/// localStorage: zuletzt gewählte Darstellung der Listen (`board` oder leer)
+const VIEW_KEY: &str = "buero.todo_view";
+
+/// Heute plus `days` Tage als `YYYY-MM-DD` (Ortszeit)
+fn day(days: i32) -> String {
+    let d = js_sys::Date::new_0();
+    d.set_date((d.get_date() as i32 + days) as u32);
+    format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
+}
+
+fn today() -> String {
+    day(0)
+}
+
+// ---------------------------------------------------------------------------
+// Server
+// ---------------------------------------------------------------------------
+
+/// Änderung senden und Aufgaben neu laden; Fehler werden gemeldet
+async fn call<B: Serialize>(c: Ctx, method: &str, path: &str, body: Option<&B>) -> bool {
+    let r = c.api.send_empty(method, path, body).await;
+    c.load_todos().await;
+    match r {
+        Ok(()) => true,
+        Err(e) => {
+            c.notify(e, true);
+            false
+        }
+    }
+}
+
+/// Anlegen: Nummer des neuen Eintrags
+async fn post<B: Serialize>(c: Ctx, path: &str, body: &B) -> Option<i64> {
+    match c.api.send::<_, i64>("POST", path, body).await {
+        Ok(id) => {
+            c.load_todos().await;
+            Some(id)
+        }
+        Err(e) => {
+            c.notify(e, true);
+            None
+        }
+    }
+}
+
+fn change(c: Ctx, id: i64, u: TodoUpdate) {
+    spawn_local(async move {
+        call(c, "PATCH", &format!("/api/todos/{id}"), Some(&u)).await;
+    });
+}
+
+fn move_to(c: Ctx, id: i64, m: TodoMove) {
+    spawn_local(async move {
+        call(c, "POST", &format!("/api/todos/{id}/move"), Some(&m)).await;
+    });
+}
+
+/// Liste mit der zuletzt gewählten Darstellung öffnen
+fn open_list(c: Ctx, id: i64) {
+    let view = if crate::api::load(VIEW_KEY).as_deref() == Some("board") { "board" } else { "liste" };
+    c.open_todos(&format!("{view}/{id}"));
+}
+
+fn create_list(c: Ctx) {
+    spawn_local(async move {
+        let Some(name) = dialog::prompt("Neue Aufgabenliste", "").placeholder("Name, z. B. Hof").ok("Anlegen").ask_text().await else { return };
+        if let Some(id) = post(c, "/api/todo-lists", &TodoListInput { name: Some(name), color: None }).await {
+            open_list(c, id);
+        }
+    });
+}
+
+fn list_menu(c: Ctx, l: TodoList) {
+    spawn_local(async move {
+        let mut choices = vec![choice("rename", "Umbenennen", "pencil"), choice("color", "Farbe", "tag")];
+        if c.todos.with_untracked(|t| t.lists.len() > 1) {
+            let mut d = choice("delete", "Löschen", "trash");
+            d.danger = true;
+            choices.push(d);
+        }
+        let Some(a) = dialog::menu(l.name.clone(), choices).ask().await else { return };
+        let path = format!("/api/todo-lists/{}", l.id);
+        match a.value.as_str() {
+            "rename" => {
+                let Some(name) = dialog::prompt("Liste umbenennen", "").value(l.name).ok("Umbenennen").ask_text().await else { return };
+                call(c, "PATCH", &path, Some(&TodoListInput { name: Some(name), color: None })).await;
+            }
+            "color" => {
+                let d = dialog::confirm(format!("Farbe für „{}“", l.name), "").colors().value(l.color.unwrap_or_default()).ok("Übernehmen");
+                let Some(a) = d.ask().await else { return };
+                call(c, "PATCH", &path, Some(&TodoListInput { name: None, color: Some(a.value) })).await;
+            }
+            "delete" => {
+                let d = dialog::confirm(
+                    format!("Liste „{}“ löschen?", l.name),
+                    "Alle Aufgaben der Liste werden mitgelöscht, auch die erledigten. Verknüpfte Dokumente, Schläge und Tiere bleiben erhalten.",
+                );
+                if d.ok("Löschen").danger().ask_ok().await && call::<()>(c, "DELETE", &path, None).await {
+                    c.open_todos("alle");
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
+fn create_column(c: Ctx, list: i64) {
+    spawn_local(async move {
+        let Some(name) = dialog::prompt("Neue Spalte", "").placeholder("Name, z. B. Wartet").ok("Anlegen").ask_text().await else { return };
+        post(c, &format!("/api/todo-lists/{list}/columns"), &TodoColumnInput { name: Some(name), index: None }).await;
+    });
+}
+
+/// Menü einer Spalte; `index` ist ihre Stelle, `count` die Zahl der Spalten
+fn column_menu(c: Ctx, id: i64, name: String, index: usize, count: usize) {
+    spawn_local(async move {
+        let mut choices = vec![choice("rename", "Umbenennen", "pencil")];
+        if index > 0 {
+            choices.push(choice("left", "Nach links", "exchange"));
+        }
+        if index + 1 < count {
+            choices.push(choice("right", "Nach rechts", "exchange"));
+        }
+        if count > 1 {
+            let mut d = choice("delete", "Löschen", "trash");
+            d.danger = true;
+            choices.push(d);
+        }
+        let Some(a) = dialog::menu(format!("Spalte „{name}“"), choices).ask().await else { return };
+        let path = format!("/api/todo-columns/{id}");
+        let input = match a.value.as_str() {
+            "rename" => {
+                let Some(n) = dialog::prompt("Spalte umbenennen", "").value(name).ok("Umbenennen").ask_text().await else { return };
+                TodoColumnInput { name: Some(n), index: None }
+            }
+            "left" => TodoColumnInput { name: None, index: Some(index - 1) },
+            "right" => TodoColumnInput { name: None, index: Some(index + 1) },
+            "delete" => {
+                let d = dialog::confirm(format!("Spalte „{name}“ löschen?"), "Ihre Aufgaben bleiben erhalten und rücken in die erste Spalte.");
+                if d.ok("Löschen").danger().ask_ok().await {
+                    call::<()>(c, "DELETE", &path, None).await;
+                }
+                return;
+            }
+            _ => return,
+        };
+        call(c, "PATCH", &path, Some(&input)).await;
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Ansichten
+// ---------------------------------------------------------------------------
+
+/// `liste/3` bzw. `board/3` -> 3
+fn list_of_tab(tab: &str) -> Option<i64> {
+    tab.split_once('/').and_then(|(_, id)| id.parse().ok())
+}
+
+/// Offene Aufgaben einer Ansicht in Gruppen (Überschrift, Aufgaben) und die erledigten
+fn grouped(t: &Todos, tab: &str, today: &str, tomorrow: &str) -> (Vec<(String, Vec<Todo>)>, Vec<Todo>) {
+    let list = list_of_tab(tab);
+    let shown = |x: &&Todo| match tab {
+        "mein-tag" => x.in_my_day(today),
+        "wichtig" => x.starred,
+        "geplant" => x.due.is_some(),
+        "alle" => true,
+        _ => Some(x.list_id) == list,
+    };
+    let (done, mut open): (Vec<Todo>, Vec<Todo>) = t.todos.iter().filter(shown).cloned().partition(Todo::is_done);
+    let groups = match tab {
+        "geplant" => {
+            open.sort_by(|a, b| a.due.cmp(&b.due));
+            let of = |x: &Todo| match x.due.as_deref().unwrap_or_default() {
+                d if d < today => 0,
+                d if d == today => 1,
+                d if d == tomorrow => 2,
+                _ => 3,
+            };
+            ["Überfällig", "Heute", "Morgen", "Später"]
+                .iter()
+                .enumerate()
+                .map(|(n, name)| (name.to_string(), open.iter().filter(|x| of(x) == n).cloned().collect()))
+                .collect()
+        }
+        "alle" => t.lists.iter().map(|l| (l.name.clone(), open.iter().filter(|x| x.list_id == l.id).cloned().collect())).collect(),
+        _ => vec![(String::new(), open)],
+    };
+    (groups.into_iter().filter(|(_, v): &(String, Vec<Todo>)| !v.is_empty()).collect(), done)
+}
+
+/// Schlüssel für `<For>`: Zeilen nur neu aufbauen, wenn sich etwas an der Aufgabe ändert
+fn row_key(t: &Todo) -> String {
+    format!("{t:?}")
+}
+
+#[component]
+pub fn TodoNav() -> impl IntoView {
+    let c = ctx();
+    let active = move |tab: &str| c.dashboard.get() && c.todo_tab.with(|t| t == tab);
+    let open = move || c.dashboard.get() && c.todo_tab.with(|t| !t.is_empty());
+    let due = move || c.todos.with(|t| { let d = today(); t.todos.iter().filter(|x| x.is_due(&d)).count() });
+    view! {
+        <div class="nav-item" on:click=move |_| c.open_todos("mein-tag") title="Aufgaben, Listen und Board">
+            <span class="label"><Icon name="todo" />"Aufgaben"</span>
+            <Show when=move || { due() > 0 }>
+                <span class="count todo-due" title="Heute fällig oder überfällig">{due}</span>
+            </Show>
+        </div>
+        <Show when=open>
+            {[("mein-tag", "Mein Tag", "sun"), ("wichtig", "Wichtig", "star"), ("geplant", "Geplant", "calendar"), ("alle", "Alle", "layers")]
+                .into_iter().map(|(tab, label, icon)| view! {
+                    <div class="nav-item small sub" class:active=move || active(tab) on:click=move |_| c.open_todos(tab)>
+                        <span class="label"><Icon name=icon />{label}</span>
+                        <span class="count">{move || c.todos.with(|t| {
+                            let n = grouped(t, tab, &today(), "").0.iter().map(|g| g.1.len()).sum::<usize>();
+                            (n > 0).then_some(n)
+                        })}</span>
+                    </div>
+                }).collect_view()}
+            {move || c.todos.with(|t| t.lists.clone()).into_iter().map(|l| {
+                let id = l.id;
+                view! {
+                    <div class="nav-item small sub" on:click=move |_| open_list(c, id)
+                        class:active=move || c.dashboard.get() && c.todo_tab.with(|t| list_of_tab(t) == Some(id))>
+                        <span class="label ellipsis"><ListDot color=l.color.clone() />{l.name.clone()}</span>
+                        <span class="count">{move || c.todos.with(|t| {
+                            let n = t.todos.iter().filter(|x| x.list_id == id && !x.is_done()).count();
+                            (n > 0).then_some(n)
+                        })}</span>
+                    </div>
+                }
+            }).collect_view()}
+            <div class="nav-item small sub muted" on:click=move |_| create_list(c)>
+                <span class="label"><Icon name="plus" />"Neue Liste"</span>
+            </div>
+        </Show>
+    }
+}
+
+#[component]
+fn ListDot(color: Option<String>) -> impl IntoView {
+    view! { <span class="todo-list-dot"><span class="dot" style=format!("background: {}", color.unwrap_or_else(|| "var(--muted)".into()))></span></span> }
+}
+
+#[component]
+pub fn TodoView() -> impl IntoView {
+    let c = ctx();
+    spawn_local(async move { c.load_todos().await });
+    let tab = Memo::new(move |_| c.todo_tab.get());
+    let list = Memo::new(move |_| {
+        let id = list_of_tab(&tab.get())?;
+        c.todos.with(|t| t.lists.iter().find(|l| l.id == id).cloned())
+    });
+    let title = move || match tab.get().as_str() {
+        "mein-tag" => "Mein Tag".to_string(),
+        "wichtig" => "Wichtig".into(),
+        "geplant" => "Geplant".into(),
+        "alle" => "Alle Aufgaben".into(),
+        _ => list.get().map(|l| l.name).unwrap_or_else(|| "Aufgaben".into()),
+    };
+    let is_board = move || tab.with(|t| t.starts_with("board/"));
+    let show = move |view: &'static str| {
+        crate::api::save(VIEW_KEY, (view == "board").then_some(view));
+        if let Some(id) = list_of_tab(&tab.get_untracked()) {
+            c.todo_tab.set(format!("{view}/{id}"));
+        }
+    };
+    view! {
+        <div class="dashboard todo-view">
+            <div class="dashboard-head">
+                <button class="icon mobile-only" title="Listen" aria-label="Listen" on:click=move |_| c.sidebar_open.set(true)>
+                    <Icon name="menu" />
+                </button>
+                <h2 class="ellipsis">{title}</h2>
+                {move || list.get().map(|l| view! {
+                    <div class="todo-head-actions">
+                        <div class="segmented">
+                            <button type="button" class:active=move || !is_board() on:click=move |_| show("liste")>
+                                <Icon name="list" /><span class="btn-text">"Liste"</span></button>
+                            <button type="button" class:active=is_board on:click=move |_| show("board")>
+                                <Icon name="board" /><span class="btn-text">"Board"</span></button>
+                        </div>
+                        <button class="icon" title="Liste bearbeiten" aria-label="Liste bearbeiten"
+                            on:click=move |_| list_menu(c, l.clone())><Icon name="more" /></button>
+                    </div>
+                })}
+            </div>
+            {move || {
+                let t = tab.get();
+                match list_of_tab(&t) {
+                    Some(id) if t.starts_with("board/") => view! { <Board list=id /> }.into_any(),
+                    _ => view! { <TodoRows tab=t /> }.into_any(),
+                }
+            }}
+        </div>
+    }
+}
+
+/// Eingabefeld: Enter legt an und bleibt für die nächste Aufgabe stehen
+#[component]
+fn QuickAdd(placeholder: &'static str, #[prop(into)] input: Callback<String, TodoInput>) -> impl IntoView {
+    let c = ctx();
+    let text = RwSignal::new(String::new());
+    let add = move || {
+        let title = text.get_untracked().trim().to_string();
+        if title.is_empty() {
+            return;
+        }
+        text.set(String::new());
+        let body = input.run(title.clone());
+        spawn_local(async move {
+            if post(c, "/api/todos", &body).await.is_none() {
+                // Nicht verlieren, was getippt wurde
+                let _ = text.try_update(|t| if t.is_empty() { *t = title });
+            }
+        });
+    };
+    view! {
+        <div class="todo-add">
+            <button type="button" class="icon" title="Aufgabe anlegen" aria-label="Aufgabe anlegen" on:click=move |_| add()><Icon name="plus" class="sm" /></button>
+            <input type="text" placeholder=placeholder enterkeyhint="done" prop:value=move || text.get()
+                on:input=move |ev| text.set(event_target_value(&ev))
+                on:keydown=move |ev| if ev.key() == "Enter" {
+                    // Liegt auch in Formularen (Schlag, Tier)
+                    ev.prevent_default();
+                    add();
+                } />
+        </div>
+    }
+}
+
+#[component]
+fn TodoRows(tab: String) -> impl IntoView {
+    let c = ctx();
+    let list = list_of_tab(&tab);
+    let show_list = !matches!(list, Some(_)) && tab != "alle";
+    let empty = match tab.as_str() {
+        "mein-tag" => "Für heute steht nichts an. Mit der Sonne an einer Aufgabe kommt sie in „Mein Tag“; Fälliges erscheint von selbst.",
+        "wichtig" => "Keine wichtigen Aufgaben. Der Stern an einer Aufgabe markiert sie.",
+        "geplant" => "Keine Aufgaben mit Fälligkeitsdatum.",
+        _ => "Keine offenen Aufgaben.",
+    };
+    let t1 = tab.clone();
+    let add = move |title: String| TodoInput {
+        title,
+        list_id: list,
+        starred: t1 == "wichtig",
+        my_day: (t1 == "mein-tag").then(today),
+        due: (t1 == "geplant").then(today),
+        ..Default::default()
+    };
+    let placeholder = if tab == "geplant" { "Aufgabe für heute hinzufügen" } else { "Aufgabe hinzufügen" };
+    let data = Memo::new(move |_| c.todos.with(|t| grouped(t, &tab, &today(), &day(1))));
+    let names = Memo::new(move |_| data.with(|d| d.0.iter().map(|g| g.0.clone()).collect::<Vec<_>>()));
+    view! {
+        <div class="todo-list">
+            <QuickAdd placeholder=placeholder input=add />
+            <Show when=move || names.with(Vec::is_empty)>
+                <p class="muted small">{empty}</p>
+            </Show>
+            <For each=move || names.get() key=|n| n.clone() let:name>
+                {(!name.is_empty()).then(|| view! { <div class="todo-group">{name.clone()}</div> })}
+                <For each={let name = name.clone(); move || data.with(|d| d.0.iter().find(|g| g.0 == name).map(|g| g.1.clone()).unwrap_or_default())}
+                    key=row_key let:t>
+                    <TodoRow t=t show_list=show_list />
+                </For>
+            </For>
+            <Show when=move || data.with(|d| !d.1.is_empty())>
+                <details class="todo-done">
+                    <summary>{move || format!("Erledigt ({})", data.with(|d| d.1.len()))}</summary>
+                    <For each=move || data.with(|d| d.1.clone()) key=row_key let:t>
+                        <TodoRow t=t show_list=show_list />
+                    </For>
+                </details>
+            </Show>
+        </div>
+    }
+}
+
+#[component]
+fn DoneBox(id: i64, done: bool) -> impl IntoView {
+    let c = ctx();
+    let label = if done { "Wieder öffnen" } else { "Erledigt" };
+    view! {
+        <input type="checkbox" class="todo-check" title=label aria-label=label prop:checked=done
+            on:click=|ev| ev.stop_propagation()
+            on:change=move |ev| change(c, id, TodoUpdate { done: Some(event_target_checked(&ev)), ..Default::default() }) />
+    }
+}
+
+/// Fälligkeit, Teilschritte und Verknüpfungen einer Aufgabe in einer Zeile
+#[component]
+fn Meta(t: Todo, #[prop(optional)] list: Option<String>) -> impl IntoView {
+    let c = ctx();
+    let steps = (!t.steps.is_empty()).then(|| format!("{}/{}", t.steps.iter().filter(|s| s.done).count(), t.steps.len()));
+    let has_note = !t.note.trim().is_empty();
+    let due = t.due.clone().map(|d| (d.clone(), t.is_due(&today()) && d < today()));
+    let farm_ids = t.farm_ids.clone();
+    view! {
+        <div class="todo-meta">
+            {list.map(|l| view! { <span class="muted">{l}</span> })}
+            {due.map(|(d, late)| view! {
+                <span class="todo-date" class:late=late title="Fällig"><Icon name="calendar" class="sm" />{due_label(&d, &today(), &day(1))}</span>
+            })}
+            {steps.map(|s| view! { <span class="muted" title="Teilschritte"><Icon name="check" class="sm" />{s}</span> })}
+            {has_note.then(|| view! { <span class="muted" title="Mit Notiz"><Icon name="text" class="sm" /></span> })}
+            {t.documents.iter().map(|d| {
+                let id = d.id;
+                view! {
+                    <span class="chip" title="Dokument anzeigen" on:click=move |ev| { ev.stop_propagation(); c.selected.set(Some(id)); }>
+                        <Icon name="text" class="sm" /><span class="ellipsis">{d.title.clone()}</span>
+                    </span>
+                }
+            }).collect_view()}
+            {move || farm_objects(c, &farm_ids).into_iter().map(|o| view! {
+                <span class="chip farm"><Icon name=farm::icon(&o.kind) class="sm" /><span class="ellipsis">{farm_label(&o)}</span></span>
+            }).collect_view()}
+        </div>
+    }
+}
+
+/// Verknüpfte Schläge und Tiere (nur bei eingeschaltetem Betrieb)
+fn farm_objects(c: Ctx, ids: &[i64]) -> Vec<FarmObject> {
+    if !c.features.with(|f| f.farm) {
+        return Vec::new();
+    }
+    c.farm.with(|v| ids.iter().filter_map(|id| v.iter().find(|o| o.id == *id).cloned()).collect())
+}
+
+/// Name mit Hinweis, wenn der Schlag abgegeben bzw. das Tier abgegangen ist
+fn farm_label(o: &FarmObject) -> String {
+    match (o.archived, o.is_field()) {
+        (false, _) => o.label(),
+        (true, true) => format!("{} (abgegeben)", o.label()),
+        (true, false) => format!("{} (abgegangen)", o.label()),
+    }
+}
+
+fn due_label(d: &str, today: &str, tomorrow: &str) -> String {
+    match d {
+        _ if d == today => "Heute".into(),
+        _ if d == tomorrow => "Morgen".into(),
+        _ => format_date(d),
+    }
+}
+
+#[component]
+fn TodoRow(t: Todo, #[prop(optional)] show_list: bool) -> impl IntoView {
+    let c = ctx();
+    let id = t.id;
+    let (done, starred) = (t.is_done(), t.starred);
+    let in_day = t.my_day.as_deref() == Some(today().as_str());
+    let list = show_list.then(|| c.todos.with_untracked(|v| v.lists.iter().find(|l| l.id == t.list_id).map(|l| l.name.clone()))).flatten();
+    view! {
+        <div class="todo-row" class:done=done on:click=move |_| c.todo.set(Some(id))>
+            <DoneBox id=id done=done />
+            <div class="grow">
+                <div class="todo-title">{t.title.clone()}</div>
+                {match list {
+                    Some(l) => view! { <Meta t=t list=l /> }.into_any(),
+                    None => view! { <Meta t=t /> }.into_any(),
+                }}
+            </div>
+            <DayButton id=id on=in_day />
+            <StarButton id=id on=starred />
+        </div>
+    }
+}
+
+#[component]
+fn StarButton(id: i64, on: bool) -> impl IntoView {
+    let c = ctx();
+    let label = if on { "Nicht mehr wichtig" } else { "Wichtig" };
+    view! {
+        <button type="button" class="icon todo-star" class:on=on title=label aria-label=label on:click=move |ev| {
+            ev.stop_propagation();
+            change(c, id, TodoUpdate { starred: Some(!on), ..Default::default() });
+        }><Icon name="star" /></button>
+    }
+}
+
+#[component]
+fn DayButton(id: i64, on: bool) -> impl IntoView {
+    let c = ctx();
+    let label = if on { "Aus „Mein Tag“ nehmen" } else { "Zu „Mein Tag“" };
+    view! {
+        <button type="button" class="icon todo-star" class:on=on title=label aria-label=label on:click=move |ev| {
+            ev.stop_propagation();
+            change(c, id, TodoUpdate { my_day: Some(if on { String::new() } else { today() }), ..Default::default() });
+        }><Icon name="sun" /></button>
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Board
+// ---------------------------------------------------------------------------
+
+/// Spalte „Erledigt“ (echte Spalten haben Nummern ab 1)
+const DONE: i64 = 0;
+
+/// Ziehen im Board: gezogene Karte und Ziel (Spalte, vor welcher Karte)
+#[derive(Clone, Copy)]
+struct Drag {
+    card: RwSignal<Option<i64>>,
+    target: RwSignal<Option<(i64, Option<i64>)>>,
+}
+
+impl Drag {
+    fn over(&self, column: i64, before: Option<i64>) {
+        if self.target.get_untracked() != Some((column, before)) {
+            self.target.set(Some((column, before)));
+        }
+    }
+    fn end(&self) {
+        self.card.set(None);
+        self.target.set(None);
+    }
+    fn drop(&self, c: Ctx) {
+        if let (Some(id), Some((column, before))) = (self.card.get_untracked(), self.target.get_untracked()) {
+            if column == DONE {
+                change(c, id, TodoUpdate { done: Some(true), ..Default::default() });
+            } else {
+                move_to(c, id, TodoMove { column_id: column, before });
+            }
+        }
+        self.end();
+    }
+}
+
+#[component]
+fn Board(list: i64) -> impl IntoView {
+    let c = ctx();
+    let drag = Drag { card: RwSignal::new(None), target: RwSignal::new(None) };
+    let columns = Memo::new(move |_| {
+        c.todos.with(|t| t.lists.iter().find(|l| l.id == list).map(|l| l.columns.clone()).unwrap_or_default())
+    });
+    view! {
+        <div class="board">
+            {move || {
+                let cols = columns.get();
+                let count = cols.len();
+                cols.into_iter().enumerate().map(|(n, col)| {
+                    let (id, name) = (col.id, col.name.clone());
+                    view! {
+                        <BoardColumn list=list column=id name=col.name drag=drag
+                            on_menu=Callback::new(move |_| column_menu(c, id, name.clone(), n, count)) />
+                    }
+                }).collect_view()
+            }}
+            <BoardColumn list=list column=DONE name="Erledigt".to_string() drag=drag />
+            <button type="button" class="board-new" on:click=move |_| create_column(c, list)><Icon name="plus" class="sm" />"Spalte"</button>
+        </div>
+    }
+}
+
+#[component]
+fn BoardColumn(list: i64, column: i64, name: String, drag: Drag, #[prop(optional)] on_menu: Option<Callback<()>>) -> impl IntoView {
+    let c = ctx();
+    let cards = Memo::new(move |_| {
+        c.todos.with(|t| {
+            let mine = |x: &&Todo| x.list_id == list && if column == DONE { x.is_done() } else { !x.is_done() && x.column_id == column };
+            t.todos.iter().filter(mine).cloned().collect::<Vec<_>>()
+        })
+    });
+    let count = move || cards.with(Vec::len);
+    let targeted = move || drag.target.get().is_some_and(|t| t.0 == column);
+    // Karte nach `id` (für „unterhalb ablegen“)
+    let after = move |id: i64| {
+        cards.with_untracked(|v| v.iter().position(|x| x.id == id).and_then(|i| v.get(i + 1)).map(|x| x.id))
+    };
+    let label = name.clone();
+    view! {
+        <section class="board-col" class:drop=targeted aria-label=label
+            on:dragover=move |ev| if drag.card.get_untracked().is_some() {
+                ev.prevent_default();
+                drag.over(column, None);
+            }
+            on:drop=move |ev| if drag.card.get_untracked().is_some() {
+                ev.prevent_default();
+                drag.drop(c);
+            }>
+            <header>
+                <span class="ellipsis">{name}</span>
+                <span class="count">{count}</span>
+                {on_menu.map(|m| view! {
+                    <button type="button" class="icon" title="Spalte bearbeiten" aria-label="Spalte bearbeiten" on:click=move |_| m.run(())><Icon name="more" class="sm" /></button>
+                })}
+            </header>
+            {(column != DONE).then(|| view! {
+                <QuickAdd placeholder="Aufgabe hinzufügen"
+                    input=move |title| TodoInput { title, list_id: Some(list), column_id: Some(column), ..Default::default() } />
+            })}
+            <div class="board-cards">
+                <For each=move || cards.with(|v| v.iter().take(if column == DONE { BOARD_DONE } else { usize::MAX }).cloned().collect::<Vec<_>>())
+                    key=row_key let:t>
+                    {
+                        let id = t.id;
+                        let done = t.is_done();
+                        let starred = t.starred;
+                        view! {
+                            <article class="board-card" class:done=done draggable="true"
+                                class:dragged=move || drag.card.get() == Some(id)
+                                class:before=move || column != DONE && drag.target.get() == Some((column, Some(id)))
+                                on:click=move |_| c.todo.set(Some(id))
+                                on:dragstart=move |ev| {
+                                    if let Some(dt) = ev.data_transfer() {
+                                        // Firefox zieht nur mit Daten
+                                        let _ = dt.set_data("application/x-buero-todo", &id.to_string());
+                                        dt.set_effect_allowed("move");
+                                    }
+                                    drag.card.set(Some(id));
+                                }
+                                on:dragend=move |_| drag.end()
+                                on:dragover=move |ev| if column != DONE && drag.card.get_untracked().is_some() {
+                                    ev.prevent_default();
+                                    ev.stop_propagation();
+                                    let lower = ev.current_target()
+                                        .and_then(|e| e.dyn_into::<web_sys::Element>().ok())
+                                        .map(|e| e.get_bounding_client_rect())
+                                        .is_some_and(|r| f64::from(ev.client_y()) > r.top() + r.height() / 2.0);
+                                    drag.over(column, if lower { after(id) } else { Some(id) });
+                                }>
+                                <div class="board-card-head">
+                                    <DoneBox id=id done=done />
+                                    <span class="todo-title grow">{t.title.clone()}</span>
+                                    <StarButton id=id on=starred />
+                                </div>
+                                <Meta t=t />
+                            </article>
+                        }
+                    }
+                </For>
+                <Show when=move || column == DONE && { count() > BOARD_DONE }>
+                    <p class="muted small">{move || format!("{} weitere in der Listenansicht", count() - BOARD_DONE)}</p>
+                </Show>
+            </div>
+        </section>
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bearbeiten
+// ---------------------------------------------------------------------------
+
+#[component]
+pub fn TodoDialog(id: i64) -> impl IntoView {
+    let c = ctx();
+    let loaded = RwSignal::new(false);
+    spawn_local(async move {
+        c.load_todos().await;
+        let _ = loaded.try_set(true);
+    });
+    let todo = Memo::new(move |_| c.todos.with(|t| t.todos.iter().find(|x| x.id == id).cloned()));
+    let exists = Memo::new(move |_| todo.with(Option::is_some));
+    let close = move || c.todo.set(None);
+    view! {
+        <div class="modal-bg" on:click=move |_| close()>
+            <div class="card modal todo-dialog" role="dialog" aria-modal="true" aria-label="Aufgabe" on:click=|ev| ev.stop_propagation()>
+                <Show when=move || exists.get() fallback=move || view! {
+                    <div class="dialog-head">
+                        <h3>{move || if loaded.get() { "Diese Aufgabe gibt es nicht mehr." } else { "Lade…" }}</h3>
+                        <button type="button" class="icon" title="Schließen" on:click=move |_| close()><Icon name="x" /></button>
+                    </div>
+                }>
+                    <TodoForm id=id todo=todo />
+                </Show>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+fn TodoForm(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
+    let c = ctx();
+    let get = move || todo.get().unwrap_or_default();
+    let set = move |u: TodoUpdate| change(c, id, u);
+
+    // Titel und Notiz: getippt, aber noch nicht gespeichert. Gespeichert wird beim Verlassen des
+    // Felds – und beim Schließen des Dialogs, auch über „Zurück“ (dann kommt kein `change`).
+    let draft = Arc::new(Mutex::new(TodoUpdate::default()));
+    let flush = {
+        let draft = draft.clone();
+        move || {
+            let u = std::mem::take(&mut *draft.lock().unwrap());
+            if u != TodoUpdate::default() {
+                change(c, id, u);
+            }
+        }
+    };
+    on_cleanup(flush.clone());
+    let (draft_title, draft_note) = (draft.clone(), draft);
+    let (flush_title, flush_note) = (flush.clone(), flush);
+
+    let title = Memo::new(move |_| get().title);
+    let note = Memo::new(move |_| get().note);
+    let due = Memo::new(move |_| get().due.unwrap_or_default());
+    let done = Memo::new(move |_| get().is_done());
+    let starred = Memo::new(move |_| get().starred);
+    let in_day = Memo::new(move |_| get().my_day.as_deref() == Some(today().as_str()));
+    let place = Memo::new(move |_| { let t = get(); (t.list_id, t.column_id, t.is_done()) });
+    let lists = Memo::new(move |_| c.todos.with(|t| t.lists.clone()));
+
+    let delete = move |_| {
+        spawn_local(async move {
+            if dialog::confirm(format!("Aufgabe „{}“ löschen?", title.get_untracked()), "").ok("Löschen").danger().ask_ok().await
+                && call::<()>(c, "DELETE", &format!("/api/todos/{id}"), None).await
+            {
+                c.todo.set(None);
+            }
+        });
+    };
+
+    view! {
+        <div class="dialog-head">
+            {move || view! { <DoneBox id=id done=done.get() /> }}
+            <input type="text" class="todo-title-input grow" aria-label="Titel" prop:value=move || title.get()
+                on:input=move |ev| draft_title.lock().unwrap().title = Some(event_target_value(&ev))
+                on:change=move |_| flush_title() />
+            {move || view! { <StarButton id=id on=starred.get() /> }}
+            <button type="button" class="icon" title="Schließen" aria-label="Schließen" on:click=move |_| c.todo.set(None)><Icon name="x" /></button>
+        </div>
+        <div class="todo-form-grid">
+            <label>"Liste"
+                <select on:change=move |ev| if let Ok(l) = event_target_value(&ev).parse() {
+                    set(TodoUpdate { list_id: Some(l), ..Default::default() });
+                }>
+                    {move || { let cur = place.get().0; lists.get().into_iter().map(|l| view! {
+                        <option value=l.id.to_string() prop:selected=l.id == cur>{l.name.clone()}</option>
+                    }).collect_view() }}
+                </select>
+            </label>
+            <label>"Spalte"
+                <select on:change=move |ev| match event_target_value(&ev).parse() {
+                    Ok(DONE) => set(TodoUpdate { done: Some(true), ..Default::default() }),
+                    Ok(column_id) => move_to(c, id, TodoMove { column_id, before: Some(id) }),
+                    Err(_) => {}
+                }>
+                    {move || {
+                        let (list, column, done) = place.get();
+                        let cols = lists.get().into_iter().find(|l| l.id == list).map(|l| l.columns).unwrap_or_default();
+                        view! {
+                            {cols.into_iter().map(|k| view! {
+                                <option value=k.id.to_string() prop:selected=!done && k.id == column>{k.name}</option>
+                            }).collect_view()}
+                            <option value=DONE.to_string() prop:selected=done>"Erledigt"</option>
+                        }
+                    }}
+                </select>
+            </label>
+            <label>"Fällig"
+                <input type="date" prop:value=move || due.get()
+                    on:change=move |ev| set(TodoUpdate { due: Some(event_target_value(&ev)), ..Default::default() }) />
+            </label>
+        </div>
+        <div class="button-row todo-quick">
+            <button type="button" class:active=move || due.get() == today()
+                on:click=move |_| set(TodoUpdate { due: Some(today()), ..Default::default() })>"Heute fällig"</button>
+            <button type="button" class:active=move || due.get() == day(1)
+                on:click=move |_| set(TodoUpdate { due: Some(day(1)), ..Default::default() })>"Morgen"</button>
+            <button type="button" class:active=move || due.get() == day(7)
+                on:click=move |_| set(TodoUpdate { due: Some(day(7)), ..Default::default() })>"In einer Woche"</button>
+            <button type="button" class:active=move || in_day.get() on:click=move |_| {
+                let day = if in_day.get_untracked() { String::new() } else { today() };
+                set(TodoUpdate { my_day: Some(day), ..Default::default() });
+            }><Icon name="sun" class="sm" />"Mein Tag"</button>
+        </div>
+
+        <div class="field-label">"Teilschritte"</div>
+        <Steps id=id todo=todo />
+
+        <label class="todo-note">"Notiz"
+            <textarea rows="3" prop:value=move || note.get()
+                on:input=move |ev| draft_note.lock().unwrap().note = Some(event_target_value(&ev))
+                on:change=move |_| flush_note()></textarea>
+        </label>
+
+        <div class="field-label">"Dokumente"</div>
+        <DocumentLinks id=id todo=todo />
+        <Show when=move || c.features.with(|f| f.farm)>
+            <div class="field-label">"Schläge und Tiere"</div>
+            <FarmLinks id=id todo=todo />
+        </Show>
+
+        <div class="todo-foot">
+            <span class="muted small">{move || {
+                let t = get();
+                match t.done_at {
+                    Some(d) => format!("Erledigt {}", format_ts(d)),
+                    None => format!("Angelegt {}", format_ts(t.created_at)),
+                }
+            }}</span>
+            <button type="button" class="danger" on:click=delete><Icon name="trash" class="sm" />"Löschen"</button>
+        </div>
+    }
+}
+
+#[component]
+fn Steps(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
+    let c = ctx();
+    let steps = Memo::new(move |_| todo.with(|t| t.as_ref().map(|t| t.steps.clone()).unwrap_or_default()));
+    let new = RwSignal::new(String::new());
+    // Gleich übernehmen: Die nächste Änderung baut auf dieser auf, auch wenn die Antwort noch aussteht
+    let edit = move |f: &dyn Fn(&mut Vec<TodoStep>)| {
+        let mut v = steps.get_untracked();
+        f(&mut v);
+        c.todos.update(|t| if let Some(t) = t.todos.iter_mut().find(|t| t.id == id) { t.steps = v.clone() });
+        change(c, id, TodoUpdate { steps: Some(v), ..Default::default() });
+    };
+    let add = move || {
+        let title = new.get_untracked().trim().to_string();
+        if !title.is_empty() {
+            new.set(String::new());
+            edit(&|v| v.push(TodoStep { title: title.clone(), done: false }));
+        }
+    };
+    view! {
+        <div class="todo-steps">
+            <For each=move || steps.with(|v| v.iter().cloned().enumerate().collect::<Vec<(usize, TodoStep)>>()) key=|(n, s)| (*n, s.title.clone(), s.done) let:item>
+                {
+                    let (n, s) = item;
+                    view! {
+                        <div class="todo-step" class:done=s.done>
+                            <input type="checkbox" class="todo-check" aria-label="Erledigt" prop:checked=s.done
+                                on:change=move |ev| { let on = event_target_checked(&ev); edit(&|v| if let Some(s) = v.get_mut(n) { s.done = on }) } />
+                            <input type="text" class="grow" aria-label="Teilschritt" prop:value=s.title.clone()
+                                on:change=move |ev| {
+                                    let title = event_target_value(&ev).trim().to_string();
+                                    edit(&|v| if n < v.len() { if title.is_empty() { v.remove(n); } else { v[n].title = title.clone(); } });
+                                } />
+                            <button type="button" class="icon" title="Teilschritt entfernen" aria-label="Teilschritt entfernen"
+                                on:click=move |_| edit(&|v| if n < v.len() { v.remove(n); })><Icon name="x" class="sm" /></button>
+                        </div>
+                    }
+                }
+            </For>
+            <div class="todo-step">
+                <Icon name="plus" class="sm" />
+                <input type="text" class="grow" placeholder="Teilschritt hinzufügen" enterkeyhint="done" prop:value=move || new.get()
+                    on:input=move |ev| new.set(event_target_value(&ev))
+                    on:keydown=move |ev| if ev.key() == "Enter" { ev.prevent_default(); add(); }
+                    on:change=move |_| add() />
+            </div>
+        </div>
+    }
+}
+
+/// Verknüpfte Dokumente mit Suche nach weiteren
+#[component]
+fn DocumentLinks(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
+    let c = ctx();
+    let docs = Memo::new(move |_| todo.with(|t| t.as_ref().map(|t| t.documents.clone()).unwrap_or_default()));
+    let query = RwSignal::new(String::new());
+    let found = RwSignal::new(Vec::<(i64, String)>::new());
+    let search = move |q: String| {
+        query.set(q.clone());
+        if q.trim().is_empty() {
+            found.set(Vec::new());
+            return;
+        }
+        set_timeout(
+            move || {
+                // Nur die letzte Eingabe zählt
+                if query.try_get_untracked().as_ref() != Some(&q) {
+                    return;
+                }
+                spawn_local(async move {
+                    let enc = String::from(js_sys::encode_uri_component(q.trim()));
+                    let r = c.api.get::<ListResponse>(&format!("/api/documents?limit=6&q={enc}")).await;
+                    if query.try_get_untracked().as_ref() != Some(&q) {
+                        return;
+                    }
+                    match r {
+                        Ok(r) => found.set(r.items.into_iter().map(|d| (d.id, d.title)).collect()),
+                        Err(e) => c.notify(e, true),
+                    }
+                });
+            },
+            std::time::Duration::from_millis(200),
+        );
+    };
+    view! {
+        <div class="chips">
+            {move || docs.get().into_iter().map(|d| {
+                let doc = d.id;
+                view! {
+                    <span class="chip" title="Dokument anzeigen" on:click=move |_| { c.todo.set(None); c.selected.set(Some(doc)); }>
+                        <Icon name="text" class="sm" /><span class="ellipsis">{d.title}</span>
+                        <button type="button" class="icon todo-unlink" title="Verknüpfung entfernen" aria-label="Verknüpfung entfernen" on:click=move |ev| {
+                            ev.stop_propagation();
+                            change(c, id, TodoUpdate { remove_documents: vec![doc], ..Default::default() });
+                        }><Icon name="x" class="sm" /></button>
+                    </span>
+                }
+            }).collect_view()}
+            <input type="search" class="tag-input todo-doc-search" placeholder="+ Dokument suchen" prop:value=move || query.get()
+                on:input=move |ev| search(event_target_value(&ev)) />
+        </div>
+        <Show when=move || !found.with(Vec::is_empty)>
+            <div class="todo-found">
+                {move || {
+                    let linked = docs.with(|v| v.iter().map(|d| d.id).collect::<Vec<_>>());
+                    found.get().into_iter().filter(|f| !linked.contains(&f.0)).map(|(doc, title)| view! {
+                        <button type="button" on:click=move |_| {
+                            query.set(String::new());
+                            found.set(Vec::new());
+                            change(c, id, TodoUpdate { add_documents: vec![doc], ..Default::default() });
+                        }><Icon name="text" class="sm" /><span class="ellipsis">{title}</span></button>
+                    }).collect_view()
+                }}
+            </div>
+        </Show>
+    }
+}
+
+/// Verknüpfte Schläge und Tiere
+#[component]
+fn FarmLinks(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
+    let c = ctx();
+    let ids = Memo::new(move |_| todo.with(|t| t.as_ref().map(|t| t.farm_ids.clone()).unwrap_or_default()));
+    let input = RwSignal::new(String::new());
+    let submit = move || {
+        let text = input.get_untracked().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        match farm::pick(&c.farm.get_untracked(), &text) {
+            Pick::One(o) => {
+                input.set(String::new());
+                change(c, id, TodoUpdate { add_farm: vec![o], ..Default::default() });
+            }
+            Pick::Several(n) => c.notify(format!("{n} Schläge bzw. Tiere passen zu „{text}“ – bitte genauer eingeben oder aus der Liste wählen"), true),
+            Pick::None => c.notify(format!("Kein Schlag oder Tier „{text}“ gefunden"), true),
+        }
+    };
+    view! {
+        <div class="chips">
+            {move || farm_objects(c, &ids.get()).into_iter().map(|o| {
+                let oid = o.id;
+                view! {
+                    <span class="chip farm removable" title="Verknüpfung entfernen"
+                        on:click=move |_| change(c, id, TodoUpdate { remove_farm: vec![oid], ..Default::default() })>
+                        <Icon name=farm::icon(&o.kind) class="sm" />{farm_label(&o)}<Icon name="x" class="sm" />
+                    </span>
+                }
+            }).collect_view()}
+            <input class="tag-input" list="todo-farm-suggestions" placeholder="+ Schlag / Tier" prop:value=move || input.get()
+                on:input=move |ev| input.set(event_target_value(&ev))
+                on:change=move |_| submit() />
+            <datalist id="todo-farm-suggestions">
+                {move || c.farm.get().into_iter().filter(|o| !o.archived).map(|o| view! {
+                    <option value=o.label()>{if o.is_field() { "Schlag" } else { "Tier" }}</option>
+                }).collect_view()}
+            </datalist>
+        </div>
+    }
+}
+
+// ---------------------------------------------------------------------------
+// An anderen Stellen
+// ---------------------------------------------------------------------------
+
+/// Aufgaben zu einem Dokument bzw. einem Schlag oder Tier
+#[component]
+pub fn TodoSection(#[prop(optional)] doc: Option<i64>, #[prop(optional)] farm: Option<i64>) -> impl IntoView {
+    let c = ctx();
+    let rows = Memo::new(move |_| {
+        c.todos.with(|t| {
+            let linked = |x: &&Todo| {
+                doc.is_some_and(|d| x.documents.iter().any(|y| y.id == d)) || farm.is_some_and(|f| x.farm_ids.contains(&f))
+            };
+            t.todos.iter().filter(linked).cloned().collect::<Vec<_>>()
+        })
+    });
+    view! {
+        <div class="field-label">"Aufgaben"</div>
+        <div class="todo-section">
+            <For each=move || rows.get() key=row_key let:t>
+                <TodoRow t=t show_list=true />
+            </For>
+            <QuickAdd placeholder="Aufgabe hinzufügen" input=move |title| TodoInput {
+                title,
+                document_ids: doc.into_iter().collect(),
+                farm_ids: farm.into_iter().collect(),
+                ..Default::default()
+            } />
+        </div>
+    }
+}
+
+/// Karte in der Übersicht: was heute ansteht (ohne Anstehendes unsichtbar)
+#[component]
+pub fn TodoCard() -> impl IntoView {
+    let c = ctx();
+    let rows = Memo::new(move |_| {
+        let t = today();
+        let mut v: Vec<Todo> = c.todos.with(|d| d.todos.iter().filter(|x| !x.is_done() && x.in_my_day(&t)).cloned().collect());
+        // Überfälliges zuerst, Aufgaben ohne Datum zuletzt
+        v.sort_by_key(|x| (x.due.is_none(), x.due.clone()));
+        v
+    });
+    view! {
+        <Show when=move || !rows.with(Vec::is_empty)>
+            <div class="card dash-card">
+                <h3>{move || format!("Heute zu tun ({})", rows.with(Vec::len))}</h3>
+                <For each=move || rows.with(|v| v.iter().take(CARD_LIMIT).cloned().collect::<Vec<_>>()) key=row_key let:t>
+                    <TodoRow t=t show_list=true />
+                </For>
+                <button class="link" on:click=move |_| c.open_todos("mein-tag")>"Alle in „Mein Tag“"</button>
+            </div>
+        </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn views() {
+        let todo = |id, list_id, due: Option<&str>| Todo { id, list_id, due: due.map(Into::into), ..Default::default() };
+        let mut t = Todos {
+            lists: vec![TodoList { id: 1, name: "Hof".into(), ..Default::default() }, TodoList { id: 2, name: "Büro".into(), ..Default::default() }],
+            todos: vec![todo(1, 1, Some("2026-03-05")), todo(2, 1, None), todo(3, 2, Some("2026-03-01")), todo(4, 2, Some("2026-03-04")), todo(5, 2, Some("2026-03-04"))],
+        };
+        t.todos[1].starred = true;
+        t.todos[1].my_day = Some("2026-03-04".into());
+        t.todos[4].done_at = Some(1);
+        let view = |tab: &str| {
+            let (g, done) = grouped(&t, tab, "2026-03-04", "2026-03-05");
+            let g: Vec<(String, Vec<i64>)> = g.into_iter().map(|(n, v)| (n, v.iter().map(|x| x.id).collect())).collect();
+            (g, done.len())
+        };
+        let g = |n: &str, ids: &[i64]| (n.to_string(), ids.to_vec());
+        assert_eq!(view("mein-tag"), (vec![g("", &[2, 3, 4])], 0));
+        assert_eq!(view("wichtig"), (vec![g("", &[2])], 0));
+        assert_eq!(view("geplant"), (vec![g("Überfällig", &[3]), g("Heute", &[4]), g("Morgen", &[1])], 1));
+        assert_eq!(view("alle"), (vec![g("Hof", &[1, 2]), g("Büro", &[3, 4])], 1));
+        assert_eq!(view("board/2"), (vec![g("", &[3, 4])], 1));
+    }
+}

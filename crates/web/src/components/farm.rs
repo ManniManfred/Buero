@@ -329,7 +329,7 @@ pub fn FarmBulkSelect(#[prop(into)] ids: Callback<(), Vec<i64>>) -> impl IntoVie
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, PartialEq)]
-enum Pick {
+pub(crate) enum Pick {
     One(i64),
     Several(usize),
     None,
@@ -337,7 +337,7 @@ enum Pick {
 
 /// Eingabe in der Detailansicht auflösen: genau passender Name, Ohrmarke bzw.
 /// Feldblock (auch ohne Leerzeichen), sonst ein eindeutiger Teil davon
-fn pick(objects: &[FarmObject], text: &str) -> Pick {
+pub(crate) fn pick(objects: &[FarmObject], text: &str) -> Pick {
     let f = norm(text);
     if f.is_empty() {
         return Pick::None;
@@ -810,6 +810,7 @@ fn FarmForm(kind: &'static str, object: Option<FarmObject>, editing: RwSignal<Op
                      else { "Abgegangen – verkauft, verendet, geschlachtet (bleibt mit seinen Dokumenten erhalten)" }}
                 </label>
             })}
+            {id.map(|id| view! { <crate::components::todos::TodoSection farm=id /> })}
             <div class="button-row">
                 <button type="submit" class="primary" disabled=move || busy.get()>{if id.is_some() { "Speichern" } else { "Anlegen" }}</button>
                 <button type="button" on:click=move |_| on_done()>"Abbrechen"</button>
