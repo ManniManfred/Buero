@@ -28,6 +28,8 @@
 	touch-action: none;
 	display: block;
 }
+.nl-score.nl-zoomed { cursor: grab; }
+.nl-score.nl-zoomed:active { cursor: grabbing; }
 
 .nl-cursor-measure, .nl-cursor-line { position: absolute; pointer-events: none; }
 .nl-cursor-measure { background: rgba(20, 112, 196, 0.16); }

@@ -287,7 +287,10 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   **seitenweise** oder – umschaltbar, die Wahl bleibt gespeichert – **System für
   System** (auch über Seitengrenzen) per Wischen, Pfeiltasten, Mausrad, Bluetooth-Blätterpedal oder
   Handbewegung vor der Frontkamera; Wischen nach oben/unten wechselt zum
-  nächsten Lied der Sammlung (nach Titel sortiert). Abspielen mit markiertem
+  nächsten Lied der Sammlung (nach Titel sortiert). **Zoom** mit zwei Fingern,
+  Doppeltippen, Strg+Mausrad, den Knöpfen −/+ oder den Tasten `+` `-` `0`; der
+  Ausschnitt lässt sich ziehen, Blättern geht erst bis zum Seitenende nach
+  unten, und beim Abspielen folgt er dem Takt. Abspielen mit markiertem
   Takt und automatischem Weiterblättern, Taktbereiche in Schleife, einzelne
   Stimmen, eigene Stimme farbig hervorheben. Die Ansicht stammt aus dem
   [NotenLeser](https://github.com/ManniManfred/NotenLeser) (`crates/web/notenleser/`).

@@ -1,9 +1,10 @@
-import { MUSIC_FONT, MuseScoreDocument, TEXT_FONT_FAMILY, TEXT_FONT_FILES } from '../core/museScoreDocument.js'
+import { CanvasPainter, MUSIC_FONT, MuseScoreDocument, TEXT_FONT_FAMILY, TEXT_FONT_FILES } from '../core/museScoreDocument.js'
 import { ScoreNavigator } from '../core/navigator.js'
 import { scoreParts } from '../core/performance.js'
 import { AudioPlayer } from './audioPlayer.js'
 import { SoundBank } from './soundBank.js'
 import { CameraGestures, drawGestureDebug } from './cameraGestures.js'
+import { ZoomView } from './zoomView.js'
 import { button, choiceDialog, el, formDialog, pickDialog, promptDialog, showEditHelp, showPartsDialog, showSettingsDialog } from './ui.js'
 import { ARTICULATIONS, DURATION_NAMES, DYNAMICS, EditError, KEY_NAMES, STEP_NAMES, TEMPO_UNITS, ScoreEditor, noteName } from '../core/scoreEditor.js'
 import { chordAt, chordBox } from '../core/scoreHits.js'
@@ -103,6 +104,14 @@ export class Reader {
 		this.pageCache = new Map()
 		this.cacheWidth = 0
 		this.shownParts = []
+		this.view = new ZoomView()
+		this.viewMoving = false // a gesture is going on: draw quickly, sharpen afterwards
+		this.sharp = null // the zoomed score engraved for the screen, see drawSharp
+		this.revealSelection = false
+		this.followPaused = false // the zoomed score was moved by hand during playback
+		this.panning = false; this.pinching = false
+		this.lastTap = null
+		this.wheelTime = 0; this.wheelEdges = null
 		this.player = null
 		this.range = null // {first, last} measure indices to play
 		this.rangeFirst = null // first measure picked while marking a range, -1 before it is picked
@@ -139,9 +148,13 @@ export class Reader {
 		this.fullscreenButton = button('⛶', () => this.toggleFullscreen(), 'Vollbild')
 		this.editButton = button('✎ Bearbeiten', () => this.toggleEditing(), 'Noten bearbeiten')
 		this.editButton.hidden = true
+		this.zoomLabel = button('100 %', () => this.zoomTo(1), 'Zoom zurücksetzen (0)')
 		const tools = el('div', { class: 'nl-tools' }, [
 			this.playButton, this.stopButton, this.rangeButton, this.partsButton,
-			this.detectionButton, this.editButton,
+			this.detectionButton,
+			button('−', () => this.zoomTo(this.view.zoom / 1.25), 'Verkleinern (−)'), this.zoomLabel,
+			button('+', () => this.zoomTo(this.view.zoom * 1.25), 'Vergrößern (+)'),
+			this.editButton,
 			button('⚙', () => this.showSettings(), 'Einstellungen'),
 			this.fullscreenButton,
 			button('✕', () => this.close(), 'Schließen'),
@@ -355,7 +368,7 @@ export class Reader {
 		c.addEventListener('pointerdown', e => this.onPointerDown(e))
 		c.addEventListener('pointermove', e => this.onPointerMove(e))
 		c.addEventListener('pointerup', e => this.onPointerUp(e))
-		c.addEventListener('pointercancel', e => { this.pointers.delete(e.pointerId); this.multiTouch = false })
+		c.addEventListener('pointercancel', e => { this.pointers.delete(e.pointerId); this.multiTouch = false; this.panning = false; this.pinching = false })
 		c.addEventListener('wheel', e => this.onWheel(e), { passive: false })
 		c.addEventListener('contextmenu', e => e.preventDefault())
 		this.keyHandler = e => this.onKey(e)
@@ -394,6 +407,11 @@ export class Reader {
 		return { x: x / this.pointers.size, y: y / this.pointers.size }
 	}
 
+	pointerDistance() {
+		const [a, b] = [...this.pointers.values()]
+		return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0
+	}
+
 	local(e) {
 		const rect = this.canvas.getBoundingClientRect()
 		return { x: e.clientX - rect.left, y: e.clientY - rect.top }
@@ -406,17 +424,45 @@ export class Reader {
 		this.pointers.set(e.pointerId, point)
 		if (this.pointers.size === 1) {
 			this.touchStart = point
+			this.touchEdges = this.view.zoomed ? this.view.edges() : null
 			this.multiTouch = false
+			this.panning = false; this.pinching = false
 		} else {
 			this.multiTouch = true
-			if (this.pointers.size === 2) { this.twoFingerStart = this.pointerAverage(); this.twoFingerHandled = false } else this.twoFingerHandled = true
+			if (this.pointers.size === 2) { this.twoFingerStart = this.pointerAverage(); this.twoFingerDistance = this.pointerDistance(); this.twoFingerHandled = false } else this.twoFingerHandled = true
 		}
 	}
 
 	onPointerMove(e) {
 		if (!this.pointers.has(e.pointerId)) return
-		this.pointers.set(e.pointerId, this.local(e))
+		const point = this.local(e)
 		if (this.pointers.size > 1) this.multiTouch = true
+		if (this.pointers.size === 1) {
+			const last = this.pointers.get(e.pointerId)
+			if (this.view.zoomed) {
+				// The first few pixels may still be a tap; then the score follows without a jump.
+				if (!this.panning && Math.hypot(point.x - this.touchStart.x, point.y - this.touchStart.y) < 10 && !this.pinching) return
+				this.panning = true
+				this.view.pan(point.x - last.x, point.y - last.y)
+				this.moveView()
+			}
+			this.pointers.set(e.pointerId, point)
+			return
+		}
+		const center = this.pointerAverage(), distance = this.pointerDistance()
+		this.pointers.set(e.pointerId, point)
+		if (this.pointers.size !== 2) return
+		const newCenter = this.pointerAverage(), newDistance = this.pointerDistance()
+		if (!this.pinching) {
+			// Two fingers side by side still swipe a whole screen; spreading them zooms.
+			const spread = Math.abs(newDistance - this.twoFingerDistance)
+			const moved = Math.hypot(newCenter.x - this.twoFingerStart.x, newCenter.y - this.twoFingerStart.y)
+			this.pinching = this.view.zoomed || (spread > 24 && spread > moved * 0.6)
+		}
+		if (this.pinching) {
+			this.view.zoomAt(this.view.zoom * newDistance / Math.max(1, distance), center, newCenter)
+			this.moveView()
+		}
 	}
 
 	onPointerUp(e) {
@@ -426,7 +472,7 @@ export class Reader {
 		const width = this.canvas.clientWidth, height = this.canvas.clientHeight
 		if (this.pointers.size === 2) {
 			// A two-finger swipe pages by the whole screen.
-			if (!this.twoFingerHandled) {
+			if (!this.twoFingerHandled && !this.pinching) {
 				this.twoFingerHandled = true
 				const average = this.pointerAverage()
 				const dx = average.x - this.twoFingerStart.x, dy = average.y - this.twoFingerStart.y
@@ -438,9 +484,20 @@ export class Reader {
 			return
 		}
 		this.pointers.delete(e.pointerId)
-		if (this.pointers.size > 0 || this.multiTouch) return
+		if (this.pointers.size > 0 || this.multiTouch) {
+			if (this.pinching && this.view.zoom < 1.05) this.zoomTo(1)
+			return
+		}
 		const dx = point.x - this.touchStart.x, dy = point.y - this.touchStart.y
-		const tap = Math.abs(dx) < 16 && Math.abs(dy) < 16
+		const tap = Math.abs(dx) < 16 && Math.abs(dy) < 16 && !this.panning
+		if (this.panning) {
+			// Zoomed in, a swipe turns the page only from the edge of the score.
+			const atEdge = dx < 0 ? this.touchEdges.right : this.touchEdges.left
+			if (atEdge && Math.abs(dx) > Math.max(48, width * 0.12) && Math.abs(dx) > Math.abs(dy) * 1.5) {
+				this.run(() => (dx < 0 ? this.next(false, true) : this.previous(false, true)))
+			}
+			return
+		}
 		if (Math.abs(dx) > Math.max(48, width * 0.12) && Math.abs(dx) > Math.abs(dy)) {
 			this.run(() => (dx < 0 ? this.next() : this.previous()))
 		} else if (Math.abs(dy) > Math.max(64, height * 0.15) && Math.abs(dy) > Math.abs(dx) * 1.3) {
@@ -448,8 +505,42 @@ export class Reader {
 		} else if (tap) {
 			if (this.editing) this.pickChord(point)
 			else if (this.rangeFirst !== null) this.pickRangeMeasure(point)
-			else this.toggleControls()
+			else {
+				this.toggleControls()
+				const last = this.lastTap
+				this.lastTap = { ...point, time: e.timeStamp }
+				if (last && e.timeStamp - last.time < 350 && Math.hypot(point.x - last.x, point.y - last.y) < 30) {
+					this.lastTap = null
+					this.zoomTo(this.view.zoomed ? 1 : 2.5, point)
+				}
+			}
 		}
+	}
+
+	// ---- zoom ---------------------------------------------------------------------------------------------
+
+	/** Zooms around a point of the canvas (default: its middle). */
+	zoomTo(zoom, point = { x: this.canvas.clientWidth / 2, y: this.canvas.clientHeight / 2 }) {
+		if (!this.doc || !this.frame) return
+		this.view.zoomAt(zoom < 1.02 ? 1 : zoom, point)
+		this.followPaused = true
+		this.drawView()
+	}
+
+	/** Redraws after the view moved, if the pages of the position are ready (else render() is about to draw). */
+	drawView() {
+		if (!this.doc || !this.frame) return
+		const pages = this.nav.autoDetection ? this.nav.visible.map(s => s.page) : [this.nav.page]
+		if (pages.every(page => this.frame.canvases.has(page))) this.draw()
+	}
+
+	/** Draws the moving view once per frame, and sharply as soon as it rests. */
+	moveView() {
+		this.viewMoving = true
+		this.followPaused = true
+		if (!this.viewFrame) this.viewFrame = requestAnimationFrame(() => { this.viewFrame = 0; this.drawView() })
+		clearTimeout(this.viewTimer)
+		this.viewTimer = setTimeout(() => { this.viewMoving = false; this.drawView() }, 160)
 	}
 
 	onWheel(e) {
@@ -457,8 +548,23 @@ export class Reader {
 		e.preventDefault()
 		// A mouse wheel or touchpad scroll turns one system per notch.
 		const now = performance.now()
+		const unit = e.deltaMode === 1 ? 30 : 1
+		if (e.ctrlKey || e.metaKey) {
+			// Ctrl + wheel; browsers report pinching on a touchpad the same way.
+			const delta = Math.max(-25, Math.min(25, e.deltaY * unit))
+			this.view.zoomAt(this.view.zoom * Math.exp(-delta * 0.01), this.local(e))
+			this.moveView()
+			return
+		}
+		if (this.view.zoomed) {
+			// Scrolls the zoomed score; only a new scroll that starts at its end turns the page.
+			if (now - this.wheelTime > 200) this.wheelEdges = this.view.edges()
+			this.wheelTime = now
+			if (this.view.pan(-e.deltaX * unit, -e.deltaY * unit)) { this.wheelAccumulator = 0; this.moveView(); return }
+			if (Math.abs(e.deltaX) > Math.abs(e.deltaY) || !(e.deltaY > 0 ? this.wheelEdges.bottom : this.wheelEdges.top)) return
+		}
 		if (now < this.wheelBlockedUntil) return
-		this.wheelAccumulator += e.deltaMode === 1 ? e.deltaY * 30 : e.deltaY
+		this.wheelAccumulator += e.deltaY * unit
 		if (Math.abs(this.wheelAccumulator) < 60) return
 		const direction = Math.sign(this.wheelAccumulator)
 		this.wheelAccumulator = 0
@@ -491,6 +597,15 @@ export class Reader {
 		}
 		if ((e.key === 'f' || e.key === 'F') && !e.repeat) { e.preventDefault(); this.toggleFullscreen(); return }
 		if (!this.doc) return
+		if (e.key === '+' || e.key === '=') { e.preventDefault(); this.zoomTo(this.view.zoom * 1.25); return }
+		if (e.key === '-') { e.preventDefault(); this.zoomTo(this.view.zoom / 1.25); return }
+		if (e.key === '0') { e.preventDefault(); this.zoomTo(1); return }
+		if (e.shiftKey && this.view.zoomed && e.key.startsWith('Arrow')) {
+			e.preventDefault()
+			const dx = { ArrowLeft: 80, ArrowRight: -80 }[e.key] || 0, dy = { ArrowUp: 80, ArrowDown: -80 }[e.key] || 0
+			if (this.view.pan(dx, dy)) this.moveView()
+			return
+		}
 		const direction = pedalDirection(e.key)
 		if (direction === 0) return
 		e.preventDefault()
@@ -545,6 +660,7 @@ export class Reader {
 			if (token !== this.openToken) { doc.close(); return }
 			this.closeDocument()
 			this.doc = doc
+			this.view.reset()
 			this.fileIndex = index
 			if (this.editing) {
 				this.editor = new ScoreEditor(doc)
@@ -610,6 +726,8 @@ export class Reader {
 		this.editor = null
 		this.selection = null
 		this.pageCache.clear()
+		this.frame = null
+		this.sharp = null
 	}
 
 	// ---- rendering ----------------------------------------------------------------------------------------
@@ -698,38 +816,118 @@ export class Reader {
 
 	draw() {
 		if (!this.doc || !this.frame) return
-		if (this.nav.autoDetection) this.drawSystems()
-		else this.drawPage()
+		this.layoutParts()
+		if (this.revealSelection) {
+			this.revealSelection = false
+			if (this.scrollToSelection()) this.layoutParts()
+		}
+		this.zoomLabel.textContent = Math.round(this.view.zoom * 100) + ' %'
+		this.canvas.classList.toggle('nl-zoomed', this.view.zoomed)
+		const { c } = this.prepareCanvas()
+		this.drawPages(c)
+		if (this.view.zoomed) this.drawSharp(c)
+		else this.sharp = null
+		if (this.nav.autoDetection) this.drawSystemMarks(c)
+		else this.drawPageMarks(c)
 		this.drawRange()
 		this.drawSelection()
 		this.updatePlaybackCursor(false)
 	}
 
-	drawSystems() {
-		const { c, width, height } = this.prepareCanvas()
+	/** Places the shown page or systems on the screen (shownParts), with zoom and offset of the view. */
+	layoutParts() {
+		const width = this.canvas.clientWidth, height = this.canvas.clientHeight
+		const nav = this.nav, view = this.view
+		const parts = []
+		let rect
+		if (nav.autoDetection) {
+			const systems = nav.visible.filter(s => this.frame.canvases.has(s.page))
+			const total = systems.reduce((sum, s) => sum + s.height, 0) + nav.gap * Math.max(0, systems.length - 1)
+			const scale = total > 0 ? Math.min(1, height / total) : 1
+			rect = { x: (width - width * scale) / 2, y: (height - total * scale) / 2, width: width * scale, height: total * scale }
+			let y = rect.y
+			for (const system of systems) {
+				parts.push({ system, page: system.page, top: system.top, bottom: system.bottom, x: rect.x, y, width: rect.width, height: system.height * scale })
+				y += (system.height + nav.gap) * scale
+			}
+		} else {
+			rect = this.pageGeometry()
+			if (this.frame.canvases.has(nav.page)) parts.push({ page: nav.page, top: 0, bottom: 1, x: rect.x, y: rect.y, width: rect.width, height: rect.height })
+		}
+		view.setContent(rect, width, height)
+		for (const part of parts) {
+			part.x = part.x * view.zoom + view.x; part.y = part.y * view.zoom + view.y
+			part.width *= view.zoom; part.height *= view.zoom
+		}
+		this.shownParts = parts
+	}
+
+	/** Draws the prepared pages; quick, but blurred when zoomed in far. */
+	drawPages(c) {
+		if (this.nav.autoDetection) {
+			const { rect, zoom, x, y } = this.view
+			c.fillStyle = '#fff'
+			c.fillRect(rect.x * zoom + x, rect.y * zoom + y, rect.width * zoom, rect.height * zoom)
+		}
+		for (const part of this.shownParts) {
+			const page = this.frame.canvases.get(part.page)
+			c.drawImage(page, 0, part.top * page.height, page.width, Math.max(1, (part.bottom - part.top) * page.height), part.x, part.y, part.width, part.height)
+		}
+	}
+
+	/**
+	 * Draws the zoomed score sharply: engraves the visible section at the resolution of the screen. While the view
+	 * moves, the last section is moved along instead. Only one canvas of the screen's size is kept.
+	 */
+	drawSharp(c) {
+		const { zoom, x, y, width, height } = this.view
+		const canvas = this.canvas
+		const pages = this.shownParts.map(p => this.frame.canvases.get(p.page))
+		let sharp = this.sharp
+		// The same pages (engraved anew after an edit) and sections on a screen of the same size?
+		const same = sharp && sharp.canvas.width === canvas.width && sharp.canvas.height === canvas.height
+			&& sharp.parts.length === pages.length
+			&& sharp.parts.every((p, i) => p.canvas === pages[i] && p.top === this.shownParts[i].top)
+		if (!same) sharp = null
+		const current = sharp && sharp.zoom === zoom && sharp.x === x && sharp.y === y
+		if (!current && !this.viewMoving) {
+			const target = this.sharp ? this.sharp.canvas : createCanvas(canvas.width, canvas.height)
+			target.width = canvas.width; target.height = canvas.height // also clears it
+			const context = target.getContext('2d')
+			const ratio = canvas.width / width
+			for (const part of this.shownParts) {
+				if (part.y > height || part.y + part.height < 0) continue
+				const pageHeight = part.height / (part.bottom - part.top)
+				context.save()
+				context.beginPath()
+				context.rect(part.x * ratio, part.y * ratio, part.width * ratio, part.height * ratio)
+				context.clip()
+				context.fillStyle = '#fff'
+				context.fillRect(0, 0, target.width, target.height)
+				context.translate(part.x * ratio, (part.y - part.top * pageHeight) * ratio)
+				const engraver = this.doc.engraver
+				engraver.drawPage(new CanvasPainter(context, part.width * ratio / engraver.pageWidth, true), part.page)
+				context.restore()
+			}
+			sharp = { canvas: target, zoom, x, y, parts: this.shownParts.map((p, i) => ({ canvas: pages[i], top: p.top })) }
+		}
+		this.sharp = sharp || this.sharp
+		if (!sharp) return
+		const k = zoom / sharp.zoom
+		c.drawImage(sharp.canvas, x - sharp.x * k, y - sharp.y * k, width * k, height * k)
+	}
+
+	/** Own voice, numbers and separators of the shown systems. */
+	drawSystemMarks(c) {
 		const nav = this.nav
-		const systems = nav.visible.filter(s => this.frame.canvases.has(s.page))
-		if (systems.length === 0) return
-		const gap = nav.gap
-		const total = systems.reduce((sum, s) => sum + s.height, 0) + gap * (systems.length - 1)
-		const scale = Math.min(1, height / total)
-		const offsetX = (width - width * scale) / 2, offsetY = (height - total * scale) / 2
-		c.fillStyle = '#fff'
-		c.fillRect(offsetX, offsetY, width * scale, total * scale)
-		this.shownParts = []
-		let y = 0
-		systems.forEach((system, i) => {
-			const page = this.frame.canvases.get(system.page)
-			const sy = system.top * page.height, sh = Math.max(1, (system.bottom - system.top) * page.height)
-			const dy = offsetY + y * scale, dh = system.height * scale
-			c.drawImage(page, 0, sy, page.width, sh, offsetX, dy, width * scale, dh)
-			this.shownParts.push({ page: system.page, top: system.top, bottom: system.bottom, x: offsetX, y: dy, width: width * scale, height: dh })
+		this.shownParts.forEach((part, i) => {
+			const { system, x, y, width, height } = part
 			const staff = this.frame.highlights.get(system)
-			if (staff) this.drawVoiceHighlight(c, staff, system, offsetX, dy, width * scale, dh)
+			if (staff) this.drawVoiceHighlight(c, staff, system, x, y, width, height)
 			const label = `${system.page + 1}·${system.index + 1}`
 			c.font = '500 10px system-ui, sans-serif'
 			const badgeHeight = 17, badgeWidth = Math.max(27, c.measureText(label).width + 8)
-			const bx = offsetX + 5, by = dy + 3
+			const bx = x + 5, by = y + 3
 			const current = system.page === nav.page && system.index === nav.system
 			c.fillStyle = current ? 'rgba(20,112,196,.92)' : 'rgba(35,43,52,.8)'
 			roundRect(c, bx, by, badgeWidth, badgeHeight, badgeHeight / 2)
@@ -738,37 +936,44 @@ export class Reader {
 			c.textAlign = 'center'
 			c.textBaseline = 'middle'
 			c.fillText(label, bx + badgeWidth / 2, by + badgeHeight / 2 + 0.5)
-			y += system.height
-			if (i + 1 < systems.length) {
+			const following = this.shownParts[i + 1]
+			if (following) {
 				c.strokeStyle = 'rgba(75,83,91,.57)'
 				c.lineWidth = 1
-				const lineY = offsetY + (y + gap / 2) * scale
-				c.beginPath(); c.moveTo(offsetX, lineY); c.lineTo(offsetX + width * scale, lineY); c.stroke()
-				y += gap
+				const lineY = (y + height + following.y) / 2
+				c.beginPath(); c.moveTo(x, lineY); c.lineTo(x + width, lineY); c.stroke()
 			}
 		})
 	}
 
-	/** Page geometry in screen pixels for the page mode. */
+	/** Page geometry in screen pixels for the page mode (at zoom 1). */
 	pageGeometry() {
 		const width = this.canvas.clientWidth, height = this.canvas.clientHeight
 		const naturalHeight = width * this.doc.pageAspect(this.nav.page)
 		const scale = Math.min(1, height / naturalHeight)
 		const w = width * scale, h = naturalHeight * scale
-		return { x: (width - w) / 2, y: (height - h) / 2, width: w, height: h, scale }
+		return { x: (width - w) / 2, y: (height - h) / 2, width: w, height: h }
 	}
 
-	drawPage() {
-		const { c } = this.prepareCanvas()
-		const page = this.frame.canvases.get(this.nav.page)
-		if (!page) return
-		const g = this.pageGeometry()
-		c.drawImage(page, g.x, g.y, g.width, g.height)
-		this.shownParts = [{ page: this.nav.page, top: 0, bottom: 1, x: g.x, y: g.y, width: g.width, height: g.height }]
+	drawPageMarks(c) {
+		const part = this.shownParts[0]
+		if (!part) return
 		for (const [system, staff] of this.frame.highlights) {
-			if (!staff) continue
-			this.drawVoiceHighlight(c, staff, system, g.x, g.y + system.top * g.height, g.width, (system.bottom - system.top) * g.height)
+			if (!staff || system.page !== part.page) continue
+			this.drawVoiceHighlight(c, staff, system, part.x, part.y + system.top * part.height, part.width, (system.bottom - system.top) * part.height)
 		}
+	}
+
+	/** Moves the zoomed score so that the selected note is visible; true if it moved. */
+	scrollToSelection() {
+		const chordRest = this.view.zoomed && this.editing ? this.selectedChord() : null
+		const box = chordRest && chordBox(this.doc.engraver, chordRest)
+		if (!box) return false
+		const middle = (box.staffTop + box.staffBottom) / 2
+		const part = this.shownParts.find(p => p.page === box.page && middle >= p.top && middle <= p.bottom)
+		if (!part) return false
+		const y = r => part.y + (r - part.top) * part.height / (part.bottom - part.top)
+		return this.view.reveal({ left: part.x + box.left * part.width, right: part.x + box.right * part.width, top: y(box.top), bottom: y(box.bottom) }, 40)
 	}
 
 	/** Tints the player's staff; multiplying keeps the notes black while the paper turns amber. */
@@ -789,23 +994,27 @@ export class Reader {
 
 	// ---- navigation ---------------------------------------------------------------------------------------
 
-	async next(wholeScreen = false) {
+	/** Turns on; a zoomed score is first read down to its end, unless direct is set. */
+	async next(wholeScreen = false, direct = false) {
 		if (!this.doc) return
-		const result = await this.nav.next(wholeScreen)
+		if (!direct && this.view.step(1)) { this.draw(); return }
+		const result = await this.nav.next(wholeScreen || this.view.zoomed)
 		if (result === 'end') {
 			if (this.fileIndex + 1 < this.files.length) { this.switchFile(1); return }
 			this.showBanner('Ende der Noten')
-		}
+		} else this.view.toTop()
 		await this.render()
 	}
 
-	async previous(wholeScreen = false) {
+	async previous(wholeScreen = false, direct = false) {
 		if (!this.doc) return
-		const result = await this.nav.previous(wholeScreen)
+		if (!direct && this.view.step(-1)) { this.draw(); return }
+		const result = await this.nav.previous(wholeScreen || this.view.zoomed)
 		if (result === 'start') {
 			if (this.fileIndex > 0) { this.switchFile(-1, true); return }
 			this.showBanner('Anfang der Noten')
-		}
+		} else if (direct) this.view.toTop()
+		else this.view.toBottom()
 		await this.render()
 	}
 
@@ -814,6 +1023,7 @@ export class Reader {
 		this.nav.autoDetection = !this.nav.autoDetection
 		this.saveSettings({ systemwise: this.nav.autoDetection })
 		this.nav.system = 0
+		this.view.reset()
 		this.updateToolButtons()
 		this.toast(this.nav.autoDetection ? 'Systemweise blättern' : 'Seitenweise blättern')
 		this.run(() => this.render())
@@ -1092,6 +1302,7 @@ export class Reader {
 		const nav = this.nav
 		if (follow && (cursor.page !== this.cursorPage || cursor.system !== this.cursorSystem)) {
 			this.cursorPage = cursor.page; this.cursorSystem = cursor.system
+			this.followPaused = false
 			// The sounding system goes to the top of the screen so the following ones can be read ahead.
 			if (nav.autoDetection ? cursor.page !== nav.page || cursor.system !== nav.system : cursor.page !== nav.page) {
 				nav.page = cursor.page; nav.system = nav.autoDetection ? cursor.system : 0
@@ -1107,6 +1318,17 @@ export class Reader {
 		const top = part.y + (Math.max(part.top, cursor.top) - part.top) * scaleY
 		const bottom = part.y + (Math.min(part.bottom, cursor.bottom) - part.top) * scaleY
 		const x = v => part.x + v * part.width
+		if (follow && this.view.zoomed && !this.followPaused && this.pointers.size === 0) {
+			// Keep the sounding measure on screen; moving the score by hand suspends this until the next system.
+			const { width, height } = this.view
+			const lineX = x(cursor.x)
+			const dx = lineX < width * 0.04 || lineX > width * 0.92 ? width * 0.12 - x(cursor.left) : 0
+			const fits = bottom - top <= height
+			const dy = (fits ? top < 0 || bottom > height : bottom < height * 0.2 || top > height * 0.8)
+				? (fits ? (height - bottom - top) / 2 : -top) : 0
+			// draw() places the cursor as well.
+			if ((dx || dy) && this.view.pan(dx, dy)) { this.draw(); return }
+		}
 		Object.assign(this.cursorMeasure.style, { left: x(cursor.left) + 'px', top: top + 'px', width: (x(cursor.right) - x(cursor.left)) + 'px', height: (bottom - top) + 'px' })
 		Object.assign(this.cursorLine.style, { left: (x(cursor.x) - 1.5) + 'px', top: top + 'px', height: (bottom - top) + 'px' })
 		this.cursorMeasure.hidden = false
@@ -1167,6 +1389,7 @@ export class Reader {
 
 	select(locator) {
 		this.selection = locator
+		this.revealSelection = true
 		this.updateEditBar()
 		this.run(async () => {
 			if (await this.ensureSelectionVisible()) await this.render()
@@ -1246,6 +1469,7 @@ export class Reader {
 	afterEdit(locator) {
 		if (this.pendingSpan) this.setPendingSpan(null)
 		this.selection = locator
+		this.revealSelection = true
 		this.stopPlayback()
 		if (this.player) this.player.close()
 		this.player = new AudioPlayer(this.doc.score, this.soundBank)
@@ -1761,6 +1985,7 @@ export class Reader {
 		this.closeDocument()
 		if (this.camera) this.camera.stop()
 		if (this.wakeLock) { this.wakeLock.release().catch(() => {}); this.wakeLock = null }
+		cancelAnimationFrame(this.viewFrame); clearTimeout(this.viewTimer)
 		clearTimeout(this.hideControlsTimer); clearTimeout(this.bannerTimer); clearTimeout(this.toastTimer)
 		document.removeEventListener('keydown', this.keyHandler, true)
 		document.removeEventListener('visibilitychange', this.visibilityHandler)

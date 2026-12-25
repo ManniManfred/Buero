@@ -81,6 +81,7 @@ export function showSettingsDialog(root, settings, { maxVoice, speeds, version }
 		el('h4', {}, 'Wiedergabe (MuseScore)'),
 		radios('playbackSpeed', speeds.map(speed => [speed, speed === 100 ? 'Originaltempo' : `Tempo ${speed} %`]), settings.playbackSpeed),
 		hint('Blättern: Wischen ← → oder Pfeiltasten · Wischen ↑ ↓ wechselt das Lied · Esc schließt.'),
+		hint('Zoomen: zwei Finger, Doppeltippen, Strg + Mausrad oder Tasten + − 0; verschieben durch Ziehen, Mausrad oder Umschalt + Pfeiltasten.'),
 		el('p', { class: 'nl-version' }, [version ? version + ' · ' : '', 'Noten-Ansicht aus dem ', el('a', { href: SOURCE_URL, target: '_blank', rel: 'noopener' }, 'NotenLeser'), ' (AGPL-3.0)']),
 	])
 	form.addEventListener('submit', e => e.preventDefault())

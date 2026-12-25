@@ -113,6 +113,13 @@ erzeugt; die Regeln folgen den MuseScore-Quellen (`horizontalspacing.cpp`, `syst
 - `web/reader.js`: ▶ wird beim Abspielen zu ⏸, daneben ■ zum Beenden. Wird die Seite verdeckt, pausiert die
   Wiedergabe, statt zu enden.
 
+## Zoomen und Verschieben (nur in Büro)
+
+- `web/zoomView.js` (neu): Zoom und Versatz mit Grenzen. `web/reader.js` rechnet sie in `layoutParts()` in die
+  Lage der Seiten bzw. Systeme (`shownParts`) ein; Antippen, Markierungen und Wiedergabe-Cursor folgen daraus.
+- `drawSharp()` setzt den sichtbaren Ausschnitt in Bildschirmauflösung neu, sobald die Bewegung ruht.
+- Blättern liest eine vergrößerte Seite erst nach unten durch; bei der Wiedergabe folgt der Ausschnitt dem Takt.
+
 ## Vorschau (nur in Büro)
 
 - `vorschau.js` (neu): zeigt alle Seiten untereinander in der Detailansicht und auf der Freigabeseite
