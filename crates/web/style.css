@@ -64,8 +64,21 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft
 .login h1 { margin: 0 0 8px; }
 
 /* Layout */
-.layout { display: grid; grid-template-columns: 260px 1fr; height: calc(100vh - var(--tb)); }
-.layout.with-detail { grid-template-columns: 260px 1fr minmax(380px, 42%); }
+/* --side-w und --detail-w setzt der Trenner (splitter.rs, dort dieselben Grenzen) */
+:root { --side: clamp(180px, var(--side-w, 260px), 40%); }
+.layout {
+  --detail: max(300px, min(var(--detail-w, max(380px, 42%)), 100% - var(--side) - 260px));
+  position: relative; display: grid; grid-template-columns: var(--side) 1fr; height: calc(100vh - var(--tb));
+}
+.layout.with-detail { grid-template-columns: var(--side) 1fr var(--detail); }
+/* Liegt jeweils rechts der Trennlinie, damit die Bildlaufleiste links davon frei bleibt */
+.splitter { position: absolute; top: 0; bottom: 0; width: 8px; z-index: 5; cursor: col-resize; touch-action: none; outline: none; }
+.splitter.side { left: calc(var(--side) - 1px); }
+.splitter.detail-side { left: calc(100% - var(--detail)); }
+.splitter::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--accent); opacity: 0; transition: opacity .15s; }
+.splitter:hover::before, .splitter:active::before, .splitter:focus-visible::before { opacity: 1; }
+.resizing, .resizing * { cursor: col-resize !important; user-select: none !important; }
+.resizing iframe { pointer-events: none; }
 .sidebar {
   background: var(--panel); border-right: 1px solid var(--border); overflow-y: auto;
   display: flex; flex-direction: column; padding: 10px 8px;
@@ -399,6 +412,7 @@ button.link.th-sort.active { color: var(--accent); }
 /* Schmale Fenster */
 @media (max-width: 900px) {
   .layout, .layout.with-detail { grid-template-columns: 1fr; }
+  .splitter { display: none; }
   /* Seitenleiste als ausklappbares Menü */
   .sidebar {
     position: fixed; top: var(--tb); bottom: 0; left: 0; width: min(300px, 86vw); z-index: 40;
@@ -721,7 +735,7 @@ a.button:hover { border-color: var(--accent); }
   user-select: none; -webkit-user-select: none;
 }
 .tb-brand {
-  width: 260px; flex-shrink: 0; display: flex; justify-content: space-between; align-items: center;
+  width: var(--side); flex-shrink: 0; display: flex; justify-content: space-between; align-items: center;
   padding: 0 8px 0 16px; font-weight: 700; font-size: 17px; height: 100%; border-right: 1px solid var(--border);
 }
 .tb-main { flex: 1; min-width: 0; display: flex; gap: 8px; align-items: center; padding: 0 12px; height: 100%; }

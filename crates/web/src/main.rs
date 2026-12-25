@@ -21,7 +21,7 @@ mod util;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use components::{detail::DetailPanel, results::Results, sidebar::Sidebar, toolbar::Toolbar, upload::{DropOverlay, UploadPanel}};
+use components::{detail::DetailPanel, results::Results, sidebar::Sidebar, splitter::{Pane, Splitter, Widths}, toolbar::Toolbar, upload::{DropOverlay, UploadPanel}};
 use state::{ctx, Ctx};
 
 fn main() {
@@ -337,11 +337,16 @@ fn Main() -> impl IntoView {
         }
     });
 
+    let widths = Widths::load();
+    widths.apply();
+    let has_detail = Memo::new(move |_| c.selected.get().is_some());
+
     view! {
         <offline::OfflineBanner />
-        <div class="layout" class:with-detail=move || c.selected.get().is_some()
+        <div class="layout" class:with-detail=has_detail
             class:has-player=move || player::player().doc.get().is_some()>
             <Sidebar />
+            <Splitter pane=Pane::Sidebar widths=widths />
             <main class="main">
                 <crate::components::farm_io::HitNotice />
                 <crate::components::onedrive::BackupNotice />
@@ -355,6 +360,9 @@ fn Main() -> impl IntoView {
                     <Results />
                 </Show>
             </main>
+            <Show when=move || has_detail.get()>
+                <Splitter pane=Pane::Detail widths=widths />
+            </Show>
             {move || c.selected.get().map(|id| view! { <DetailPanel id=id /> })}
         </div>
         <UploadPanel />

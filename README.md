@@ -338,6 +338,10 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Wechsel (3 s bis 1 min je Bild), Videos laufen bis zum Ende; zufällige
   Reihenfolge, Zoom mit zwei Fingern/Doppeltippen, nach unten wischen schließt.
   Der Bildschirm bleibt während der Diashow an.
+- **Breite der Bereiche** einstellbar: die Trennlinien zwischen Seitenleiste,
+  Dokumentliste und Detailansicht lassen sich ziehen (oder per Tabulator
+  ansteuern und mit ←/→ verschieben), Doppelklick bzw. Eingabe setzt sie zurück.
+  Der Browser merkt sich die Einstellung.
 - Vorschau (PDF, Bilder, Text), Vorschaubilder in der Liste, Dokumentdatum,
   Notizen, Hell/Dunkel-Modus, Tastenkürzel (`/` = Suche, `Esc` = schließen).
 
