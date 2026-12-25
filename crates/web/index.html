@@ -18,7 +18,10 @@
   <link data-trunk rel="copy-dir" href="diashow" />
   <!-- Vermittlungsseite der Craft-Editoren (WordCraft, GridCraft, DeckCraft), läuft im iframe -->
   <link data-trunk rel="copy-dir" href="craft-host" />
-  <link data-trunk rel="rust" data-wasm-opt="z" data-bin="web" />
+  <!-- Ab Rust 1.101 fehlt wegen strip = true (Cargo.toml) die Liste der WebAssembly-Features, an der wasm-opt
+       sie erkennt; ohne diese Angaben bricht es ab. Es sind die, die Rust ohnehin voraussetzt. -->
+  <link data-trunk rel="rust" data-wasm-opt="z" data-bin="web"
+        data-wasm-opt-params="--enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue" />
 </head>
 <body></body>
 </html>
