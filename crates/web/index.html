@@ -7,6 +7,10 @@
   <title>Büro – Dokumente</title>
   <link data-trunk rel="css" href="style.css" />
   <link data-trunk rel="icon" href="favicon.svg" />
+  <!-- Als App installierbar; auf iPhone und iPad Voraussetzung für Benachrichtigungen -->
+  <link rel="manifest" href="/api/public/manifest" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <link data-trunk rel="copy-dir" href="icons" />
   <link data-trunk rel="copy-file" href="licenses.html" />
   <!-- Service Worker: Oberfläche und gewählte Dokumente offline (src/offline.rs) -->
   <link data-trunk rel="copy-file" href="sw.js" />

@@ -1428,3 +1428,52 @@ pub struct HitFetch {
     #[serde(default)]
     pub apply: bool,
 }
+
+/// Anlässe für Push-Benachrichtigungen (je Gerät)
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PushEvents {
+    /// Neue Blink-Aufnahme
+    pub blink: bool,
+    /// Sicherung nach OneDrive fehlgeschlagen
+    pub backup: bool,
+    /// Neue Dokumente
+    pub documents: bool,
+}
+
+impl Default for PushEvents {
+    fn default() -> Self {
+        PushEvents { blink: true, backup: true, documents: true }
+    }
+}
+
+/// Browser für Push-Benachrichtigungen anmelden (Angaben aus `PushSubscription`)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushDeviceInput {
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    pub name: String,
+    #[serde(default)]
+    pub events: PushEvents,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushEndpoint {
+    pub endpoint: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PushStatus {
+    /// Öffentlicher Schlüssel des Servers (base64url)
+    pub public_key: String,
+    pub devices: Vec<PushDevice>,
+}
+
+/// Für Benachrichtigungen angemeldetes Gerät
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushDevice {
+    pub name: String,
+    pub created_at: i64,
+    pub last_sent_at: Option<i64>,
+    pub last_error: Option<String>,
+}

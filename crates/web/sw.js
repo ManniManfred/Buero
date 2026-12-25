@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Manfred Roßkamp
 //
-// Service Worker der Weboberfläche: macht die App offline nutzbar.
+// Service Worker der Weboberfläche: macht die App offline nutzbar und zeigt Push-Benachrichtigungen.
 //
 // Caches:
 // - APP: Dateien der Oberfläche (index.html, WebAssembly, Ansichten). Online immer
@@ -54,6 +54,39 @@ self.addEventListener("message", (e) => {
   } else if (d.type === "clear-app") {
     e.waitUntil(caches.delete(APP).then(() => reply(e, { ok: true })));
   }
+});
+
+// ---------------------------------------------------------------------------
+// Push-Benachrichtigungen (Inhalt: crates/server/src/push.rs, An- und Abmelden: src/push.rs)
+
+// Immer etwas anzeigen: Bleibt eine Nachricht unsichtbar, entzieht der Browser die Erlaubnis
+self.addEventListener("push", (e) => {
+  let m = {};
+  try { m = e.data ? e.data.json() : {}; } catch (err) { /* unlesbar */ }
+  const options = {
+    body: m.body || "",
+    icon: "/icons/icon-192.png",
+    badge: "/icons/badge-96.png",
+    lang: "de",
+    data: { url: m.url || "/" },
+  };
+  if (m.tag) Object.assign(options, { tag: m.tag, renotify: true });
+  e.waitUntil(self.registration.showNotification(m.title || "Büro", options));
+});
+
+// Angetippt: ein offenes Büro nach vorn holen, sonst öffnen
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const url = new URL((e.notification.data || {}).url || "/", self.location.origin);
+  if (url.origin !== self.location.origin) return;
+  e.waitUntil((async () => {
+    const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    // Nur die Oberfläche selbst: keine Freigabeseiten, keine eingebetteten Editoren
+    const open = all.find((c) => c.frameType === "top-level" && new URL(c.url).pathname === "/");
+    if (!open) return self.clients.openWindow(url.href);
+    open.postMessage({ type: "open", hash: url.hash });
+    return open.focus();
+  })());
 });
 
 function reply(e, msg) {

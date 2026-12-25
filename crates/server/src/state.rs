@@ -43,6 +43,8 @@ pub struct Inner {
     /// Basis-Adresse der letzten angemeldeten Anfrage – für Hintergrundaufträge,
     /// die Euro-Office einen Link auf Büro geben müssen (ohne `BUERO_PUBLIC_URL`)
     pub seen_base: std::sync::RwLock<Option<String>>,
+    /// Neue Dokumente, die noch als Push-Benachrichtigung gemeldet werden
+    pub push: crate::push::Queue,
     /// Craft-Editoren und Tupfer Designer (mitgeliefert bzw. nachgeladen)
     pub webapps: crate::webapps::WebApps,
 }
@@ -165,6 +167,7 @@ pub(crate) async fn test_state() -> (AppState, tokio::sync::mpsc::UnboundedRecei
             share_limit: crate::security::Limiter::new("Test"),
             share_uploads: Default::default(),
             seen_base: Default::default(),
+            push: Default::default(),
             webapps,
         }),
     };

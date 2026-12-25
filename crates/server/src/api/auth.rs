@@ -57,7 +57,9 @@ pub async fn login(
 
 pub async fn logout(State(st): State<AppState>, req: Request) -> AppResult<StatusCode> {
     if let Some(t) = token_from_request(&req) {
-        sqlx::query("DELETE FROM sessions WHERE token_hash = ?").bind(hash_token(&t)).execute(&st.pool).await?;
+        let hash = hash_token(&t);
+        sqlx::query("DELETE FROM sessions WHERE token_hash = ?").bind(&hash).execute(&st.pool).await?;
+        sqlx::query("DELETE FROM push_devices WHERE session_hash = ?").bind(&hash).execute(&st.pool).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

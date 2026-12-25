@@ -18,6 +18,7 @@ enum Pane {
     Appearance,
     Sync,
     Offline,
+    Push,
     Shares,
     Mail,
     Camera,
@@ -36,6 +37,7 @@ impl Pane {
             v.push(Pane::Sync);
         } else {
             v.push(Pane::Offline);
+            v.push(Pane::Push);
         }
         v.extend([Pane::Shares, Pane::Mail, Pane::Camera, Pane::Farm, Pane::Mcp, Pane::Backup, Pane::Maintenance, Pane::Search, Pane::About]);
         v
@@ -47,6 +49,7 @@ impl Pane {
             Pane::Appearance => "Erscheinungsbild",
             Pane::Sync => "Sync-Ordner",
             Pane::Offline => "Offline",
+            Pane::Push => "Benachrichtigungen",
             Pane::Shares => "Freigaben",
             Pane::Mail => "E-Mail",
             Pane::Camera => "Kameras",
@@ -65,6 +68,7 @@ impl Pane {
             Pane::Appearance => "image",
             Pane::Sync => "folder",
             Pane::Offline => "cloud-download",
+            Pane::Push => "bell",
             Pane::Shares => "link",
             Pane::Mail => "email",
             Pane::Camera => "video",
@@ -104,6 +108,7 @@ pub fn Settings() -> impl IntoView {
                             Pane::Appearance => view! { <AppearancePane /> }.into_any(),
                             Pane::Sync => view! { <crate::components::drive::DriveSection /> }.into_any(),
                             Pane::Offline => view! { <crate::offline::OfflineSection /> }.into_any(),
+                            Pane::Push => view! { <crate::push::PushSection /> }.into_any(),
                             Pane::Shares => view! { <SharesPane /> }.into_any(),
                             Pane::Mail => view! { <crate::components::mail::MailSection /> }.into_any(),
                             Pane::Camera => view! { <crate::components::blink::BlinkSection /> }.into_any(),
@@ -144,6 +149,7 @@ fn GeneralPane() -> impl IntoView {
                     if !crate::offline::confirm_logout(c).await {
                         return;
                     }
+                    crate::push::disable(c).await;
                     let _ = c.api.send_empty::<()>("POST", "/api/auth/logout", None).await;
                     if is_desktop() {
                         crate::components::drive::sync(c, false);
@@ -168,6 +174,7 @@ fn GeneralPane() -> impl IntoView {
                     }
                     match c.api.send_empty::<()>("POST", "/api/auth/logout-all", None).await {
                         Ok(()) => {
+                            crate::push::disable(c).await;
                             if is_desktop() {
                                 crate::components::drive::sync(c, false);
                             }

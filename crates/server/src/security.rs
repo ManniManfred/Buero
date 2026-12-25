@@ -282,6 +282,7 @@ pub async fn init_auth(data_dir: &Path, password: Option<&str>, pool: &sqlx::Sql
         let changed = !f.password_hash.is_empty() && !verify_password_async(pw.to_string(), f.password_hash.clone()).await;
         if changed {
             let n = sqlx::query("DELETE FROM sessions").execute(pool).await?.rows_affected();
+            sqlx::query("DELETE FROM push_devices").execute(pool).await?;
             f.epoch = random_hex();
             tracing::warn!("BUERO_PASSWORD wurde geändert – {n} Anmeldung(en) beendet");
         }
@@ -300,6 +301,7 @@ pub async fn init_auth(data_dir: &Path, password: Option<&str>, pool: &sqlx::Sql
 /// Alle Anmeldungen und Datei-Links ungültig machen („Überall abmelden“)
 pub async fn logout_everywhere(st: &AppState) -> Result<u64, AppError> {
     let n = sqlx::query("DELETE FROM sessions").execute(&st.pool).await?.rows_affected();
+    sqlx::query("DELETE FROM push_devices").execute(&st.pool).await?;
     let epoch = random_hex();
     let mut f: AuthFile = tokio::fs::read(st.config.data_dir.join(AUTH_FILE))
         .await

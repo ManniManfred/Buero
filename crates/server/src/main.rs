@@ -17,6 +17,7 @@ mod mail;
 mod musescore;
 mod onedrive;
 mod preview;
+mod push;
 mod search;
 mod security;
 mod sign;
@@ -99,6 +100,7 @@ async fn run(config: &config::Config) -> anyhow::Result<bool> {
             share_limit: security::Limiter::new("Freigabe-Passwort"),
             share_uploads: Default::default(),
             seen_base: Default::default(),
+            push: Default::default(),
             webapps: webapps::WebApps::new(config),
         }),
     };
@@ -111,6 +113,7 @@ async fn run(config: &config::Config) -> anyhow::Result<bool> {
     mail::spawn(state.clone());
     api::farm_hit_spawn(state.clone());
     onedrive::spawn(state.clone());
+    push::spawn(state.clone());
     worker::requeue_pending(&state).await?;
     preview::spawn_backfill(state.clone());
     webapps::spawn(state.clone());

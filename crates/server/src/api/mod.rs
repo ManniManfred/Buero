@@ -33,6 +33,7 @@ mod desktop;
 pub(crate) mod documents;
 pub(crate) mod office;
 mod onedrive;
+mod push;
 mod shares;
 mod sync;
 mod tags;
@@ -113,6 +114,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/onedrive/connection", post(onedrive::connect).delete(onedrive::disconnect))
         .route("/api/onedrive/backups", get(onedrive::backups).post(onedrive::backup))
         .route("/api/onedrive/backups/{name}/restore", post(onedrive::restore))
+        .route("/api/push", get(push::status))
+        .route("/api/push/device", axum::routing::put(push::register).delete(push::unregister))
+        .route("/api/push/test", post(push::test))
         .route("/api/blink", get(blink::status).patch(blink::update))
         .route("/api/blink/key", post(blink::create_key).delete(blink::delete_key))
         .route("/api/blink/helper-key", post(blink::create_helper_key).delete(blink::delete_helper_key))
@@ -126,6 +130,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/health", get(|| async { "ok" }))
         .route("/api/public/branding", get(branding::get))
         .route("/api/public/branding/logo", get(branding::logo))
+        .route("/api/public/manifest", get(push::manifest))
         .route("/api/public/web-files", get(web_files))
         .route("/api/public/webapp-versions", get(crate::webapps::versions))
         .route("/api/auth/status", get(auth::status))
