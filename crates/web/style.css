@@ -229,8 +229,12 @@ button.link.th-sort.active { color: var(--accent); }
   border: 1px solid transparent; cursor: pointer; align-items: start;
 }
 .row:hover { background: var(--panel); border-color: var(--border); }
-.row.selected { background: var(--accent-soft); border-color: var(--accent); }
-.row.checked { background: var(--accent-soft); }
+/* Angehakt: heller Hintergrund; markiert: kräftiger mit Rahmen; geöffnet: Balken links */
+.row.checked, .row.selected { background: var(--accent-soft); }
+.row.marked { background: color-mix(in srgb, var(--accent) 20%, var(--panel)); border-color: var(--accent); }
+.row.selected { box-shadow: inset 3px 0 0 var(--accent); }
+.results:focus { outline: none; }
+.results:focus-visible .row.cursor { outline: 1px dashed var(--text); outline-offset: -4px; }
 .row input[type=checkbox] { margin-top: 4px; }
 .thumb {
   width: 56px; height: 72px; border-radius: 4px; overflow: hidden; background: var(--bg); border: 1px solid var(--border);

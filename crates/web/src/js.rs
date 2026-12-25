@@ -6,6 +6,17 @@
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = r#"
+export function focus_quiet(el) { el.focus({ preventScroll: true }); }
+export function scroll_nearest(el) { el.scrollIntoView({ block: "nearest" }); }
+"#)]
+extern "C" {
+    /// Fokus setzen, ohne zu rollen
+    pub fn focus_quiet(el: &web_sys::Element);
+    /// Nur so weit rollen, dass das Element sichtbar ist
+    pub fn scroll_nearest(el: &web_sys::Element);
+}
+
+#[wasm_bindgen(inline_js = r#"
 // Abgelegte Dateien samt Ordnern einlesen. Die Einträge müssen noch während des
 // drop-Ereignisses geholt werden; das Durchlaufen der Ordner geht danach.
 // Ergebnis: null ohne Ordner, sonst Liste von { path: ["Ordner", "Unter", "datei.pdf"], file } –

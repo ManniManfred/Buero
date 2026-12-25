@@ -119,6 +119,10 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   - **Eingang**: alle Dokumente, die noch keiner Sammlung zugeordnet sind.
   - Zuordnen per Drag & Drop (Dokument auf Sammlung ziehen), im Detailbereich
     oder für viele Dokumente gleichzeitig (Mehrfachauswahl).
+    Markieren wie im Dateimanager: Klick, Strg+Klick (einzeln dazu/weg),
+    Umschalt+Klick (Bereich), Pfeiltasten, Pos1/Ende (mit Umschalt erweitern),
+    Strg+A. **Leertaste** oder ein Klick auf ein Kästchen hakt alle markierten
+    Dokumente an bzw. ab, Eingabe öffnet, Esc hebt die Markierung auf.
     Beide zeigen die Sammlungen als auf- und zuklappbaren Baum mit Suchfeld
     (`finanzen / rech` sucht im ganzen Pfad); in der Detailansicht ist der Weg
     zu den zugeordneten Sammlungen schon aufgeklappt.

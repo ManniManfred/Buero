@@ -75,6 +75,12 @@ pub struct Ctx {
 
     pub selected: RwSignal<Option<i64>>,
     pub checked: RwSignal<HashSet<i64>>,
+    /// Markierte Dokumente der Liste (Klick, Strg, Umschalt, Pfeiltasten); die Leertaste hakt sie an
+    pub marked: RwSignal<HashSet<i64>>,
+    /// Anfang des Bereichs bei Umschalt + Klick bzw. Pfeiltaste
+    pub mark_anchor: RwSignal<Option<i64>>,
+    /// Zeile, von der aus die Pfeiltasten weitergehen
+    pub mark_cursor: RwSignal<Option<i64>>,
     pub uploads: RwSignal<Vec<UploadItem>>,
     pub toast: RwSignal<Option<(String, bool)>>,
     pub show_settings: RwSignal<bool>,
@@ -147,6 +153,9 @@ impl Ctx {
             request_seq: RwSignal::new(0),
             selected: RwSignal::new(None),
             checked: RwSignal::new(HashSet::new()),
+            marked: RwSignal::new(HashSet::new()),
+            mark_anchor: RwSignal::new(None),
+            mark_cursor: RwSignal::new(None),
             uploads: RwSignal::new(Vec::new()),
             toast: RwSignal::new(None),
             show_settings: RwSignal::new(false),
@@ -195,6 +204,80 @@ impl Ctx {
         self.farm_tab.set(tab.to_string());
         self.farm_dashboard.set(true);
         self.dashboard.set(true);
+    }
+
+    /// Dokumente der Liste vom Anfang des Bereichs bis `id` (einschließlich, in beide Richtungen).
+    /// Ohne Anfang gilt das geöffnete Dokument, sonst nur `id` selbst.
+    fn range_to(&self, id: i64) -> Vec<i64> {
+        self.results.with_untracked(|r| {
+            let pos = |id: i64| r.iter().position(|d| d.id == id);
+            let start = self.mark_anchor.get_untracked().and_then(pos)
+                .or_else(|| self.selected.get_untracked().and_then(pos));
+            match (start, pos(id)) {
+                (Some(a), Some(b)) => r[a.min(b)..=a.max(b)].iter().map(|d| d.id).collect(),
+                _ => vec![id],
+            }
+        })
+    }
+
+    /// Nur dieses Dokument markieren
+    pub fn mark_only(&self, id: i64) {
+        self.marked.set(HashSet::from([id]));
+        self.mark_anchor.set(Some(id));
+        self.mark_cursor.set(Some(id));
+    }
+
+    /// Markierung eines Dokuments umschalten (Strg + Klick, Strg + Leertaste)
+    pub fn mark_toggle(&self, id: i64) {
+        self.marked.update(|m| if !m.remove(&id) { m.insert(id); });
+        self.mark_anchor.set(Some(id));
+        self.mark_cursor.set(Some(id));
+    }
+
+    /// Vom Anfang des Bereichs bis zu diesem Dokument markieren (Umschalttaste); mit `add`
+    /// bleibt die bisherige Markierung bestehen. Der Anfang bleibt für den nächsten Bereich.
+    pub fn mark_range(&self, id: i64, add: bool) {
+        let ids = self.range_to(id);
+        if self.mark_anchor.get_untracked().is_none() {
+            self.mark_anchor.set(self.selected.get_untracked().filter(|s| ids.contains(s)).or(Some(id)));
+        }
+        self.marked.update(|m| {
+            if !add { m.clear(); }
+            m.extend(ids);
+        });
+        self.mark_cursor.set(Some(id));
+    }
+
+    pub fn clear_marks(&self) {
+        self.marked.set(HashSet::new());
+        self.mark_anchor.set(None);
+        self.mark_cursor.set(None);
+    }
+
+    fn set_checked(&self, ids: impl IntoIterator<Item = i64>, on: bool) {
+        self.checked.update(|s| {
+            for i in ids {
+                if on { s.insert(i); } else { s.remove(&i); }
+            }
+        });
+    }
+
+    /// Leertaste: alle markierten Dokumente anhaken; sind es schon alle, abhaken
+    pub fn check_marked(&self) {
+        let ids = self.marked.get_untracked();
+        let on = self.checked.with_untracked(|s| ids.iter().any(|i| !s.contains(i)));
+        self.set_checked(ids, on);
+    }
+
+    /// Klick auf ein Kästchen: gilt für alle markierten Dokumente, wenn dieses dazugehört
+    /// (mit Umschalttaste wird vorher bis hierher markiert), sonst nur für dieses.
+    pub fn check_click(&self, id: i64, on: bool, shift: bool) {
+        if shift {
+            self.mark_range(id, false);
+        } else if !self.marked.with_untracked(|m| m.contains(&id)) {
+            self.mark_only(id);
+        }
+        self.set_checked(self.marked.get_untracked(), on);
     }
 
     pub fn reload(&self) {

@@ -249,6 +249,7 @@ fn Main() -> impl IntoView {
         c.sort.track();
         c.refresh.track();
         c.checked.set(Default::default());
+        c.clear_marks();
         c.search(false);
     });
     Effect::new(move |prev: Option<()>| {

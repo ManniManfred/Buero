@@ -136,6 +136,8 @@ fn FilterBar() -> impl IntoView {
                     let t = c.took_ms.get();
                     let mut s = format!("{n} Treffer · {t:.1} ms");
                     if c.fuzzy.get() { s.push_str(" · unscharfe Suche (keine exakten Treffer)"); }
+                    let marked = c.marked.with(|m| m.len());
+                    if marked > 1 { s.push_str(&format!(" · {marked} markiert (Leertaste hakt an/ab)")); }
                     s
                 }}
             </span>

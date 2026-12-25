@@ -6,7 +6,7 @@ use shared::DocumentSummary;
 
 use crate::components::sidebar::DRAG_MIME;
 use crate::icons::{Icon, KindIcon};
-use crate::state::ctx;
+use crate::state::{ctx, Ctx};
 use crate::util::{format_date, format_size, format_ts, status_label};
 
 #[component]
@@ -17,7 +17,7 @@ pub fn Results() -> impl IntoView {
         n > 0 && c.checked.with(|s| s.len()) >= n
     };
     view! {
-        <div class="results">
+        <div class="results" id="results" tabindex="0" on:keydown=move |ev| on_key(c, &ev)>
             <Show when=move || !c.results.with(|r| r.is_empty())
                 fallback=move || view! {
                     <div class="empty">
@@ -46,6 +46,74 @@ pub fn Results() -> impl IntoView {
                 </Show>
             </Show>
         </div>
+    }
+}
+
+/// Tastatur der Liste wie in einem Dateimanager: Pfeiltasten, Pos1 und Ende markieren (Umschalt erweitert,
+/// Strg bewegt nur die Zeile), Leertaste hakt die markierten Dokumente an, Eingabe öffnet.
+fn on_key(c: Ctx, ev: &web_sys::KeyboardEvent) {
+    let (shift, ctrl) = (ev.shift_key(), ev.ctrl_key() || ev.meta_key());
+    let key = ev.key();
+    // Knöpfe und Kästchen behandeln Leertaste und Eingabe selbst
+    let on_control = event_target::<web_sys::Element>(ev).closest("button, input, select, a").ok().flatten().is_some();
+    let cursor = c.mark_cursor.get_untracked().or_else(|| c.selected.get_untracked());
+    match key.as_str() {
+        "ArrowDown" | "ArrowUp" | "Home" | "End" if !ev.alt_key() => {
+            let target = c.results.with_untracked(|r| {
+                let last = r.len().checked_sub(1)?;
+                let pos = cursor.and_then(|id| r.iter().position(|d| d.id == id));
+                let i = match (key.as_str(), pos) {
+                    ("Home", _) => 0,
+                    ("End", _) => last,
+                    ("ArrowDown", Some(p)) => (p + 1).min(last),
+                    (_, Some(p)) => p.saturating_sub(1),
+                    (_, None) => if key == "ArrowUp" { last } else { 0 },
+                };
+                Some(r[i].id)
+            });
+            let Some(id) = target else { return };
+            ev.prevent_default();
+            if shift {
+                c.mark_range(id, ctrl);
+            } else if ctrl {
+                c.mark_cursor.set(Some(id));
+            } else {
+                c.mark_only(id);
+            }
+            focus_list();
+            if let Some(row) = document().get_element_by_id(&format!("doc-{id}")) {
+                crate::js::scroll_nearest(&row);
+            }
+        }
+        " " if !on_control => {
+            match cursor {
+                Some(id) if ctrl => c.mark_toggle(id),
+                _ if c.marked.with_untracked(|m| m.is_empty()) => return,
+                _ => c.check_marked(),
+            }
+            ev.prevent_default();
+        }
+        "Enter" if !on_control => if let Some(id) = cursor {
+            ev.prevent_default();
+            c.selected.set(Some(id));
+        },
+        "a" | "A" if ctrl && !shift => {
+            ev.prevent_default();
+            c.marked.set(c.results.with_untracked(|r| r.iter().map(|d| d.id).collect()));
+        }
+        // Erst die Markierung aufheben; das nächste Esc schließt die Detailansicht
+        "Escape" if c.marked.with_untracked(|m| m.len() > 1) => {
+            ev.stop_propagation();
+            c.clear_marks();
+        }
+        _ => {}
+    }
+}
+
+/// Tastatur der Liste zuordnen (nach einem Klick in eine Zeile oder auf ein Kästchen)
+fn focus_list() {
+    if let Some(el) = document().get_element_by_id("results") {
+        crate::js::focus_quiet(&el);
     }
 }
 
@@ -79,13 +147,17 @@ fn ResultRow(doc: DocumentSummary) -> impl IntoView {
     let this_playing = move || p.doc.get() == Some(id) && p.playing.get();
 
     view! {
-        <div class="row" class:selected=move || c.selected.get() == Some(id) class:checked=is_checked
+        <div class="row" id=format!("doc-{id}") class:marked=move || c.marked.with(|m| m.contains(&id))
+            class:cursor=move || c.mark_cursor.get() == Some(id)
+            class:selected=move || c.selected.get() == Some(id) class:checked=is_checked
             class:playing=move || p.doc.get() == Some(id)
             draggable="true"
             on:dragstart=move |ev| {
-                // Mehrfachauswahl ziehen, sonst nur dieses Dokument
-                let mut ids: Vec<i64> = c.checked.with_untracked(|s| s.iter().copied().collect());
-                if !ids.contains(&id) { ids = vec![id]; }
+                // Angehakte bzw. markierte Dokumente ziehen, wenn dieses dazugehört, sonst nur dieses
+                let ids: Vec<i64> = [c.checked, c.marked].iter()
+                    .find(|s| s.with_untracked(|s| s.contains(&id)))
+                    .map(|s| s.with_untracked(|s| s.iter().copied().collect()))
+                    .unwrap_or_else(|| vec![id]);
                 if let Some(dt) = ev.data_transfer() {
                     let s = ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
                     let _ = dt.set_data(DRAG_MIME, &s);
@@ -111,12 +183,27 @@ fn ResultRow(doc: DocumentSummary) -> impl IntoView {
                 }
             }
             class:drop-target=move || drop_target.get()
-            on:click=move |_| c.selected.set(Some(id))>
-            <input type="checkbox" prop:checked=is_checked
-                on:click=move |ev| ev.stop_propagation()
-                on:change=move |ev| {
-                    let on = event_target_checked(&ev);
-                    c.checked.update(|s| { if on { s.insert(id); } else { s.remove(&id); } });
+            // Umschalt + Klick soll keinen Text markieren
+            on:mousedown=move |ev| if ev.shift_key() { ev.prevent_default() }
+            on:click=move |ev| {
+                let ctrl = ev.ctrl_key() || ev.meta_key();
+                if ev.shift_key() {
+                    c.mark_range(id, ctrl);
+                } else if ctrl {
+                    c.mark_toggle(id);
+                } else {
+                    c.mark_only(id);
+                    c.selected.set(Some(id));
+                }
+                focus_list();
+            }>
+            <input type="checkbox" title="Anhaken (gilt für alle markierten Dokumente; Leertaste)" prop:checked=is_checked
+                // click statt change: nur dort ist die Umschalttaste bekannt (kommt auch bei der Leertaste)
+                on:click=move |ev| {
+                    ev.stop_propagation();
+                    c.check_click(id, event_target_checked(&ev), ev.shift_key());
+                    // Mit der Maus (detail > 0): danach gilt die Leertaste wieder der Markierung
+                    if ev.detail() > 0 { focus_list(); }
                 } />
             <div class="thumb">
                 {match thumb {
