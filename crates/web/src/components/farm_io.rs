@@ -188,7 +188,7 @@ pub fn FarmExchange() -> impl IntoView {
             </div>
         </div>
 
-        <HitCard busy=busy pin=hit_pin since=hit_since fetch=Callback::new(move |_| run_hit(false)) />
+        {c.is_admin().then(|| view! { <HitCard busy=busy pin=hit_pin since=hit_since fetch=Callback::new(move |_| run_hit(false)) /> })}
 
         {move || preview.get().map(|r| {
             let what = if r.kind == FARM_FIELD { "Schläge" } else { "Tiere" };

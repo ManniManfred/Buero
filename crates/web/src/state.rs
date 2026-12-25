@@ -47,11 +47,13 @@ pub const HIT_DISMISSED_KEY: &str = "buero.hit_dismissed";
 pub const FARM_TABS: [&str; 3] = ["schlaege", "tiere", "austausch"];
 
 /// Feste Ansichten im Bereich „Aufgaben“ (Teil der Adresse `#/aufgaben/<ansicht>`)
-pub const TODO_TABS: [&str; 4] = ["mein-tag", "wichtig", "geplant", "alle"];
+pub const TODO_TABS: [&str; 5] = ["mein-tag", "mir", "wichtig", "geplant", "alle"];
 
 #[derive(Clone, Copy)]
 pub struct Ctx {
     pub api: Api,
+    /// Wer angemeldet ist und ob er verwalten darf
+    pub me: RwSignal<shared::AuthStatus>,
     pub collections: RwSignal<Vec<Collection>>,
     pub tags: RwSignal<Vec<Tag>>,
     /// Landwirtschaft: Schläge und Tiere (auch abgegebene)
@@ -145,6 +147,7 @@ impl Ctx {
     pub fn new() -> Self {
         Ctx {
             api: Api::new(),
+            me: RwSignal::new(shared::AuthStatus::default()),
             collections: RwSignal::new(Vec::new()),
             tags: RwSignal::new(Vec::new()),
             farm: RwSignal::new(Vec::new()),
@@ -362,8 +365,16 @@ impl Ctx {
         self.load_hit().await;
     }
 
+    /// Darf Einstellungen, Sicherung und Benutzer ändern
+    pub fn is_admin(&self) -> bool {
+        self.me.with_untracked(|m| m.admin)
+    }
+
     /// Stand des HI-Tier-Abrufs (für den Hinweis bei Fehlern)
     pub async fn load_hit(&self) {
+        if !self.is_admin() {
+            return;
+        }
         if let Ok(v) = self.api.get::<shared::HitSettings>("/api/farm/hit").await {
             if self.hit.with_untracked(|h| h.as_ref() != Some(&v)) {
                 self.hit.set(Some(v));

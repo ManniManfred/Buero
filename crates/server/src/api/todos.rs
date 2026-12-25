@@ -8,13 +8,14 @@ use std::collections::HashMap;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::Json;
+use axum::{Extension, Json};
 use sqlx::{SqliteConnection, SqlitePool};
 
 use shared::{
-    Todo, TodoColumn, TodoColumnInput, TodoDocument, TodoInput, TodoList, TodoListInput, TodoMove, TodoStep, TodoUpdate, Todos,
+    Todo, TodoColumn, TodoColumnInput, TodoDocument, TodoInput, TodoList, TodoListInput, TodoMove, TodoStep, TodoUpdate, TodoUser, Todos,
 };
 
+use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use crate::util::{now, valid_date};
@@ -34,6 +35,7 @@ struct Row {
     note: String,
     due: Option<String>,
     starred: bool,
+    assignee_id: Option<i64>,
     created_at: i64,
     done_at: Option<i64>,
 }
@@ -56,7 +58,7 @@ async fn load(pool: &SqlitePool, user: i64) -> AppResult<Todos> {
         }
     }
 
-    const COLS: &str = "id, list_id, column_id, title, note, due, starred, created_at, done_at";
+    const COLS: &str = "id, list_id, column_id, title, note, due, starred, assignee_id, created_at, done_at";
     let mut rows: Vec<Row> = sqlx::query_as(&format!("SELECT {COLS} FROM todos WHERE done_at IS NULL ORDER BY list_id, position, id DESC"))
         .fetch_all(&mut *tx)
         .await?;
@@ -87,6 +89,13 @@ async fn load(pool: &SqlitePool, user: i64) -> AppResult<Todos> {
         farm.entry(todo).or_default().push(id);
     }
 
+    let users = sqlx::query_as::<_, (i64, String, bool)>("SELECT id, name, active FROM users ORDER BY name")
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(|(id, name, active)| TodoUser { id, name, active })
+        .collect();
+
     let first: HashMap<i64, i64> = lists.iter().filter_map(|l| Some((l.id, l.columns.first()?.id))).collect();
     let todos = rows
         .into_iter()
@@ -101,16 +110,17 @@ async fn load(pool: &SqlitePool, user: i64) -> AppResult<Todos> {
             note: r.note,
             due: r.due,
             starred: r.starred,
+            assignee_id: r.assignee_id,
             my_day: days.remove(&r.id),
             created_at: r.created_at,
             done_at: r.done_at,
         })
         .collect();
-    Ok(Todos { lists, todos })
+    Ok(Todos { lists, users, todos })
 }
 
-pub async fn list(State(st): State<AppState>) -> AppResult<Json<Todos>> {
-    Ok(Json(load(&st.pool, 0).await?))
+pub async fn list(State(st): State<AppState>, Extension(me): Extension<CurrentUser>) -> AppResult<Json<Todos>> {
+    Ok(Json(load(&st.pool, me.id).await?))
 }
 
 fn clean_name(name: Option<&str>, missing: &str) -> AppResult<String> {
@@ -131,6 +141,14 @@ fn clean_date(d: Option<&str>) -> AppResult<Option<String>> {
 
 async fn list_of_todo(c: &mut SqliteConnection, id: i64) -> AppResult<i64> {
     sqlx::query_scalar("SELECT list_id FROM todos WHERE id = ?").bind(id).fetch_optional(c).await?.ok_or_else(AppError::not_found)
+}
+
+/// 0 = niemand
+async fn check_assignee(st: &AppState, user: i64) -> AppResult<()> {
+    if user != 0 && crate::auth::active_user(st, user).await.is_none() {
+        return Err(AppError::bad_request("Diesen Benutzer gibt es nicht oder er ist gesperrt"));
+    }
+    Ok(())
 }
 
 async fn check_list(c: &mut SqliteConnection, id: i64) -> AppResult<()> {
@@ -180,10 +198,12 @@ async fn link(c: &mut SqliteConnection, todo: i64, documents: &[i64], farm: &[i6
 }
 
 /// Aufgabe anlegen; Antwort ist ihre Nummer
-pub async fn create(State(st): State<AppState>, Json(i): Json<TodoInput>) -> AppResult<Json<i64>> {
+pub async fn create(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Json(i): Json<TodoInput>) -> AppResult<Json<i64>> {
     let title = clean_name(Some(&i.title), "Titel fehlt")?;
     let due = clean_date(i.due.as_deref())?;
     let my_day = clean_date(i.my_day.as_deref())?;
+    let assignee = i.assignee_id.unwrap_or(0);
+    check_assignee(&st, assignee).await?;
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
     let list = match i.list_id {
         Some(l) => l,
@@ -195,24 +215,30 @@ pub async fn create(State(st): State<AppState>, Json(i): Json<TodoInput>) -> App
     }
     let position = top(&mut tx, list).await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO todos (list_id, column_id, title, due, starred, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        "INSERT INTO todos (list_id, column_id, title, due, starred, assignee_id, position, created_at) VALUES (?, ?, ?, ?, ?, NULLIF(?, 0), ?, ?) RETURNING id",
     )
     .bind(list)
     .bind(i.column_id)
     .bind(title)
     .bind(due)
     .bind(i.starred)
+    .bind(assignee)
     .bind(position)
     .bind(now())
     .fetch_one(&mut *tx)
     .await?;
-    set_day(&mut tx, id, 0, my_day).await?;
+    set_day(&mut tx, id, me.id, my_day).await?;
     link(&mut tx, id, &i.document_ids, &i.farm_ids).await?;
     tx.commit().await?;
     Ok(Json(id))
 }
 
-pub async fn update(State(st): State<AppState>, Path(id): Path<i64>, Json(u): Json<TodoUpdate>) -> AppResult<StatusCode> {
+pub async fn update(
+    State(st): State<AppState>,
+    Extension(me): Extension<CurrentUser>,
+    Path(id): Path<i64>,
+    Json(u): Json<TodoUpdate>,
+) -> AppResult<StatusCode> {
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
     let list = list_of_todo(&mut tx, id).await?;
     if let Some(t) = &u.title {
@@ -226,10 +252,14 @@ pub async fn update(State(st): State<AppState>, Path(id): Path<i64>, Json(u): Js
         sqlx::query("UPDATE todos SET due = ? WHERE id = ?").bind(clean_date(Some(d))?).bind(id).execute(&mut *tx).await?;
     }
     if let Some(d) = &u.my_day {
-        set_day(&mut tx, id, 0, clean_date(Some(d))?).await?;
+        set_day(&mut tx, id, me.id, clean_date(Some(d))?).await?;
     }
     if let Some(s) = u.starred {
         sqlx::query("UPDATE todos SET starred = ? WHERE id = ?").bind(s).bind(id).execute(&mut *tx).await?;
+    }
+    if let Some(a) = u.assignee_id {
+        check_assignee(&st, a).await?;
+        sqlx::query("UPDATE todos SET assignee_id = NULLIF(?, 0) WHERE id = ?").bind(a).bind(id).execute(&mut *tx).await?;
     }
     if let Some(done) = u.done {
         // Ein schon gesetzter Zeitpunkt bleibt stehen
@@ -431,7 +461,7 @@ mod tests {
     use crate::state::{cleanup_test_state, test_state};
 
     async fn add(st: &AppState, title: &str) -> i64 {
-        create(State(st.clone()), Json(TodoInput { title: title.into(), ..Default::default() })).await.unwrap().0
+        create(State(st.clone()), Extension(CurrentUser::main()), Json(TodoInput { title: title.into(), ..Default::default() })).await.unwrap().0
     }
 
     async fn all(st: &AppState) -> Todos {
@@ -443,7 +473,7 @@ mod tests {
     }
 
     async fn change(st: &AppState, id: i64, u: TodoUpdate) -> AppResult<StatusCode> {
-        update(State(st.clone()), Path(id), Json(u)).await
+        update(State(st.clone()), Extension(CurrentUser::main()), Path(id), Json(u)).await
     }
 
     async fn shift(st: &AppState, id: i64, column_id: i64, before: Option<i64>) -> AppResult<StatusCode> {
@@ -514,6 +544,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn my_day_and_assignee_per_user() {
+        let (st, _rx) = test_state().await;
+        let anna: i64 = sqlx::query_scalar("INSERT INTO users (name, password_hash, created_at) VALUES ('Anna', '', 1) RETURNING id")
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
+        let me = CurrentUser { id: anna, name: "Anna".into(), admin: false };
+        let id = add(&st, "A").await;
+        let day = "2026-03-04";
+        let u = TodoUpdate { my_day: Some(day.into()), assignee_id: Some(anna), ..Default::default() };
+        update(State(st.clone()), Extension(me), Path(id), Json(u)).await.unwrap();
+        let hers = load(&st.pool, anna).await.unwrap().todos.remove(0);
+        assert_eq!((hers.my_day.as_deref(), hers.assignee_id), (Some(day), Some(anna)));
+        assert_eq!(one(&st, id).await.my_day, None);
+        assert!(change(&st, id, TodoUpdate { assignee_id: Some(99), ..Default::default() }).await.is_err());
+
+        // Fälliges gehört nur zum Zuständigen
+        change(&st, id, TodoUpdate { due: Some(day.into()), ..Default::default() }).await.unwrap();
+        let t = one(&st, id).await;
+        assert!(t.in_my_day(day, anna) && !t.in_my_day(day, 0));
+
+        // Gelöschter Benutzer: Aufgabe bleibt ohne Zuständigen
+        sqlx::query("DELETE FROM users").execute(&st.pool).await.unwrap();
+        assert_eq!(one(&st, id).await.assignee_id, None);
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM todo_days").fetch_one(&st.pool).await.unwrap(), 0);
+        cleanup_test_state(&st);
+    }
+
+    #[tokio::test]
     async fn fields_and_links() {
         let (st, _rx) = test_state().await;
         let doc: i64 = sqlx::query_scalar(
@@ -527,7 +586,7 @@ mod tests {
             .await
             .unwrap();
         let input = TodoInput { title: "Zahlen".into(), document_ids: vec![doc, 999], farm_ids: vec![cow], ..Default::default() };
-        let id = create(State(st.clone()), Json(input)).await.unwrap().0;
+        let id = create(State(st.clone()), Extension(CurrentUser::main()), Json(input)).await.unwrap().0;
         let t = one(&st, id).await;
         assert_eq!((t.documents.len(), t.farm_ids.as_slice()), (1, [cow].as_slice()));
 

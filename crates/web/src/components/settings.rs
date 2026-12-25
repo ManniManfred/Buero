@@ -15,6 +15,7 @@ const SOURCE_URL: &str = env!("CARGO_PKG_REPOSITORY");
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pane {
     General,
+    Users,
     Appearance,
     Sync,
     Offline,
@@ -30,20 +31,29 @@ enum Pane {
 }
 
 impl Pane {
-    fn all() -> Vec<Pane> {
-        let mut v = vec![Pane::General, Pane::Appearance];
+    /// Bereiche für die angemeldete Person; Verwaltung nur für Verwalter
+    fn all(admin: bool) -> Vec<Pane> {
+        let mut v = vec![Pane::General];
+        if admin {
+            v.extend([Pane::Users, Pane::Appearance]);
+        }
         if is_desktop() {
             v.push(Pane::Sync);
         } else {
             v.push(Pane::Offline);
         }
-        v.extend([Pane::Shares, Pane::Mail, Pane::Camera, Pane::Farm, Pane::Mcp, Pane::Backup, Pane::Maintenance, Pane::Search, Pane::About]);
+        v.push(Pane::Shares);
+        if admin {
+            v.extend([Pane::Mail, Pane::Camera, Pane::Farm, Pane::Mcp, Pane::Backup, Pane::Maintenance]);
+        }
+        v.extend([Pane::Search, Pane::About]);
         v
     }
 
     fn label(self) -> &'static str {
         match self {
             Pane::General => "Allgemein",
+            Pane::Users => "Benutzer",
             Pane::Appearance => "Erscheinungsbild",
             Pane::Sync => "Sync-Ordner",
             Pane::Offline => "Offline",
@@ -62,6 +72,7 @@ impl Pane {
     fn icon(self) -> &'static str {
         match self {
             Pane::General => "settings",
+            Pane::Users => "users",
             Pane::Appearance => "image",
             Pane::Sync => "folder",
             Pane::Offline => "cloud-download",
@@ -92,7 +103,7 @@ pub fn Settings() -> impl IntoView {
                 </div>
                 <div class="settings-body">
                     <nav class="settings-nav">
-                        {Pane::all().into_iter().map(|p| view! {
+                        {Pane::all(c.is_admin()).into_iter().map(|p| view! {
                             <button class:active=move || pane.get() == p on:click=move |_| pane.set(p)>
                                 <Icon name=p.icon() />{p.label()}
                             </button>
@@ -101,6 +112,7 @@ pub fn Settings() -> impl IntoView {
                     <div class="settings-pane">
                         {move || match pane.get() {
                             Pane::General => view! { <GeneralPane /> }.into_any(),
+                            Pane::Users => view! { <crate::components::users::UsersSection /> }.into_any(),
                             Pane::Appearance => view! { <AppearancePane /> }.into_any(),
                             Pane::Sync => view! { <crate::components::drive::DriveSection /> }.into_any(),
                             Pane::Offline => view! { <crate::offline::OfflineSection /> }.into_any(),
@@ -138,6 +150,7 @@ fn GeneralPane() -> impl IntoView {
             <hr />
         </Show>
         <h3>"Anmeldung"</h3>
+        <crate::components::users::OwnAccount />
         <div class="button-row">
             <button on:click=move |_| {
                 spawn_local(async move {

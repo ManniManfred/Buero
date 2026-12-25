@@ -1112,3 +1112,10 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
   .board-col { flex-basis: 84vw; }
   .todo-add input, .todo-dialog input, .todo-dialog select, .todo-dialog textarea { font-size: 16px; } /* kein Auto-Zoom unter iOS */
 }
+
+/* Benutzer */
+.user-form { display: flex; flex-direction: column; gap: 10px; max-width: 360px; margin: 8px 0; }
+.user-form h4 { margin: 0; }
+.user-row > .grow { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.user-row .chip { cursor: default; }
+.user-row.locked { opacity: .65; }

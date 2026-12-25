@@ -36,6 +36,11 @@ fn day(days: i32) -> String {
     format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
 }
 
+/// Nummer des angemeldeten Benutzers (0 = Hauptanmeldung)
+fn me(c: Ctx) -> i64 {
+    c.me.with_untracked(|m| m.user_id)
+}
+
 fn today() -> String {
     day(0)
 }
@@ -186,10 +191,11 @@ fn list_of_tab(tab: &str) -> Option<i64> {
 }
 
 /// Offene Aufgaben einer Ansicht in Gruppen (Überschrift, Aufgaben) und die erledigten
-fn grouped(t: &Todos, tab: &str, today: &str, tomorrow: &str) -> (Vec<(String, Vec<Todo>)>, Vec<Todo>) {
+fn grouped(t: &Todos, tab: &str, me: i64, today: &str, tomorrow: &str) -> (Vec<(String, Vec<Todo>)>, Vec<Todo>) {
     let list = list_of_tab(tab);
     let shown = |x: &&Todo| match tab {
-        "mein-tag" => x.in_my_day(today),
+        "mein-tag" => x.in_my_day(today, me),
+        "mir" => x.assignee_id == Some(me),
         "wichtig" => x.starred,
         "geplant" => x.due.is_some(),
         "alle" => true,
@@ -227,7 +233,7 @@ pub fn TodoNav() -> impl IntoView {
     let c = ctx();
     let active = move |tab: &str| c.dashboard.get() && c.todo_tab.with(|t| t == tab);
     let open = move || c.dashboard.get() && c.todo_tab.with(|t| !t.is_empty());
-    let due = move || c.todos.with(|t| { let d = today(); t.todos.iter().filter(|x| x.is_due(&d)).count() });
+    let due = move || c.todos.with(|t| { let d = today(); t.todos.iter().filter(|x| x.is_due(&d) && x.concerns(me(c))).count() });
     view! {
         <div class="nav-item" on:click=move |_| c.open_todos("mein-tag") title="Aufgaben, Listen und Board">
             <span class="label"><Icon name="todo" />"Aufgaben"</span>
@@ -236,12 +242,12 @@ pub fn TodoNav() -> impl IntoView {
             </Show>
         </div>
         <Show when=open>
-            {[("mein-tag", "Mein Tag", "sun"), ("wichtig", "Wichtig", "star"), ("geplant", "Geplant", "calendar"), ("alle", "Alle", "layers")]
-                .into_iter().map(|(tab, label, icon)| view! {
+            {[("mein-tag", "Mein Tag", "sun"), ("mir", "Mir zugewiesen", "users"), ("wichtig", "Wichtig", "star"), ("geplant", "Geplant", "calendar"), ("alle", "Alle", "layers")]
+                .into_iter().filter(|t| t.0 != "mir" || me(c) != 0).map(|(tab, label, icon)| view! {
                     <div class="nav-item small sub" class:active=move || active(tab) on:click=move |_| c.open_todos(tab)>
                         <span class="label"><Icon name=icon />{label}</span>
                         <span class="count">{move || c.todos.with(|t| {
-                            let n = grouped(t, tab, &today(), "").0.iter().map(|g| g.1.len()).sum::<usize>();
+                            let n = grouped(t, tab, me(c), &today(), "").0.iter().map(|g| g.1.len()).sum::<usize>();
                             (n > 0).then_some(n)
                         })}</span>
                     </div>
@@ -282,6 +288,7 @@ pub fn TodoView() -> impl IntoView {
     });
     let title = move || match tab.get().as_str() {
         "mein-tag" => "Mein Tag".to_string(),
+        "mir" => "Mir zugewiesen".into(),
         "wichtig" => "Wichtig".into(),
         "geplant" => "Geplant".into(),
         "alle" => "Alle Aufgaben".into(),
@@ -365,6 +372,7 @@ fn TodoRows(tab: String) -> impl IntoView {
     let show_list = !matches!(list, Some(_)) && tab != "alle";
     let empty = match tab.as_str() {
         "mein-tag" => "Für heute steht nichts an. Mit der Sonne an einer Aufgabe kommt sie in „Mein Tag“; Fälliges erscheint von selbst.",
+        "mir" => "Dir ist nichts zugewiesen.",
         "wichtig" => "Keine wichtigen Aufgaben. Der Stern an einer Aufgabe markiert sie.",
         "geplant" => "Keine Aufgaben mit Fälligkeitsdatum.",
         _ => "Keine offenen Aufgaben.",
@@ -374,12 +382,13 @@ fn TodoRows(tab: String) -> impl IntoView {
         title,
         list_id: list,
         starred: t1 == "wichtig",
+        assignee_id: (t1 == "mir").then(|| me(c)),
         my_day: (t1 == "mein-tag").then(today),
         due: (t1 == "geplant").then(today),
         ..Default::default()
     };
     let placeholder = if tab == "geplant" { "Aufgabe für heute hinzufügen" } else { "Aufgabe hinzufügen" };
-    let data = Memo::new(move |_| c.todos.with(|t| grouped(t, &tab, &today(), &day(1))));
+    let data = Memo::new(move |_| c.todos.with(|t| grouped(t, &tab, me(c), &today(), &day(1))));
     let names = Memo::new(move |_| data.with(|d| d.0.iter().map(|g| g.0.clone()).collect::<Vec<_>>()));
     view! {
         <div class="todo-list">
@@ -425,11 +434,15 @@ fn Meta(t: Todo, #[prop(optional)] list: Option<String>) -> impl IntoView {
     let has_note = !t.note.trim().is_empty();
     let due = t.due.clone().map(|d| (d.clone(), t.is_due(&today()) && d < today()));
     let farm_ids = t.farm_ids.clone();
+    let assignee = t.assignee_id;
     view! {
         <div class="todo-meta">
             {list.map(|l| view! { <span class="muted">{l}</span> })}
             {due.map(|(d, late)| view! {
                 <span class="todo-date" class:late=late title="Fällig"><Icon name="calendar" class="sm" />{due_label(&d, &today(), &day(1))}</span>
+            })}
+            {move || c.todos.with(|v| assignee.and_then(|a| v.users.iter().find(|u| u.id == a).map(|u| u.name.clone()))).map(|n| view! {
+                <span class="muted" title="Zuständig"><Icon name="users" class="sm" />{n}</span>
             })}
             {steps.map(|s| view! { <span class="muted" title="Teilschritte"><Icon name="check" class="sm" />{s}</span> })}
             {has_note.then(|| view! { <span class="muted" title="Mit Notiz"><Icon name="text" class="sm" /></span> })}
@@ -728,6 +741,8 @@ fn TodoForm(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
     let in_day = Memo::new(move |_| get().my_day.as_deref() == Some(today().as_str()));
     let place = Memo::new(move |_| { let t = get(); (t.list_id, t.column_id, t.is_done()) });
     let lists = Memo::new(move |_| c.todos.with(|t| t.lists.clone()));
+    let users = Memo::new(move |_| c.todos.with(|t| t.users.clone()));
+    let assignee = Memo::new(move |_| get().assignee_id);
 
     let delete = move |_| {
         spawn_local(async move {
@@ -776,6 +791,20 @@ fn TodoForm(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
                     }}
                 </select>
             </label>
+            <Show when=move || !users.with(Vec::is_empty)>
+                <label>"Zuständig"
+                    <select on:change=move |ev| if let Ok(a) = event_target_value(&ev).parse() {
+                        set(TodoUpdate { assignee_id: Some(a), ..Default::default() });
+                    }>
+                        {move || { let cur = assignee.get(); view! {
+                            <option value="0" prop:selected=cur.is_none()>"Niemand"</option>
+                            {users.get().into_iter().filter(|u| u.active || Some(u.id) == cur).map(|u| view! {
+                                <option value=u.id.to_string() prop:selected=Some(u.id) == cur>{u.name}</option>
+                            }).collect_view()}
+                        } }}
+                    </select>
+                </label>
+            </Show>
             <label>"Fällig"
                 <input type="date" prop:value=move || due.get()
                     on:change=move |ev| set(TodoUpdate { due: Some(event_target_value(&ev)), ..Default::default() }) />
@@ -1022,7 +1051,7 @@ pub fn TodoCard() -> impl IntoView {
     let c = ctx();
     let rows = Memo::new(move |_| {
         let t = today();
-        let mut v: Vec<Todo> = c.todos.with(|d| d.todos.iter().filter(|x| !x.is_done() && x.in_my_day(&t)).cloned().collect());
+        let mut v: Vec<Todo> = c.todos.with(|d| d.todos.iter().filter(|x| !x.is_done() && x.in_my_day(&t, me(c))).cloned().collect());
         // Überfälliges zuerst, Aufgaben ohne Datum zuletzt
         v.sort_by_key(|x| (x.due.is_none(), x.due.clone()));
         v
@@ -1050,12 +1079,13 @@ mod tests {
         let mut t = Todos {
             lists: vec![TodoList { id: 1, name: "Hof".into(), ..Default::default() }, TodoList { id: 2, name: "Büro".into(), ..Default::default() }],
             todos: vec![todo(1, 1, Some("2026-03-05")), todo(2, 1, None), todo(3, 2, Some("2026-03-01")), todo(4, 2, Some("2026-03-04")), todo(5, 2, Some("2026-03-04"))],
+            ..Default::default()
         };
         t.todos[1].starred = true;
         t.todos[1].my_day = Some("2026-03-04".into());
         t.todos[4].done_at = Some(1);
         let view = |tab: &str| {
-            let (g, done) = grouped(&t, tab, "2026-03-04", "2026-03-05");
+            let (g, done) = grouped(&t, tab, 7, "2026-03-04", "2026-03-05");
             let g: Vec<(String, Vec<i64>)> = g.into_iter().map(|(n, v)| (n, v.iter().map(|x| x.id).collect())).collect();
             (g, done.len())
         };
@@ -1065,5 +1095,12 @@ mod tests {
         assert_eq!(view("geplant"), (vec![g("Überfällig", &[3]), g("Heute", &[4]), g("Morgen", &[1])], 1));
         assert_eq!(view("alle"), (vec![g("Hof", &[1, 2]), g("Büro", &[3, 4])], 1));
         assert_eq!(view("board/2"), (vec![g("", &[3, 4])], 1));
+        // Fälliges anderer gehört nicht in „Mein Tag“, selbst Vorgemerktes schon
+        t.todos[1].assignee_id = Some(8);
+        t.todos[2].assignee_id = Some(8);
+        t.todos[3].assignee_id = Some(7);
+        let ids = |tab: &str| grouped(&t, tab, 7, "2026-03-04", "2026-03-05").0.iter().flat_map(|g| g.1.iter().map(|x| x.id)).collect::<Vec<_>>();
+        assert_eq!(ids("mein-tag"), [2, 4]);
+        assert_eq!(ids("mir"), [4]);
     }
 }

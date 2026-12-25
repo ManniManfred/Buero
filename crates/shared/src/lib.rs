@@ -300,6 +300,9 @@ pub struct UploadResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoginRequest {
+    /// Leer = Hauptanmeldung (`BUERO_PASSWORD`)
+    #[serde(default)]
+    pub username: String,
     pub password: String,
 }
 
@@ -324,10 +327,53 @@ pub struct SignedLink {
     pub path: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct AuthStatus {
     pub auth_required: bool,
     pub authenticated: bool,
+    /// Angemeldeter Benutzer; 0 und leerer Name = Hauptanmeldung
+    #[serde(default)]
+    pub user_id: i64,
+    #[serde(default)]
+    pub user: String,
+    /// Darf Einstellungen, Sicherung und Benutzer ändern (Server ohne Benutzerverwaltung: immer)
+    #[serde(default = "yes")]
+    pub admin: bool,
+}
+
+/// Mindestlänge der Passwörter von Benutzern
+pub const MIN_PASSWORD_LEN: usize = 8;
+
+/// Benutzer (`/api/users`, nur für Verwalter)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct User {
+    pub id: i64,
+    pub name: String,
+    pub admin: bool,
+    /// `false` = gesperrt
+    pub active: bool,
+    pub created_at: i64,
+    pub last_login: Option<i64>,
+}
+
+/// Benutzer anlegen (Name und Passwort nötig) oder ändern (nur angegebene Felder)
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct UserInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
+}
+
+/// Eigenes Passwort ändern (`POST /api/auth/password`)
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PasswordChange {
+    pub current: String,
+    pub new: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -1474,7 +1520,10 @@ pub struct Todo {
     /// Fällig am `YYYY-MM-DD`
     pub due: Option<String>,
     pub starred: bool,
-    /// Tag `YYYY-MM-DD`, für den die Aufgabe in „Mein Tag“ steht
+    /// Zuständiger Benutzer
+    #[serde(default)]
+    pub assignee_id: Option<i64>,
+    /// Tag `YYYY-MM-DD`, für den die Aufgabe in „Mein Tag“ des angemeldeten Benutzers steht
     pub my_day: Option<String>,
     pub created_at: i64,
     pub done_at: Option<i64>,
@@ -1493,10 +1542,22 @@ impl Todo {
     pub fn is_due(&self, today: &str) -> bool {
         !self.is_done() && self.due.as_deref().is_some_and(|d| d <= today)
     }
-    /// Gehört in „Mein Tag“: dafür vorgemerkt oder fällig
-    pub fn in_my_day(&self, today: &str) -> bool {
-        self.my_day.as_deref() == Some(today) || self.is_due(today)
+    /// Gehört in „Mein Tag“ von Benutzer `me`: dafür vorgemerkt oder fällig (und niemand anderem zugewiesen)
+    pub fn in_my_day(&self, today: &str, me: i64) -> bool {
+        self.my_day.as_deref() == Some(today) || (self.is_due(today) && self.concerns(me))
     }
+    /// Benutzer `me` oder niemandem zugewiesen
+    pub fn concerns(&self, me: i64) -> bool {
+        self.assignee_id.is_none_or(|a| a == me)
+    }
+}
+
+/// Benutzer zur Auswahl als Zuständiger
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TodoUser {
+    pub id: i64,
+    pub name: String,
+    pub active: bool,
 }
 
 /// `GET /api/todos`: alle Listen, alle offenen und die zuletzt erledigten Aufgaben
@@ -1504,6 +1565,9 @@ impl Todo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Todos {
     pub lists: Vec<TodoList>,
+    /// Benutzer, denen sich Aufgaben zuweisen lassen (gesperrte nur zur Anzeige)
+    #[serde(default)]
+    pub users: Vec<TodoUser>,
     pub todos: Vec<Todo>,
 }
 
@@ -1523,6 +1587,9 @@ pub struct TodoInput {
     pub starred: bool,
     #[serde(default)]
     pub my_day: Option<String>,
+    /// Zuständiger Benutzer
+    #[serde(default)]
+    pub assignee_id: Option<i64>,
     #[serde(default)]
     pub document_ids: Vec<i64>,
     #[serde(default)]
@@ -1549,6 +1616,9 @@ pub struct TodoUpdate {
     pub my_day: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done: Option<bool>,
+    /// Zuständiger Benutzer; 0 = niemand
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee_id: Option<i64>,
     /// Ersetzt alle Teilschritte
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps: Option<Vec<TodoStep>>,

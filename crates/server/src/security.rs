@@ -324,20 +324,25 @@ fn epoch(st: &AppState) -> String {
 /// damit Vorschaubilder im Browser-Cache bleiben.
 const FILE_KEY_WINDOW: i64 = 6 * 3600;
 
-pub fn file_key(st: &AppState) -> FileKey {
+/// Schlüssel eines Benutzers (0 = Hauptanmeldung): `<ablauf>.<benutzer>.<signatur>`.
+/// Er gilt nur, solange der Benutzer nicht gesperrt oder gelöscht ist.
+pub fn file_key(st: &AppState, user: i64) -> FileKey {
     if st.config.password.is_none() {
         return FileKey::default();
     }
     let exp = (now() / FILE_KEY_WINDOW + 2) * FILE_KEY_WINDOW;
-    let sig = sign::sign(&st.secret, &format!("files:{}:{exp}", epoch(st)));
-    FileKey { key: format!("{exp}.{sig}"), expires_at: exp }
+    let sig = sign::sign(&st.secret, &format!("files:{}:{user}:{exp}", epoch(st)));
+    FileKey { key: format!("{exp}.{user}.{sig}"), expires_at: exp }
 }
 
-fn check_file_key(st: &AppState, key: &str) -> bool {
-    let Some((exp, sig)) = key.split_once('.') else { return false };
-    let Ok(exp) = exp.parse::<i64>() else { return false };
+/// Benutzer, für den der Schlüssel ausgestellt wurde
+fn check_file_key(st: &AppState, key: &str) -> Option<i64> {
+    let (exp, rest) = key.split_once('.')?;
+    let (user, sig) = rest.split_once('.')?;
+    let (exp, user) = (exp.parse::<i64>().ok()?, user.parse::<i64>().ok()?);
     let t = now();
-    exp > t && exp <= t + 2 * FILE_KEY_WINDOW + 60 && sign::verify(&st.secret, &format!("files:{}:{exp}", epoch(st)), sig)
+    let valid = exp > t && exp <= t + 2 * FILE_KEY_WINDOW + 60 && sign::verify(&st.secret, &format!("files:{}:{user}:{exp}", epoch(st)), sig);
+    valid.then_some(user)
 }
 
 /// Pfad samt Signatur, `secs` Sekunden gültig (nur für GET)
@@ -352,10 +357,12 @@ fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// Darf diese Anfrage ohne Sitzungs-Token durch? (Datei-Schlüssel `fk` für
-/// Dateien/Vorschaubilder/Text oder ein signierter Link)
-pub fn signed_access(st: &AppState, req: &Request) -> bool {
+/// Dateien/Vorschaubilder/Text oder ein signierter Link). Liefert den Benutzer, für den
+/// sie gilt; ein signierter Link gilt nur für seinen Pfad und zählt als Hauptanmeldung (0) –
+/// wer ihn ausstellen darf, entscheidet der Endpunkt, der ihn liefert.
+pub fn signed_access(st: &AppState, req: &Request) -> Option<i64> {
     if req.method() != axum::http::Method::GET && req.method() != axum::http::Method::HEAD {
-        return false;
+        return None;
     }
     let path = req.uri().path();
     let query = req.uri().query().unwrap_or("");
@@ -364,12 +371,12 @@ pub fn signed_access(st: &AppState, req: &Request) -> bool {
             || path.ends_with("/thumbnail")
             || path.ends_with("/preview")
             || path.ends_with("/text"));
-    if file_path && query_param(query, "fk").is_some_and(|k| check_file_key(st, k)) {
-        return true;
+    if let Some(user) = query_param(query, "fk").filter(|_| file_path).and_then(|k| check_file_key(st, k)) {
+        return Some(user);
     }
     match (query_param(query, "exp").and_then(|e| e.parse::<i64>().ok()), query_param(query, "sig")) {
-        (Some(exp), Some(sig)) => exp >= now() && sign::verify(&st.secret, &format!("get:{}:{path}:{exp}", epoch(st)), sig),
-        _ => false,
+        (Some(exp), Some(sig)) => (exp >= now() && sign::verify(&st.secret, &format!("get:{}:{path}:{exp}", epoch(st)), sig)).then_some(0),
+        _ => None,
     }
 }
 

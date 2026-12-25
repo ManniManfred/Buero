@@ -227,7 +227,17 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Detailansicht eines Dokuments und das Formular eines Schlags bzw. Tiers ihre Aufgaben
   und legen dort neue an. Dokumente im Papierkorb sind solange ausgeblendet, bei
   endgültig Gelöschtem bleibt die Aufgabe ohne Verknüpfung stehen. Die Übersicht zeigt, was
-  heute ansteht. Geladen werden alle offenen und die letzten 500 erledigten Aufgaben.
+  heute ansteht. Gibt es Benutzer, hat jede Aufgabe auf Wunsch einen **Zuständigen** („Mir
+  zugewiesen“, `#/aufgaben/mir`); „Mein Tag“ gilt je Person, Fälliges erscheint dort nur
+  beim Zuständigen bzw. ohne Zuständigen bei allen. Listen, Aufgaben und Stern sind gemeinsam. Geladen werden alle offenen und die letzten 500 erledigten Aufgaben.
+- **Benutzer** (Einstellungen → Benutzer): Zugänge mit Namen und eigenem Passwort, dazu
+  bleibt die **Hauptanmeldung** ohne Namen mit `BUERO_PASSWORD` bestehen. Alle Benutzer
+  sehen und bearbeiten **denselben Bestand** (Dokumente, Sammlungen, Tags, Betrieb, Aufgaben,
+  Freigabelinks, Papierkorb); Rechte je Sammlung gibt es nicht. **Verwalter** – immer auch die
+  Hauptanmeldung – dürfen außerdem Benutzer, Erscheinungsbild, Postfächer, Kameras,
+  HI-Tier, KI-Zugang, Datensicherung und Wartung. Benutzer lassen sich umbenennen, sperren und
+  löschen und bekommen bei Bedarf ein neues Passwort; ihr Passwort ändern sie selbst
+  unter Einstellungen → Allgemein.
 - **Datensicherung**: Backup als tar-Archiv herunterladen und wieder einspielen,
   direkt in der Oberfläche; auf Wunsch automatisch täglich oder wöchentlich nach
   **OneDrive** (siehe [Sicherung nach OneDrive](#sicherung-nach-onedrive)).
@@ -485,9 +495,15 @@ Minuten und ca. 2–4 GB RAM).
   (30 s, dann immer länger bis 1 h); parallele Versuche einer Adresse werden
   abgelehnt. Hinter CapRover/nginx zählt die echte Adresse aus `X-Forwarded-For`.
   Dasselbe gilt für Passwörter von Freigabelinks (gespeichert als Argon2-Hash).
+- **Benutzer**: eigene Passwörter (mindestens 8 Zeichen, gespeichert als Argon2-Hash) mit
+  derselben Sperre nach Fehlversuchen. Sperren, Löschen oder ein neues Passwort vom
+  Verwalter beenden alle Anmeldungen des Benutzers sofort; Gesperrte und Gelöschte
+  können auch mit noch offenen Datei-Links nichts mehr abrufen. Ohne `BUERO_PASSWORD` ist Büro offen, dann
+  lassen sich keine Benutzer anlegen. Freigabelinks und KI-Schlüssel gehören keinem
+  Benutzer und gelten nach dessen Löschen weiter.
 - **Abmelden**: Wird `BUERO_PASSWORD` geändert, sind beim nächsten Start alle
-  Anmeldungen beendet. In den Einstellungen meldet „Überall abmelden“ alle
-  Geräte ab.
+  Anmeldungen beendet. In den Einstellungen meldet „Überall abmelden“ als Verwalter alle
+  Geräte aller Benutzer ab, sonst nur die eigenen.
 - **Keine Zugangsdaten in URLs**: Vorschau, Vorschaubilder und Downloads nutzen
   einen Datei-Schlüssel, der nur Dateien lesen kann und nach 6–12 Stunden
   abläuft; der Backup-Download einen 5 Minuten gültigen Link.
@@ -960,8 +976,10 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 
 | Methode | Pfad | Zweck |
 |---|---|---|
-| `POST` | `/api/auth/login` | `{"password": "…"}` → `{"token": "…"}` |
-| `GET` | `/api/auth/status` | Anmeldung nötig / gültig? |
+| `POST` | `/api/auth/login` | `{"password": "…"}` → `{"token": "…"}`; als Benutzer zusätzlich `"username"` |
+| `POST` | `/api/auth/password` | Eigenes Passwort ändern: `{ "current", "new" }` |
+| `GET/POST` | `/api/users` · `PATCH/DELETE /api/users/{id}` | Benutzer (nur Verwalter) |
+| `GET` | `/api/auth/status` | Anmeldung nötig / gültig? Wer ist angemeldet, mit Verwalterrechten? |
 | `GET` | `/api/dashboard` | Übersicht: Speicherplatz (Datenträger, Belegung nach Bereichen) und Kennzahlen |
 | `GET` | `/api/desktop` · `/desktop/{datei}` | Angebotene Installationsdateien des Desktop-Clients · Download (ohne Anmeldung) |
 | `GET` | `/api/desktop/update?target=&arch=&bundle=&version=` | Update für den Desktop-Client (Tauri-Updater-Format, `204` = keins) |

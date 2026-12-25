@@ -39,8 +39,48 @@ mod tags;
 mod todos;
 pub(crate) mod trash;
 mod uploads;
+mod users;
 
 pub fn router(state: AppState) -> Router {
+    // Nur für Verwalter: Einstellungen, Zugänge, Sicherung und Wartung
+    let admin = Router::new()
+        .route("/api/users", get(users::list).post(users::create))
+        .route("/api/users/{id}", axum::routing::patch(users::update).delete(users::delete))
+        .route("/api/mail/accounts", get(mail::list).post(mail::create))
+        .route("/api/mail/accounts/{id}", axum::routing::patch(mail::update).delete(mail::delete))
+        .route("/api/mail/accounts/{id}/folders", post(mail::folders))
+        .route("/api/mail/accounts/{id}/run", post(mail::run))
+        .route("/api/mail/accounts/{id}/cancel", post(mail::cancel))
+        .route("/api/mail/in-collection/{id}", get(mail::count_in))
+        .route("/api/mail/move", post(mail::move_mails))
+        .route("/api/farm/enabled", axum::routing::put(farm::set_enabled))
+        .route("/api/farm/hit", get(farm_hit::get_settings).put(farm_hit::put_settings))
+        .route("/api/farm/hit/fetch", post(farm_hit::fetch))
+        .route("/api/webapps", get(crate::webapps::list))
+        .route("/api/webapps/check", post(crate::webapps::check_now))
+        .route("/api/admin/reindex", post(reindex))
+        .route("/api/admin/reprocess-failed", post(reprocess_failed))
+        .route("/api/admin/backup", get(backup::backup))
+        .route("/api/admin/restore", post(backup::restore).layer(DefaultBodyLimit::disable()))
+        .route("/api/admin/backup-link", post(auth::backup_link))
+        .route("/api/onedrive", get(onedrive::status).patch(onedrive::update))
+        .route("/api/onedrive/connection", post(onedrive::connect).delete(onedrive::disconnect))
+        .route("/api/onedrive/backups", get(onedrive::backups).post(onedrive::backup))
+        .route("/api/onedrive/backups/{name}/restore", post(onedrive::restore))
+        .route("/api/blink", get(blink::status).patch(blink::update))
+        .route("/api/blink/key", post(blink::create_key).delete(blink::delete_key))
+        .route("/api/blink/helper-key", post(blink::create_helper_key).delete(blink::delete_helper_key))
+        .route("/api/blink/record", post(blink::record))
+        .route("/api/mcp/tokens", get(mcp::list_tokens).post(mcp::create_token))
+        .route("/api/mcp/tokens/{id}", axum::routing::patch(mcp::update_token).delete(mcp::delete_token))
+        .route("/api/mcp/tokens/{id}/collections", axum::routing::put(mcp::set_token_collections))
+        .route("/api/branding", axum::routing::put(branding::set))
+        .route(
+            "/api/branding/logo",
+            post(branding::set_logo).delete(branding::delete_logo).layer(DefaultBodyLimit::max(branding::MAX_LOGO + 1024)),
+        )
+        .route_layer(middleware::from_fn(crate::auth::require_admin));
+
     let protected = Router::new()
         .route("/api/documents", get(documents::list).post(documents::upload))
         .route("/api/documents/bulk", post(documents::bulk))
@@ -64,13 +104,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/documents/{id}/email", get(mail::email_info))
         .route("/api/documents/{id}/links", get(links::get).post(links::add))
         .route("/api/documents/{id}/links/{target}", axum::routing::delete(links::remove))
-        .route("/api/mail/accounts", get(mail::list).post(mail::create))
-        .route("/api/mail/accounts/{id}", axum::routing::patch(mail::update).delete(mail::delete))
-        .route("/api/mail/accounts/{id}/folders", post(mail::folders))
-        .route("/api/mail/accounts/{id}/run", post(mail::run))
-        .route("/api/mail/accounts/{id}/cancel", post(mail::cancel))
-        .route("/api/mail/in-collection/{id}", get(mail::count_in))
-        .route("/api/mail/move", post(mail::move_mails))
         .route("/api/collections", get(collections::list).post(collections::create))
         .route(
             "/api/collections/{id}",
@@ -79,12 +112,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sync", get(sync::list))
         .route("/api/tags", get(tags::list).post(tags::create))
         .route("/api/farm", get(farm::list).post(farm::create))
-        .route("/api/farm/enabled", axum::routing::put(farm::set_enabled))
         .route("/api/farm/dashboard", get(farm::dashboard))
         .route("/api/farm/import", post(farm_io::import).layer(DefaultBodyLimit::max(farm_io::MAX_IMPORT)))
         .route("/api/farm/export/{kind}", get(farm_io::export))
-        .route("/api/farm/hit", get(farm_hit::get_settings).put(farm_hit::put_settings))
-        .route("/api/farm/hit/fetch", post(farm_hit::fetch))
         .route("/api/farm/export-link/{kind}", post(farm_io::export_link))
         .route("/api/farm/{id}", axum::routing::patch(farm::update).delete(farm::delete))
         .route("/api/tags/{id}", axum::routing::patch(tags::update).delete(tags::delete))
@@ -99,36 +129,15 @@ pub fn router(state: AppState) -> Router {
         .route("/api/shares", get(shares::list).post(shares::create))
         .route("/api/shares/{id}", axum::routing::delete(shares::delete))
         .route("/api/features", get(office::features))
-        .route("/api/branding", axum::routing::put(branding::set))
-        .route(
-            "/api/branding/logo",
-            post(branding::set_logo).delete(branding::delete_logo).layer(DefaultBodyLimit::max(branding::MAX_LOGO + 1024)),
-        )
         .route("/api/office/config/{id}", get(office::config))
-        .route("/api/webapps", get(crate::webapps::list))
-        .route("/api/webapps/check", post(crate::webapps::check_now))
         .route("/api/stats", get(stats))
         .route("/api/tasks", get(tasks))
         .route("/api/dashboard", get(dashboard::dashboard))
-        .route("/api/admin/reindex", post(reindex))
-        .route("/api/admin/reprocess-failed", post(reprocess_failed))
-        .route("/api/admin/backup", get(backup::backup))
-        .route("/api/admin/restore", post(backup::restore).layer(DefaultBodyLimit::disable()))
+        .route("/api/auth/password", post(users::change_password))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/logout-all", post(auth::logout_all))
         .route("/api/auth/file-key", get(auth::file_key))
-        .route("/api/admin/backup-link", post(auth::backup_link))
-        .route("/api/onedrive", get(onedrive::status).patch(onedrive::update))
-        .route("/api/onedrive/connection", post(onedrive::connect).delete(onedrive::disconnect))
-        .route("/api/onedrive/backups", get(onedrive::backups).post(onedrive::backup))
-        .route("/api/onedrive/backups/{name}/restore", post(onedrive::restore))
-        .route("/api/blink", get(blink::status).patch(blink::update))
-        .route("/api/blink/key", post(blink::create_key).delete(blink::delete_key))
-        .route("/api/blink/helper-key", post(blink::create_helper_key).delete(blink::delete_helper_key))
-        .route("/api/blink/record", post(blink::record))
-        .route("/api/mcp/tokens", get(mcp::list_tokens).post(mcp::create_token))
-        .route("/api/mcp/tokens/{id}", axum::routing::patch(mcp::update_token).delete(mcp::delete_token))
-        .route("/api/mcp/tokens/{id}/collections", axum::routing::put(mcp::set_token_collections))
+        .merge(admin)
         .route_layer(middleware::from_fn_with_state(state.clone(), crate::auth::require_auth));
 
     let public = Router::new()

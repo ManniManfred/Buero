@@ -69,6 +69,7 @@ fn App() -> impl IntoView {
         spawn_local(async move {
             match c.api.get::<shared::AuthStatus>("/api/auth/status").await {
                 Ok(s) if s.authenticated => {
+                    c.me.set(s);
                     if api::is_desktop() {
                         let base = c.api.base.get_untracked();
                         servers::ensure(&base);
@@ -184,6 +185,7 @@ fn ServerSetup(on_done: Callback<()>) -> impl IntoView {
 #[component]
 fn Login(on_done: Callback<()>) -> impl IntoView {
     let c = ctx();
+    let name = RwSignal::new(String::new());
     let pw = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let submit = move |ev: leptos::ev::SubmitEvent| {
@@ -195,7 +197,7 @@ fn Login(on_done: Callback<()>) -> impl IntoView {
                 .send::<_, shared::LoginResponse>(
                     "POST",
                     "/api/auth/login",
-                    &shared::LoginRequest { password: pw.get_untracked() },
+                    &shared::LoginRequest { username: name.get_untracked(), password: pw.get_untracked() },
                 )
                 .await;
             busy.set(false);
@@ -212,7 +214,10 @@ fn Login(on_done: Callback<()>) -> impl IntoView {
         <div class="center login-page">
             <form class="card login" on:submit=submit>
                 <h1 class="brand-name"><branding::Brand /></h1>
-                <input type="password" placeholder="Passwort" autofocus
+                <input type="text" name="username" placeholder="Name (leer = Hauptanmeldung)" autocomplete="username"
+                    autocapitalize="none" spellcheck="false" prop:value=move || name.get()
+                    on:input=move |ev| name.set(event_target_value(&ev)) />
+                <input type="password" placeholder="Passwort" autocomplete="current-password" autofocus
                     prop:value=move || pw.get()
                     on:input=move |ev| pw.set(event_target_value(&ev)) />
                 <button class="primary" type="submit" disabled=move || busy.get()>"Anmelden"</button>
@@ -353,7 +358,7 @@ fn Main() -> impl IntoView {
             <Splitter pane=Pane::Sidebar widths=widths />
             <main class="main">
                 <crate::components::farm_io::HitNotice />
-                <crate::components::onedrive::BackupNotice />
+                {c.is_admin().then(|| view! { <crate::components::onedrive::BackupNotice /> })}
                 <Show when=move || !c.dashboard.get()
                     fallback=move || if c.todo_tab.with(|t| !t.is_empty()) {
                         view! { <crate::components::todos::TodoView /> }.into_any()

@@ -7,7 +7,7 @@
 //! Lesezeichen und Neuladen landen an derselben Stelle.
 //!
 //! Aufbau der Adresse (Teile in dieser Reihenfolge, alle optional):
-//! `#/uebersicht`, `#/papierkorb`, `#/aufgaben/<ansicht>` (`mein-tag`, `wichtig`, `geplant`, `alle`, `liste/<id>`, `board/<id>`) bzw. `#/betrieb[/schlaege|/tiere|/austausch]` (Bereich Betrieb) · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` · `/aufgabe/<id>` ·
+//! `#/uebersicht`, `#/papierkorb`, `#/aufgaben/<ansicht>` (`mein-tag`, `mir`, `wichtig`, `geplant`, `alle`, `liste/<id>`, `board/<id>`) bzw. `#/betrieb[/schlaege|/tiere|/austausch]` (Bereich Betrieb) · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` · `/aufgabe/<id>` ·
 //! `/text/<id>` · `/office/<id>` · `/craft/<id>` · `/tupfer/<id>` · `/noten/<id>` · `/diashow/<id>` · `/einstellungen` · `/scannen`,
 //! dahinter `?q=…&tags=1,2&bezug=3,4&art=pdf&sort=…&unter=1` (`bezug`: Schläge bzw. Tiere).
 //! Zu `/text/<id>` gehört `ansicht=vorschau` bzw. `ansicht=beides` (Markdown; ohne Angabe nur der Text).
