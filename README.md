@@ -643,6 +643,11 @@ Der Bereich „Verträge“ (nur für Verwalter) zeigt je Vertrag Betrag, Kündi
 zugeordnete Buchungen und deren Summe der letzten 12 Monate, dazu alle laufenden Kosten im Monat.
 Anlegen geht dort, in der Detailansicht eines Dokuments und bei einer Buchung.
 
+Zu **„Kündigen bis“** legt Büro eine Aufgabe an, fällig zwei Wochen vorher (samt Erinnerung wie bei
+anderen Aufgaben). Sie steht in der privaten Liste „Verträge“ dessen, der den Vertrag speichert, damit
+andere Benutzer ihn nicht sehen, und lässt sich in eine andere Liste verschieben. Ein geänderter Tag
+passt sie an; ist sie erledigt, entsteht eine neue. Gelöschte legt Büro für denselben Tag nicht wieder an.
+
 Buchungen kommen auf zwei Wegen zu ihrem Vertrag:
 
 - Die **Vertragsnummer** (ab 5 Zeichen) steht im Verwendungszweck.

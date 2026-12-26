@@ -69,6 +69,8 @@ impl Contracts {
 
     fn refresh(self) {
         self.load();
+        // Die Aufgabe zum Kündigungstag kann sich geändert haben
+        spawn_local(async move { self.c.load_todos().await });
         let _ = self.changed.try_update(|n| *n += 1);
     }
 
@@ -241,6 +243,7 @@ fn Editor(contracts: Contracts, edit: Edit) -> impl IntoView {
                     {date("Kündigen bis", |f| &mut f.cancel_by)}
                 </div>
                 <p class="muted small">"Steht die Vertragsnummer (ab 5 Zeichen) im Verwendungszweck, ordnet Büro die Buchung von selbst zu."</p>
+                <p class="muted small">"Für „Kündigen bis“ legt Büro eine Aufgabe in deiner privaten Liste „Verträge“ an, fällig zwei Wochen vorher."</p>
                 <label>"Notiz"
                     <textarea rows="2" prop:value=move || form.with(|f| f.note.clone()) on:input=move |ev| form.update(|f| f.note = event_target_value(&ev))></textarea>
                 </label>
@@ -385,10 +388,15 @@ fn ContractDetail(contracts: Contracts, item: Memo<Contract>, id: i64) -> impl I
             let _ = bookings.try_set(Some(r));
         });
     });
+    // Liegt sie in der privaten Liste eines anderen, ist sie hier nicht zu sehen
+    let todo = move || {
+        let id = item.with(|x| x.todo_id)?;
+        c.todos.with(|t| t.todos.iter().find(|t| t.id == id).map(|t| (id, t.due.clone())))
+    };
     let remove = move |_| {
         let name = item.with_untracked(|x| x.data.name.clone());
         dialog::confirm_then(
-            dialog::confirm(format!("Vertrag „{name}“ löschen?"), "Dokumente und Buchungen bleiben erhalten, nur die Zuordnung geht verloren.").ok("Löschen").danger(),
+            dialog::confirm(format!("Vertrag „{name}“ löschen?"), "Dokumente und Buchungen bleiben erhalten, nur die Zuordnung geht verloren. Eine offene Kündigungsaufgabe wird mit gelöscht.").ok("Löschen").danger(),
             move || spawn_local(contracts.send("DELETE", format!("/api/contracts/{id}"))),
         );
     };
@@ -396,6 +404,12 @@ fn ContractDetail(contracts: Contracts, item: Memo<Contract>, id: i64) -> impl I
         <div class="contract-detail">
             {move || item.with(|x| x.data.start_date.clone()).map(|d| view! { <p class="small"><span class="muted">"Beginn: "</span>{format_date(&d)}</p> })}
             {move || item.with(|x| Some(x.data.note.clone()).filter(|n| !n.is_empty())).map(|n| view! { <p class="contract-note small">{n}</p> })}
+            {move || todo().map(|(todo, due)| view! {
+                <div class="small">
+                    <button class="link" on:click=move |_| c.todo.set(Some(todo))>"Aufgabe zur Kündigung"</button>
+                    {due.map(|d| format!(", fällig am {}", format_date(&d)))}
+                </div>
+            })}
             <div class="button-row">
                 <button on:click=move |_| contracts.editing.set(Some(Edit { id: Some(id), data: item.with_untracked(|x| x.data.clone()), ..Default::default() }))>
                     <Icon name="pencil" class="sm" />"Bearbeiten"

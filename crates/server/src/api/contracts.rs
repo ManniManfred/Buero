@@ -8,21 +8,32 @@
 //! Das Genaueste zählt; passt es auf mehrere Verträge, bleibt die Buchung frei.
 //! Was von Hand zugeordnet ist, ändert die Erkennung nie, alles andere rechnet
 //! sie bei jeder Änderung neu aus.
+//!
+//! Zum Kündigungstag gibt es eine Aufgabe ([`remind`]). Sie liegt in einer privaten
+//! Liste, denn gemeinsame sehen auch Benutzer, die keine Verträge sehen dürfen.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::Json;
-use shared::{AssignInput, Contract, ContractInput, ContractRule, TodoDocument};
+use axum::{Extension, Json};
+use shared::{AssignInput, Contract, ContractInput, ContractRule, TodoDocument, TodoInput};
 use sqlx::SqlitePool;
 
+use super::todos;
+use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult};
+use crate::history::{self, Kind};
+use crate::rights::Rights;
 use crate::state::AppState;
-use crate::util::{fmt_date, now, valid_date};
+use crate::util::{date_to_ts, fmt_date, now, valid_date};
 
 /// Kürzere Vertragsnummern stünden zu oft zufällig im Verwendungszweck
 const MIN_NUMBER: usize = 5;
+/// So viele Tage vor dem Kündigungstag wird die Aufgabe fällig
+const REMIND_DAYS: i64 = 14;
+/// Private Aufgabenliste für Kündigungen
+const TODO_LIST: &str = "Verträge";
 
 #[derive(sqlx::FromRow)]
 struct ContractRow {
@@ -36,6 +47,8 @@ struct ContractRow {
     amount: Option<i64>,
     months: i64,
     note: String,
+    todo_id: Option<i64>,
+    todo_for: Option<String>,
 }
 
 #[derive(sqlx::FromRow, Clone)]
@@ -279,6 +292,7 @@ pub async fn list(State(st): State<AppState>) -> AppResult<Json<Vec<Contract>>> 
     for (contract, id, title) in docs {
         documents.entry(contract).or_default().push(TodoDocument { id, title });
     }
+    let open: HashSet<i64> = sqlx::query_scalar("SELECT t.id FROM todos t JOIN contracts c ON c.todo_id = t.id WHERE t.done_at IS NULL").fetch_all(&st.pool).await?.into_iter().collect();
     // Bei MAX(date) nimmt SQLite den Betrag aus derselben Zeile
     let sums: Vec<(i64, i64, i64, String, i64)> = sqlx::query_as(
         "SELECT contract_id, COUNT(*), IFNULL(SUM(CASE WHEN date > ? AND currency = 'EUR' THEN amount END), 0), MAX(date), amount \
@@ -294,6 +308,7 @@ pub async fn list(State(st): State<AppState>) -> AppResult<Json<Vec<Contract>>> 
             id: c.id,
             documents: documents.remove(&c.id).unwrap_or_default(),
             rules: rules.remove(&c.id).unwrap_or_default(),
+            todo_id: c.todo_id.filter(|t| open.contains(t)),
             bookings: s.map_or(0, |s| s.1),
             year_sum: s.map_or(0, |s| s.2),
             last_date: s.map(|s| s.3.clone()),
@@ -338,6 +353,71 @@ fn check(mut i: ContractInput) -> AppResult<ContractInput> {
     Ok(i)
 }
 
+fn todo_title(name: &str) -> String {
+    format!("Vertrag kündigen: {name}")
+}
+
+/// Aufgabe zum Kündigungstag anlegen, anpassen oder entfernen; `old_name`: Name vor der Änderung.
+/// Was jemand an der Aufgabe geändert hat, bleibt, bis sich der Kündigungstag ändert.
+async fn remind(st: &AppState, rights: Rights, me: CurrentUser, id: i64, old_name: Option<&str>) -> AppResult<()> {
+    let c: ContractRow = sqlx::query_as("SELECT * FROM contracts WHERE id = ?").bind(id).fetch_one(&st.pool).await?;
+    let open: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM todos WHERE id = ? AND done_at IS NULL").bind(c.todo_id).fetch_optional(&st.pool).await?;
+    let today = crate::blink::local_date_time(now()).0;
+    let before = history::take(&st.pool, Kind::Todo, &open.into_iter().collect::<Vec<_>>()).await;
+    let ended = c.end_date.as_ref().is_some_and(|d| *d < today);
+    let Some(day) = c.cancel_by.filter(|_| !ended) else {
+        sqlx::query("DELETE FROM todos WHERE id = ?").bind(open).execute(&st.pool).await?;
+        sqlx::query("UPDATE contracts SET todo_for = NULL WHERE id = ?").bind(id).execute(&st.pool).await?;
+        before.record(&st.pool).await;
+        return Ok(());
+    };
+    if let (Some(todo), Some(old)) = (open, old_name) {
+        sqlx::query("UPDATE todos SET title = ? WHERE id = ? AND title = ?")
+            .bind(todo_title(&c.name))
+            .bind(todo)
+            .bind(todo_title(old))
+            .execute(&st.pool)
+            .await?;
+    }
+    if c.todo_for.as_ref() != Some(&day) && day >= today {
+        let due = date_to_ts(&day).map(|t| fmt_date(t - REMIND_DAYS * 86400)).unwrap_or_default().max(today);
+        let mut note = format!("Kündigen bis {}.{}.{}", &day[8..], &day[5..7], &day[..4]);
+        for (label, value) in [("Vertragspartner", &c.partner), ("Vertragsnummer", &c.number)] {
+            if !value.is_empty() {
+                note.push_str(&format!("\n{label}: {value}"));
+            }
+        }
+        let todo = match open {
+            Some(todo) => {
+                sqlx::query("UPDATE todos SET due = ?, note = ? WHERE id = ?").bind(due).bind(note).bind(todo).execute(&st.pool).await?;
+                todo
+            }
+            None => {
+                let document_ids = sqlx::query_scalar("SELECT document_id FROM contract_documents WHERE contract_id = ?").bind(id).fetch_all(&st.pool).await?;
+                let list_id = Some(todo_list(st, me.id).await?);
+                let todo = TodoInput { title: todo_title(&c.name), note, due: Some(due), list_id, document_ids, ..Default::default() };
+                todos::create(State(st.clone()), rights, Extension(me), Json(todo)).await?.0
+            }
+        };
+        sqlx::query("UPDATE contracts SET todo_id = ?, todo_for = ? WHERE id = ?").bind(todo).bind(day).bind(id).execute(&st.pool).await?;
+    }
+    before.record(&st.pool).await;
+    Ok(())
+}
+
+async fn todo_list(st: &AppState, user: i64) -> AppResult<i64> {
+    let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let found: Option<i64> =
+        sqlx::query_scalar("SELECT MIN(id) FROM todo_lists WHERE private_to = ? AND name = ?").bind(user).bind(TODO_LIST).fetch_one(&mut *tx).await?;
+    let id = match found {
+        Some(id) => id,
+        None => todos::insert_list(&mut tx, TODO_LIST, None, Some(user)).await?,
+    };
+    tx.commit().await?;
+    Ok(id)
+}
+
 /// `id`: vorhandenen ändern; liefert `None`, wenn es ihn nicht gibt
 async fn save(st: &AppState, id: Option<i64>, i: ContractInput) -> AppResult<Option<i64>> {
     let sql = if id.is_some() {
@@ -366,22 +446,42 @@ async fn save(st: &AppState, id: Option<i64>, i: ContractInput) -> AppResult<Opt
     Ok(found)
 }
 
-pub async fn create(State(st): State<AppState>, Json(i): Json<ContractInput>) -> AppResult<Json<i64>> {
-    save(&st, None, i).await?.map(Json).ok_or_else(AppError::not_found)
+pub async fn create(State(st): State<AppState>, rights: Rights, Extension(me): Extension<CurrentUser>, Json(i): Json<ContractInput>) -> AppResult<Json<i64>> {
+    let id = save(&st, None, i).await?.ok_or_else(AppError::not_found)?;
+    remind(&st, rights, me, id, None).await?;
+    Ok(Json(id))
 }
 
-pub async fn update(State(st): State<AppState>, Path(id): Path<i64>, Json(i): Json<ContractInput>) -> AppResult<StatusCode> {
-    save(&st, Some(id), i).await?.map(|_| StatusCode::NO_CONTENT).ok_or_else(AppError::not_found)
+pub async fn update(
+    State(st): State<AppState>,
+    rights: Rights,
+    Extension(me): Extension<CurrentUser>,
+    Path(id): Path<i64>,
+    Json(i): Json<ContractInput>,
+) -> AppResult<StatusCode> {
+    let old: Option<String> = sqlx::query_scalar("SELECT name FROM contracts WHERE id = ?").bind(id).fetch_optional(&st.pool).await?;
+    save(&st, Some(id), i).await?.ok_or_else(AppError::not_found)?;
+    remind(&st, rights, me, id, old.as_deref()).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
-/// Vertrag löschen; Dokumente und Buchungen bleiben
+/// Vertrag samt offener Kündigungsaufgabe löschen; Dokumente und Buchungen bleiben
 pub async fn delete(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<StatusCode> {
     exists(&st, id).await?;
+    let todo: Vec<i64> = sqlx::query_scalar("SELECT id FROM todos WHERE done_at IS NULL AND id = (SELECT todo_id FROM contracts WHERE id = ?)")
+        .bind(id)
+        .fetch_all(&st.pool)
+        .await?;
+    let before = history::take(&st.pool, Kind::Todo, &todo).await;
     let mut tx = st.pool.begin().await?;
+    for t in todo {
+        sqlx::query("DELETE FROM todos WHERE id = ?").bind(t).execute(&mut *tx).await?;
+    }
     // Sonst gälten die Buchungen als „gehört zu keinem Vertrag“
     sqlx::query("UPDATE bank_transactions SET contract_id = NULL, contract_manual = 0 WHERE contract_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM contracts WHERE id = ?").bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
+    before.record(&st.pool).await;
     assign_all(&st.pool).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -399,6 +499,12 @@ pub async fn add_document(State(st): State<AppState>, Path((id, doc)): Path<(i64
         return Err(AppError::not_found());
     }
     sqlx::query("INSERT OR IGNORE INTO contract_documents (contract_id, document_id) VALUES (?, ?)").bind(id).bind(doc).execute(&st.pool).await?;
+    // Auch an die offene Kündigungsaufgabe
+    sqlx::query("INSERT OR IGNORE INTO todo_documents (todo_id, document_id) SELECT t.id, ? FROM contracts c JOIN todos t ON t.id = c.todo_id WHERE c.id = ? AND t.done_at IS NULL")
+        .bind(doc)
+        .bind(id)
+        .execute(&st.pool)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -446,7 +552,7 @@ mod tests {
 
     async fn contract(st: &AppState, name: &str, number: &str, amount: Option<i64>) -> i64 {
         let i = ContractInput { name: name.into(), number: number.into(), amount, months: 1, ..Default::default() };
-        create(State(st.clone()), Json(i)).await.unwrap().0
+        create(State(st.clone()), Rights::full(), Extension(CurrentUser::main()), Json(i)).await.unwrap().0
     }
 
     /// Verwendungszweck → Vertrag
@@ -530,6 +636,8 @@ mod tests {
             amount,
             months: 1,
             note: String::new(),
+            todo_id: None,
+            todo_for: None,
         };
         let b = Booking {
             id: 1,
@@ -572,7 +680,7 @@ mod tests {
         sqlx::query("UPDATE documents SET deleted_at = 1").execute(&st.pool).await.unwrap();
         assert!(docs().await.documents.is_empty(), "nicht im Papierkorb");
 
-        let put = |id, i: ContractInput| update(State(st.clone()), Path(id), Json(i));
+        let put = |id, i: ContractInput| update(State(st.clone()), Rights::full(), Extension(CurrentUser::main()), Path(id), Json(i));
         let ok = ContractInput { name: "Gas".into(), start_date: Some("2026-01-01".into()), end_date: Some(String::new()), ..Default::default() };
         put(c, ok.clone()).await.unwrap();
         assert_eq!((docs().await.data.name.as_str(), docs().await.data.end_date), ("Gas", None));
@@ -585,6 +693,67 @@ mod tests {
         ] {
             assert!(put(c, bad).await.is_err());
         }
+        cleanup_test_state(&st);
+    }
+
+    #[tokio::test]
+    async fn cancellation_todo() {
+        let (st, _rx) = test_state().await;
+        let day = |n: i64| fmt_date(now() + n * 86400);
+        let german = |d: &str| format!("Kündigen bis {}.{}.{}", &d[8..], &d[5..7], &d[..4]);
+        let input = |name: &str, cancel: Option<String>| ContractInput { name: name.into(), partner: "R+V".into(), cancel_by: cancel, months: 1, ..Default::default() };
+        let put = |id, i| update(State(st.clone()), Rights::full(), Extension(CurrentUser::main()), Path(id), Json(i));
+        type T = (i64, String, String, String, bool);
+        let todos = || async {
+            sqlx::query_as::<_, T>("SELECT t.id, t.title, t.due, t.note, IFNULL(l.private_to = 0 AND l.name = 'Verträge', 0) FROM todos t JOIN todo_lists l ON l.id = t.list_id ORDER BY t.id")
+                .fetch_all(&st.pool)
+                .await
+                .unwrap()
+        };
+        let linked = || async { list(State(st.clone())).await.unwrap().0.remove(0).todo_id };
+        let id = create(State(st.clone()), Rights::full(), Extension(CurrentUser::main()), Json(input("Haftpflicht", Some(day(100))))).await.unwrap().0;
+        let t = todos().await.remove(0);
+        assert_eq!((t.1.as_str(), &t.2, t.4), ("Vertrag kündigen: Haftpflicht", &day(86), true));
+        assert_eq!(t.3, format!("{}\nVertragspartner: R+V", german(&day(100))));
+        assert_eq!(linked().await, Some(t.0));
+
+        // Von Hand verschoben: bleibt, bis sich der Kündigungstag ändert; der Name zieht mit
+        sqlx::query("UPDATE todos SET due = '2099-01-01'").execute(&st.pool).await.unwrap();
+        put(id, input("Betriebshaftpflicht", Some(day(100)))).await.unwrap();
+        let t = todos().await.remove(0);
+        assert_eq!((t.1.as_str(), t.2.as_str()), ("Vertrag kündigen: Betriebshaftpflicht", "2099-01-01"));
+        // Kurzfristig: heute fällig, dieselbe Aufgabe
+        put(id, input("X", Some(day(5)))).await.unwrap();
+        let v = todos().await;
+        assert_eq!((v.len(), v[0].0), (1, t.0));
+        assert!(v[0].2 >= day(-1) && v[0].2 <= day(1), "{}", v[0].2);
+
+        // Erledigt: erst ein neuer Tag bringt eine neue, in derselben Liste
+        sqlx::query("UPDATE todos SET done_at = 1").execute(&st.pool).await.unwrap();
+        assert_eq!(linked().await, None);
+        put(id, input("X", Some(day(5)))).await.unwrap();
+        assert_eq!(todos().await.len(), 1);
+        put(id, input("X", Some(day(370)))).await.unwrap();
+        assert_eq!(todos().await.len(), 2);
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM todo_lists WHERE name = 'Verträge'").fetch_one(&st.pool).await.unwrap(), 1);
+
+        // Gelöschte kommt nicht wieder; Vergangenes und Beendetes bekommt keine
+        sqlx::query("DELETE FROM todos WHERE done_at IS NULL").execute(&st.pool).await.unwrap();
+        put(id, input("X", Some(day(370)))).await.unwrap();
+        put(id, input("X", Some(day(-5)))).await.unwrap();
+        put(id, ContractInput { end_date: Some(day(-5)), ..input("X", Some(day(30))) }).await.unwrap();
+        assert_eq!(todos().await.len(), 1);
+
+        // Tag entfernt bzw. Vertrag gelöscht: offene Aufgabe weg, Erledigtes bleibt
+        for _ in 0..2 {
+            put(id, input("X", Some(day(30)))).await.unwrap();
+            assert_eq!(todos().await.len(), 2);
+            put(id, input("X", None)).await.unwrap();
+            assert_eq!(todos().await.len(), 1);
+        }
+        put(id, input("X", Some(day(30)))).await.unwrap();
+        delete(State(st.clone()), Path(id)).await.unwrap();
+        assert_eq!(todos().await.len(), 1);
         cleanup_test_state(&st);
     }
 }

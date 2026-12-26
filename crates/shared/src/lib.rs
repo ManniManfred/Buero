@@ -2177,6 +2177,8 @@ pub struct Contract {
     /// Ohne Dokumente im Papierkorb
     pub documents: Vec<TodoDocument>,
     pub rules: Vec<ContractRule>,
+    /// Offene Aufgabe, die an die Kündigung erinnert (evtl. in der privaten Liste eines anderen)
+    pub todo_id: Option<i64>,
     /// Zugeordnete Buchungen (ohne Vorgemerktes)
     pub bookings: i64,
     /// Ihre Summe in Euro in den letzten 12 Monaten
