@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::{Collection, DocumentSummary, FarmObject, Features, ListResponse, Stats, Tag, Todos};
+use shared::{Collection, DocumentSummary, FarmObject, Features, ListResponse, Person, Stats, Tag, Todos};
 
 use crate::api::Api;
 
@@ -59,8 +59,8 @@ pub struct ShareTarget {
 /// localStorage: Zeitpunkt des HI-Tier-Fehlers, dessen Hinweis weggeklickt wurde
 pub const HIT_DISMISSED_KEY: &str = "buero.hit_dismissed";
 
-/// Bereiche für Verwalter, siehe `Ctx::area`
-pub const AREAS: [&str; 2] = ["konten", "vertraege"];
+/// Weitere Bereiche, siehe `Ctx::area` („konten“ und „vertraege“ nur für Verwalter)
+pub const AREAS: [&str; 3] = ["konten", "vertraege", "personen"];
 
 /// Reiter im Bereich „Betrieb“ (Teil der Adresse `#/betrieb/<reiter>`)
 pub const FARM_TABS: [&str; 3] = ["schlaege", "tiere", "austausch"];
@@ -77,6 +77,9 @@ pub struct Ctx {
     pub tags: RwSignal<Vec<Tag>>,
     /// Landwirtschaft: Schläge und Tiere (auch abgegebene)
     pub farm: RwSignal<Vec<FarmObject>>,
+    pub persons: RwSignal<Vec<Person>>,
+    /// Im Bereich „Personen“ aufgeklappt
+    pub person: RwSignal<Option<i64>>,
     pub stats: RwSignal<Stats>,
     /// Heutiger Tag `YYYY-MM-DD` (Ortszeit), mit den Aufgaben aufgefrischt
     pub today: RwSignal<String>,
@@ -90,6 +93,8 @@ pub struct Ctx {
     pub tag_filter: RwSignal<Vec<i64>>,
     /// Filter nach Schlägen bzw. Tieren (UND-verknüpft)
     pub farm_filter: RwSignal<Vec<i64>>,
+    /// Filter nach Personen (UND-verknüpft)
+    pub person_filter: RwSignal<Vec<i64>>,
     pub kind: RwSignal<String>,
     pub unfiled: RwSignal<bool>,
     pub sort: RwSignal<String>,
@@ -124,7 +129,7 @@ pub struct Ctx {
     pub farm_dashboard: RwSignal<bool>,
     /// Bei `dashboard`: der Papierkorb (geht der Betriebs-Übersicht vor)
     pub trash: RwSignal<bool>,
-    /// Bereich „konten“ oder „vertraege“ statt der Übersicht (nur mit `dashboard`; leer = keiner)
+    /// Einer der Bereiche [`AREAS`] statt der Übersicht (nur mit `dashboard`; leer = keiner)
     pub area: RwSignal<String>,
     /// Bei `dashboard`: der Bereich „Aufgaben“ mit dieser Ansicht – eine aus [`TODO_TABS`],
     /// `liste/<id>` oder `board/<id>`; leer = nicht offen
@@ -184,6 +189,8 @@ impl Ctx {
             collections: RwSignal::new(Vec::new()),
             tags: RwSignal::new(Vec::new()),
             farm: RwSignal::new(Vec::new()),
+            persons: RwSignal::new(Vec::new()),
+            person: RwSignal::new(None),
             stats: RwSignal::new(Stats::default()),
             today: RwSignal::new(crate::components::todos::today()),
             todos: RwSignal::new(Todos::default()),
@@ -192,6 +199,7 @@ impl Ctx {
             include_sub: RwSignal::new(false),
             tag_filter: RwSignal::new(Vec::new()),
             farm_filter: RwSignal::new(Vec::new()),
+            person_filter: RwSignal::new(Vec::new()),
             kind: RwSignal::new(String::new()),
             unfiled: RwSignal::new(false),
             sort: RwSignal::new(String::new()),
@@ -278,7 +286,7 @@ impl Ctx {
         self.dashboard.set(true);
     }
 
-    /// Bereich „konten“ oder „vertraege“ öffnen ([`AREAS`])
+    /// Einen der Bereiche [`AREAS`] öffnen
     pub fn open_area(&self, area: &str) {
         self.selected.set(None);
         self.farm_dashboard.set(false);
@@ -286,6 +294,12 @@ impl Ctx {
         self.trash.set(false);
         self.area.set(area.to_string());
         self.dashboard.set(true);
+    }
+
+    /// Person im Bereich „Personen“ aufklappen
+    pub fn open_person(&self, id: i64) {
+        self.person.set(Some(id));
+        self.open_area("personen");
     }
 
     /// Bereich „Aufgaben“ mit einer Ansicht öffnen (siehe `todo_tab`)
@@ -409,8 +423,21 @@ impl Ctx {
             if c.features.get_untracked().farm {
                 c.load_farm().await;
             }
+            c.load_persons().await;
             c.load_todos().await;
         });
+    }
+
+    pub async fn load_persons(&self) {
+        if let Ok(v) = self.api.get::<Vec<Person>>("/api/persons").await {
+            if self.persons.with_untracked(|p| *p != v) {
+                self.persons.set(v);
+            }
+        }
+    }
+
+    pub fn person_name(&self, id: i64) -> Option<String> {
+        self.persons.with(|v| v.iter().find(|p| p.id == id).map(|p| p.data.name.clone()))
     }
 
     /// Schläge und Tiere neu laden
@@ -501,13 +528,17 @@ impl Ctx {
         if !farm.is_empty() {
             parts.push(format!("farm={}", farm.iter().map(i64::to_string).collect::<Vec<_>>().join(",")));
         }
+        let persons = self.person_filter.get_untracked();
+        if !persons.is_empty() {
+            parts.push(format!("persons={}", persons.iter().map(i64::to_string).collect::<Vec<_>>().join(",")));
+        }
         let k = self.kind.get_untracked();
         if !k.is_empty() {
             parts.push(format!("kind={k}"));
         }
         // Beim Stöbern erscheinen Unterdokumente unter ihrem Dokument; bei
-        // Suche oder Filter nach Dateiart/Tag/Schlag/Tier einzeln
-        if q.trim().is_empty() && k.is_empty() && tags.is_empty() && farm.is_empty() {
+        // Suche oder Filter nach Dateiart/Tag/Schlag/Tier/Person einzeln
+        if q.trim().is_empty() && k.is_empty() && tags.is_empty() && farm.is_empty() && persons.is_empty() {
             parts.push("hide_children=true".into());
         }
         if self.unfiled.get_untracked() {

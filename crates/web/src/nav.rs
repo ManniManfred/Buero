@@ -7,9 +7,9 @@
 //! Lesezeichen und Neuladen landen an derselben Stelle.
 //!
 //! Aufbau der Adresse (Teile in dieser Reihenfolge, alle optional):
-//! `#/uebersicht`, `#/papierkorb`, `#/konten`, `#/vertraege`, `#/aufgaben/<ansicht>` (`mein-tag`, `mir`, `wichtig`, `geplant`, `alle`, `liste/<id>`, `board/<id>`) bzw. `#/betrieb[/schlaege|/tiere|/austausch]` (Bereich Betrieb) · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` · `/aufgabe/<id>` ·
+//! `#/uebersicht`, `#/papierkorb`, `#/konten`, `#/vertraege`, `#/personen`, `#/aufgaben/<ansicht>` (`mein-tag`, `mir`, `wichtig`, `geplant`, `alle`, `liste/<id>`, `board/<id>`) bzw. `#/betrieb[/schlaege|/tiere|/austausch]` (Bereich Betrieb) · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` · `/aufgabe/<id>` ·
 //! `/text/<id>` · `/office/<id>` · `/craft/<id>` · `/tupfer/<id>` · `/noten/<id>` · `/diashow/<id>` · `/einstellungen` · `/scannen`,
-//! dahinter `?q=…&tags=1,2&bezug=3,4&art=pdf&sort=…&unter=1` (`bezug`: Schläge bzw. Tiere).
+//! dahinter `?q=…&tags=1,2&bezug=3,4&person=5&art=pdf&sort=…&unter=1` (`bezug`: Schläge bzw. Tiere).
 //! Zu `/text/<id>` gehört `ansicht=vorschau` bzw. `ansicht=beides` (Markdown; ohne Angabe nur der Text).
 
 use std::cell::{Cell, RefCell};
@@ -27,7 +27,7 @@ struct Route {
     farm_dashboard: bool,
     /// Papierkorb statt der Übersicht (nur mit `dashboard`)
     trash: bool,
-    /// `konten` oder `vertraege` (nur mit `dashboard`)
+    /// Einer der Bereiche [`crate::state::AREAS`] (nur mit `dashboard`)
     area: String,
     /// Ansicht im Bereich Aufgaben (nur mit `dashboard`; leer = nicht offen)
     todo_tab: String,
@@ -40,6 +40,7 @@ struct Route {
     query: String,
     tags: Vec<i64>,
     farm: Vec<i64>,
+    persons: Vec<i64>,
     kind: String,
     sort: String,
     // Ebenen darüber
@@ -90,6 +91,7 @@ impl Route {
             r.query = c.query.get().trim().to_string();
             r.tags = c.tag_filter.get();
             r.farm = c.farm_filter.get();
+            r.persons = c.person_filter.get();
             r.kind = c.kind.get();
             r.sort = c.sort.get();
         }
@@ -185,6 +187,9 @@ impl Route {
         if !self.farm.is_empty() {
             q.push(format!("bezug={}", self.farm.iter().map(i64::to_string).collect::<Vec<_>>().join(",")));
         }
+        if !self.persons.is_empty() {
+            q.push(format!("person={}", self.persons.iter().map(i64::to_string).collect::<Vec<_>>().join(",")));
+        }
         if !self.kind.is_empty() {
             q.push(format!("art={}", enc(&self.kind)));
         }
@@ -264,6 +269,7 @@ impl Route {
                 "q" => r.query = dec(v).trim().to_string(),
                 "tags" => r.tags = v.split(',').filter_map(|t| t.parse().ok()).collect(),
                 "bezug" => r.farm = v.split(',').filter_map(|t| t.parse().ok()).collect(),
+                "person" => r.persons = v.split(',').filter_map(|t| t.parse().ok()).collect(),
                 "art" => r.kind = dec(v),
                 "sort" => r.sort = dec(v),
                 "unter" => r.include_sub = v == "1",
@@ -322,6 +328,7 @@ impl Route {
             }
             set(c.tag_filter, &self.tags);
             set(c.farm_filter, &self.farm);
+            set(c.person_filter, &self.persons);
             set(c.kind, &self.kind);
             set(c.sort, &self.sort);
         }

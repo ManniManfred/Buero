@@ -469,6 +469,7 @@ fn DetailBody(
             <div class="field-label">"Tags"</div>
             <div inert=ro>
                 <TagEditor id=id detail=detail />
+                <crate::components::persons::PersonEditor id=id detail=detail />
                 <crate::components::farm::FarmEditor id=id detail=detail />
             </div>
 

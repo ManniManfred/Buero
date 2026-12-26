@@ -282,6 +282,7 @@ fn Main() -> impl IntoView {
         c.include_sub.track();
         c.tag_filter.track();
         c.farm_filter.track();
+        c.person_filter.track();
         c.kind.track();
         c.unfiled.track();
         c.sort.track();
@@ -310,6 +311,7 @@ fn Main() -> impl IntoView {
         c.collection.track();
         c.tag_filter.track();
         c.farm_filter.track();
+        c.person_filter.track();
         c.kind.track();
         c.unfiled.track();
         c.query.track();
@@ -402,6 +404,8 @@ fn Main() -> impl IntoView {
                         view! { <crate::components::bank::BankView /> }.into_any()
                     } else if c.is_admin() && c.area.with(|a| a == "vertraege") {
                         view! { <crate::components::contracts::ContractsView /> }.into_any()
+                    } else if c.area.with(|a| a == "personen") {
+                        view! { <crate::components::persons::PersonsView /> }.into_any()
                     } else if c.farm_dashboard.get() {
                         view! { <crate::components::farm_dashboard::FarmDashboardView /> }.into_any()
                     } else {

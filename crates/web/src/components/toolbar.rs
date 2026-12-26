@@ -192,6 +192,7 @@ fn FilterBar() -> impl IntoView {
                 }
             }).collect_view()}
             <crate::components::farm::FarmFilterChips />
+            <crate::components::persons::PersonFilterChips />
         </div>
     }
 }
@@ -235,6 +236,7 @@ fn BulkBar() -> impl IntoView {
                     <option value="" selected>"# Tag hinzufügen …"</option>
                     {move || c.tags.get().into_iter().map(|t| view! { <option value=t.id.to_string()>{t.name}</option> }).collect_view()}
                 </select>
+                <crate::components::persons::PersonBulkSelect ids=Callback::new(move |_| ids()) />
                 <crate::components::farm::FarmBulkSelect ids=Callback::new(move |_| ids()) />
                 {move || c.collection.get().map(|coll| view! {
                     <button on:click=move |_| bulk(c, BulkUpdate { ids: ids(), remove_collections: vec![coll], ..Default::default() }, "Aus Sammlung entfernt")>

@@ -80,9 +80,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   - Deutsche Wortstämme (`Rechnungen` findet `Rechnung`), Umlaute egal (`kundigung` = `Kündigung`, `kuendigung` = `Kündigung`)
   - Zusammengeschriebene Namen werden zerlegt: `versiegelte flächen` findet `VersiegelteFlaechen`, `rechnung 2024` findet `Rechnung2024`
   - Automatisch tippfehlertolerant, wenn es keine exakten Treffer gibt
-  - Phrasen `"kaution 1500"`, Ausschluss `-kfz`, `OR`, Feldsuche `title:`, `tags:`, `filename:`, `content:` (und `farm:` für Schläge und Tiere)
+  - Phrasen `"kaution 1500"`, Ausschluss `-kfz`, `OR`, Feldsuche `title:`, `tags:`, `filename:`, `content:` (und `farm:` für Schläge und Tiere, `person:` für Personen)
   - Treffer-Ausschnitte mit Hervorhebung
-  - Durchsucht Titel, Dateiname, Notiz, Tags, Schläge und Tiere, Sammlungsnamen und Inhalt (unterschiedlich gewichtet)
+  - Durchsucht Titel, Dateiname, Notiz, Tags, Personen, Schläge und Tiere, Sammlungsnamen und Inhalt (unterschiedlich gewichtet)
   - Kombinierbar mit Filtern (Sammlung, Tags, Dateiart, „Eingang“) und Sortierung
 - **Offline im Browser**: Einzelne Dokumente („Offline speichern“ in der
   Detailansicht) oder ganze Sammlungen samt Untersammlungen (✎ → „Offline
@@ -162,6 +162,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   oder Betrag. Nur lesend, nur für Verwalter, siehe [Bankkonten](#bankkonten-fints).
 - **Verträge** mit Partner, Nummer, Betrag, Laufzeit, Kündigungstag und Dokumenten;
   Buchungen der Bankkonten ordnet Büro ihnen selbst zu, siehe [Verträge](#verträge).
+- **Personen**: Dokumente, Verträge und Bankkonten einer oder mehreren Personen zuordnen und
+  Dokumente danach filtern; auf Wunsch gekoppelt mit einem Benutzer, siehe [Personen](#personen).
 - **Verknüpfungen**: Dokumente lassen sich als **Unterdokument** einem anderen
   unterordnen (Mail-Anhänge automatisch) oder gegenseitig **verweisen** – in der
   Detailansicht unter „Verknüpfungen“ oder per Drag & Drop eines Dokuments auf
@@ -295,15 +297,15 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   - Löschen und wiederherstellen geht nur, wenn alle Sammlungen des Dokuments bearbeitbar
     sind; endgültig löschen nie.
   - Untersammlungen lassen sich anlegen und ändern, die freigegebene Sammlung selbst nicht.
-  - **Gemeinsam bleiben** Aufgaben (Titel, Notizen; außer in privaten Listen), Schläge und Tiere; verknüpfte Dokumente
+  - **Gemeinsam bleiben** Aufgaben (Titel, Notizen; außer in privaten Listen), Schläge, Tiere und die Namen der Personen; verknüpfte Dokumente
     erscheinen nur, wenn man sie sehen darf.
 - **Verlauf**: Büro zeichnet auf, **wer wann was geändert hat** – Dokumente (Titel, Datum, Sammlungen, Tags,
-  Verknüpfungen, Versionen, Freigabelinks, Papierkorb), Sammlungen, Tags, Schläge und Tiere, Aufgaben und Benutzer.
+  Verknüpfungen, Versionen, Freigabelinks, Papierkorb), Sammlungen, Tags, Schläge und Tiere, Personen, Aufgaben und Benutzer.
   Dokumente und Aufgaben zeigen ihren Verlauf ganz unten zum Aufklappen, für alle, die sie sehen; Namen von
   Sammlungen und Dokumenten, die man nicht sehen darf, fehlen darin. **Alles zusammen** mit Suche und Filter
   sehen Verwalter unter Einstellungen → Verlauf, auch endgültig Gelöschtes. Als Person erscheint der Benutzer, „Hauptanmeldung“,
   „KI-Zugang“ mit Namen des Schlüssels, „Postfach“, „Kamera“, „Freigabelink“ oder „Büro (automatisch)“ (Titel aus dem Inhalt, Mail-Anhänge).
-  Von Notizen, Teilschritten und Passwörtern steht nur da, dass sie geändert wurden; private Aufgabenlisten,
+  Von Notizen, Teilschritten, Passwörtern und Kontaktdaten der Personen steht nur da, dass sie geändert wurden; private Aufgabenlisten,
   „Mein Tag“ und Einstellungen wie Postfächer oder KI-Schlüssel werden nicht aufgezeichnet. Einträge gibt es ab der Version, die den Verlauf
   einführt; sie bleiben dauerhaft und sind Teil der Datensicherung.
 - **Datensicherung**: Backup als tar-Archiv herunterladen und wieder einspielen,
@@ -667,6 +669,23 @@ Buchungen kommen auf zwei Wegen zu ihrem Vertrag:
 Passt eine Buchung zu mehreren Verträgen gleich gut, entscheiden Laufzeit und Betrag; ist es dann
 noch unklar, bleibt sie ohne Vertrag (Filter „Ohne Vertrag“). Von Hand Zugeordnetes ändert Büro nicht.
 Eine Sammelabbuchung für mehrere Verträge lässt sich nicht aufteilen.
+
+### Personen
+
+Der Bereich „Personen“ (`#/personen`) führt Personen mit Geburtsdatum, E-Mail, Telefon, Anschrift und Notiz.
+Zuordnen lassen sich, jeweils auch mehreren Personen:
+
+- **Dokumente** in der Detailansicht oder mehrere auf einmal über die Auswahl in der Liste. Ein Klick auf
+  den Namen in der Liste filtert danach, und die Suche findet Dokumente auch über den Namen (`person:schmidt`).
+- **Verträge** beim Vertrag oder bei der Person.
+- **Bankkonten** unter Konten (Konto wählen) oder bei der Person.
+
+Eine Person lässt sich mit einem **Benutzer koppeln** (beim Bearbeiten der Person oder unter Einstellungen →
+Benutzer), auch mit der Hauptanmeldung. Jeder Benutzer gehört zu höchstens einer Person. Bei ihr erscheinen
+dann auch seine offenen Aufgaben, und er sieht dort seine eigenen Angaben. Seine Rechte ändern sich nicht.
+
+Anlegen, ändern und löschen dürfen nur Verwalter. Andere Benutzer sehen alle Namen, aber keine Angaben anderer,
+keine Notizen, Verträge oder Konten, und ordnen Personen den Dokumenten zu, die sie bearbeiten dürfen.
 
 ### Blink-Kameras
 
@@ -1114,17 +1133,17 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `GET` | `/api/dashboard` | Übersicht: Speicherplatz (Datenträger, Belegung nach Bereichen) und Kennzahlen |
 | `GET` | `/api/desktop` · `/desktop/{datei}` | Angebotene Installationsdateien des Desktop-Clients · Download (ohne Anmeldung) |
 | `GET` | `/api/desktop/update?target=&arch=&bundle=&version=` | Update für den Desktop-Client (Tauri-Updater-Format, `204` = keins) |
-| `GET` | `/api/documents?q=&collections=&tags=&kind=&unfiled=&sort=&offset=&limit=` | Suche & Liste |
+| `GET` | `/api/documents?q=&collections=&tags=&persons=&kind=&unfiled=&sort=&offset=&limit=` | Suche & Liste |
 | `POST` | `/api/documents` | Upload (multipart: `file` beliebig oft, optional `collection_ids`, `tag_ids`, `title`, `document_date`, `always_new=1` (gleichen Inhalt nicht als Duplikat erkennen), `same_name=version` (gleichnamiges Dokument der Zielsammlung bekommt eine neue Version, Antwort `new_version: true`)) |
 | `POST` | `/api/documents/same-name` | Vor dem Upload prüfen: `[{ "filename", "collection_id" }]` → je Eintrag das gleichnamige Dokument am Ziel oder `null` |
-| `GET/PATCH/DELETE` | `/api/documents/{id}` | Details / ändern (Titel, Notiz, Datum, Sammlungen, Tags) / in den Papierkorb verschieben |
+| `GET/PATCH/DELETE` | `/api/documents/{id}` | Details / ändern (Titel, Notiz, Datum, Sammlungen, Tags, Personen) / in den Papierkorb verschieben |
 | `GET` | `/api/documents/{id}/file[?download=true&version=N]` | Datei (unterstützt Range-Requests) |
 | `GET` | `/api/documents/{id}/thumbnail` · `/text` | Vorschaubild · erkannter Text |
 | `POST` | `/api/documents/{id}/versions` | Neue Version hochladen |
 | `POST` | `/api/uploads` | Upload in Teilstücken beginnen → `{ "id" }` |
 | `PUT/DELETE` | `/api/uploads/{id}?offset=N` | Teilstück anhängen (rohe Bytes, `offset` = bisher übertragen) / verwerfen. Abschließen mit `POST /api/documents` oder `…/versions`: Feld `upload_id` (Wert: Kennung, `filename`: Dateiname) statt `file` |
 | `POST` | `/api/documents/{id}/reprocess` | Texterkennung wiederholen |
-| `POST` | `/api/documents/bulk` | Mehrere Dokumente: Sammlungen/Tags hinzufügen/entfernen, in den Papierkorb verschieben |
+| `POST` | `/api/documents/bulk` | Mehrere Dokumente: Sammlungen/Tags/Personen hinzufügen/entfernen, in den Papierkorb verschieben |
 | `GET` | `/api/trash` | Dokumente im Papierkorb |
 | `POST` | `/api/trash/restore` · `/api/trash/delete` | Wiederherstellen · endgültig löschen: `{ "ids": [1, 2] }` |
 | `GET/POST` | `/api/collections` · `PATCH/DELETE /api/collections/{id}` | Sammlungen (mit `parent_id`) |
@@ -1151,6 +1170,8 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `GET/POST` | `/api/contracts` · `PUT/DELETE /api/contracts/{id}` | Verträge samt Dokumenten, Merkmalen und Summen (nur Verwalter) · anlegen, ändern (immer alle Felder), löschen |
 | `PUT/DELETE` | `/api/contracts/{id}/documents/{doc}` · `DELETE /api/contracts/{id}/rules/{rule}` | Dokument verknüpfen, lösen · Merkmal für die Erkennung löschen |
 | `POST` | `/api/bank/transactions/{id}/contract` | Buchung zuordnen: `{ "contract_id", "remember", "same_amount" }` (`null` = keinem Vertrag, `"automatic": true` = der Erkennung überlassen) |
+| `GET/POST` | `/api/persons` · `PUT/DELETE /api/persons/{id}` | Personen · anlegen, ändern (immer alle Felder), löschen (nur Verwalter). `user_id`: gekoppelter Benutzer, `-1` = Hauptanmeldung |
+| `PUT/DELETE` | `/api/persons/{id}/contracts/{vertrag}` · `/api/persons/{id}/accounts/{konto}` | Vertrag bzw. Bankkonto zuordnen, lösen |
 | `GET` | `/api/push` | Benachrichtigungen: öffentlicher Schlüssel (VAPID) und eigene angemeldete Geräte |
 | `PUT/DELETE` | `/api/push/device` · `POST /api/push/test` | Gerät anmelden bzw. Anlässe ändern, abmelden · Test-Benachrichtigung (`{ "endpoint" }`) |
 

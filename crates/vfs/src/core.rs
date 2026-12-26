@@ -1785,6 +1785,7 @@ mod tests {
             collection_ids: colls.to_vec(),
             tag_ids: vec![],
             farm_ids: vec![],
+            person_ids: vec![],
             parent_id: None,
             parent_title: None,
             child_count: 0,

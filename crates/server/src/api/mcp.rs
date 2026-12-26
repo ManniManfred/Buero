@@ -862,6 +862,7 @@ async fn search(st: &AppState, lock: &Access, args: &Value, farm: bool) -> Resul
         hide_children: false,
         tags: int(args, "tag_id").into_iter().collect(),
         farm: int(args, "farm_id").filter(|_| farm).into_iter().collect(),
+        persons: Vec::new(),
         kind: string(args, "kind"),
         unfiled: args.get("unfiled").and_then(Value::as_bool).unwrap_or(false),
         exclude_collections: lock.locked_roots.clone(),

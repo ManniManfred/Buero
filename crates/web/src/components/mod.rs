@@ -26,6 +26,7 @@ pub mod notenleser;
 pub mod office;
 pub mod onedrive;
 pub mod pdf;
+pub mod persons;
 pub mod public;
 pub mod results;
 pub mod scan;

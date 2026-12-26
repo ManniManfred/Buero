@@ -74,6 +74,7 @@ impl DocRow {
             collection_ids,
             tag_ids,
             farm_ids: Vec::new(),
+            person_ids: Vec::new(),
             parent_id: self.parent_id,
             parent_title: None,
             child_count: 0,
@@ -151,6 +152,7 @@ pub async fn summaries(pool: &SqlitePool, ids: &[i64]) -> sqlx::Result<Vec<Docum
     let mut colls = memberships(pool, "document_collections", "collection_id", ids).await?;
     let mut tags = memberships(pool, "document_tags", "tag_id", ids).await?;
     let mut farm = memberships(pool, "document_farm", "object_id", ids).await?;
+    let mut persons = memberships(pool, "document_persons", "person_id", ids).await?;
     // Unterdokumente zählen, Titel der übergeordneten Dokumente
     let mut children: HashMap<i64, i64> = HashMap::new();
     let parents: Vec<i64> = rows.values().filter_map(|r| r.parent_id).collect();
@@ -179,6 +181,7 @@ pub async fn summaries(pool: &SqlitePool, ids: &[i64]) -> sqlx::Result<Vec<Docum
             rows.get(id).map(|r| {
                 let mut s = r.summary(colls.remove(id).unwrap_or_default(), tags.remove(id).unwrap_or_default());
                 s.farm_ids = farm.remove(id).unwrap_or_default();
+                s.person_ids = persons.remove(id).unwrap_or_default();
                 s.child_count = children.get(id).copied().unwrap_or(0);
                 s.parent_title = r.parent_id.and_then(|p| parent_titles.get(&p).cloned());
                 if let Some((sender, sent)) = senders.remove(id) {
@@ -285,6 +288,8 @@ pub async fn index_docs(pool: &SqlitePool, ids: &[i64]) -> sqlx::Result<Vec<Inde
             .into_iter()
             .map(|(id, name, number)| (id, farm_search_terms(&name, &number)))
             .collect();
+    let person_names: HashMap<i64, String> =
+        sqlx::query_as::<_, (i64, String)>("SELECT id, name FROM persons").fetch_all(pool).await?.into_iter().collect();
     let mut out = Vec::with_capacity(ids.len());
     for chunk in ids.chunks(200) {
         let mut qb = QueryBuilder::<Sqlite>::new(
@@ -302,12 +307,14 @@ pub async fn index_docs(pool: &SqlitePool, ids: &[i64]) -> sqlx::Result<Vec<Inde
         let parent_colls = memberships(pool, "document_collections", "collection_id", &parents).await?;
         let tags = memberships(pool, "document_tags", "tag_id", chunk).await?;
         let farm = memberships(pool, "document_farm", "object_id", chunk).await?;
+        let persons = memberships(pool, "document_persons", "person_id", chunk).await?;
         for (id, title, filename, description, content, ext, mime, created, date, parent) in rows {
             let parent_direct = parent.and_then(|p| parent_colls.get(&p).cloned()).unwrap_or_default();
             let direct = colls.get(&id).cloned().unwrap_or_default();
             let all = with_ancestors(&tree, &direct);
             let tag_ids = tags.get(&id).cloned().unwrap_or_default();
             let farm_ids = farm.get(&id).cloned().unwrap_or_default();
+            let person_ids = persons.get(&id).cloned().unwrap_or_default();
             out.push(IndexDoc {
                 id,
                 title,
@@ -321,6 +328,8 @@ pub async fn index_docs(pool: &SqlitePool, ids: &[i64]) -> sqlx::Result<Vec<Inde
                 tag_ids,
                 farm_names: farm_ids.iter().filter_map(|o| farm_names.get(o)).flatten().cloned().collect(),
                 farm_ids,
+                person_names: person_ids.iter().filter_map(|p| person_names.get(p).cloned()).collect(),
+                person_ids,
                 kind: shared::kind_for(&ext, &mime).to_string(),
                 created,
                 date: date.as_deref().and_then(util::date_to_ts).unwrap_or(created),
@@ -351,6 +360,13 @@ fn farm_search_terms(name: &str, number: &str) -> Vec<String> {
 pub async fn docs_with_farm_object(pool: &SqlitePool, object: i64) -> sqlx::Result<Vec<i64>> {
     sqlx::query_scalar("SELECT df.document_id FROM document_farm df JOIN active_documents d ON d.id = df.document_id WHERE df.object_id = ?")
         .bind(object)
+        .fetch_all(pool)
+        .await
+}
+
+pub async fn docs_with_person(pool: &SqlitePool, person: i64) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar("SELECT x.document_id FROM document_persons x JOIN active_documents d ON d.id = x.document_id WHERE x.person_id = ?")
+        .bind(person)
         .fetch_all(pool)
         .await
 }

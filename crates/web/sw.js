@@ -32,6 +32,7 @@ const META = new Set([
   "/api/auth/file-key",
   "/api/collections",
   "/api/tags",
+  "/api/persons",
   "/api/stats",
   "/api/features",
   "/api/dashboard",
@@ -296,6 +297,7 @@ async function filterOffline(index, q) {
   const coll = num("collections");
   const direct = q.get("direct") === "true";
   const tags = ids("tags");
+  const persons = ids("persons");
   const kind = q.get("kind") || "";
   const unfiled = q.get("unfiled") === "true";
   const hideChildren = q.get("hide_children") === "true";
@@ -324,6 +326,7 @@ async function filterOffline(index, q) {
   let docs = Object.values(index.docs).map((d) => d.summary).filter((s) => {
     if (wanted && !s.collection_ids.some((c) => wanted.has(c))) return false;
     if (tags.length && !tags.every((t) => s.tag_ids.includes(t))) return false;
+    if (persons.length && !persons.every((p) => (s.person_ids || []).includes(p))) return false;
     if (kind && s.kind !== kind) return false;
     if (unfiled && s.collection_ids.length) return false;
     return true;

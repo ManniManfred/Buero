@@ -107,7 +107,7 @@ pub fn money(cents: i64, currency: &str) -> String {
     format!("{} {}", format_amount(cents), if currency == "EUR" { "€" } else { currency })
 }
 
-fn account_title(a: &BankAccount) -> String {
+pub fn account_title(a: &BankAccount) -> String {
     [&a.name, &a.iban, &a.number].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_else(|| "Konto".into())
 }
 
@@ -350,6 +350,12 @@ pub fn BankView() -> impl IntoView {
                         }
                     }).collect_view()}
                 </div>
+                {move || account.get().map(|id| view! {
+                    <div class="bank-persons">
+                        <span class="muted small">"Gehört zu"</span>
+                        <super::persons::LinkedPersons kind="accounts" target=id />
+                    </div>
+                })}
                 <div class="card dash-card">
                     <div class="bank-search">
                         <input type="search" placeholder="Umsätze suchen: Name, Zweck, IBAN oder Betrag …" aria-label="Umsätze suchen"

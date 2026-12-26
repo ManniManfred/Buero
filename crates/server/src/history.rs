@@ -8,7 +8,7 @@
 //! Wer handelt, setzt [`act_as`] um die ganze Anfrage; ohne ist es Büro selbst.
 //!
 //! - Private Aufgabenlisten werden nie aufgezeichnet.
-//! - Von Notizen, Teilschritten und Passwörtern steht nur da, dass sie geändert wurden.
+//! - Von Notizen, Teilschritten, Passwörtern und Kontaktdaten steht nur da, dass sie geändert wurden.
 //! - Misslingt ein Eintrag, bleibt die Änderung selbst gültig (Warnung im Protokoll).
 
 use std::collections::{BTreeMap, HashMap};
@@ -42,13 +42,14 @@ pub enum Kind {
     Collection,
     Tag,
     Farm,
+    Person,
     Todo,
     TodoList,
     User,
 }
 
 /// Felder, deren Inhalt nicht in den Verlauf kommt
-const SECRET: [&str; 3] = ["note", "steps", "password"];
+const SECRET: [&str; 6] = ["note", "steps", "password", "email", "phone", "address"];
 
 /// Längere Namen kürzen
 const MAX_LEN: usize = 300;
@@ -60,6 +61,7 @@ impl Kind {
             Kind::Collection => "collection",
             Kind::Tag => "tag",
             Kind::Farm => "farm",
+            Kind::Person => "person",
             Kind::Todo => "todo",
             Kind::TodoList => "todo_list",
             Kind::User => "user",
@@ -72,6 +74,7 @@ impl Kind {
             Kind::Collection => "collections",
             Kind::Tag => "tags",
             Kind::Farm => "farm_objects",
+            Kind::Person => "persons",
             Kind::Todo => "todos",
             Kind::TodoList => "todo_lists",
             Kind::User => "users",
@@ -85,6 +88,7 @@ impl Kind {
             Kind::Collection => "SELECT id, name FROM collections WHERE id IN ids",
             Kind::Tag => "SELECT id, name FROM tags WHERE id IN ids",
             Kind::Farm => "SELECT id, trim(name || ' ' || number) FROM farm_objects WHERE id IN ids",
+            Kind::Person => "SELECT id, name FROM persons WHERE id IN ids",
             Kind::Todo => "SELECT t.id, t.title FROM todos t JOIN todo_lists l ON l.id = t.list_id WHERE l.private_to IS NULL AND t.id IN ids",
             Kind::TodoList => "SELECT id, name FROM todo_lists WHERE private_to IS NULL AND id IN ids",
             Kind::User => "SELECT id, name FROM users WHERE id IN ids",
@@ -104,6 +108,7 @@ impl Kind {
                  UNION ALL SELECT x.document_id, 'collection', c.id, c.name FROM document_collections x JOIN collections c ON c.id = x.collection_id WHERE x.document_id IN ids \
                  UNION ALL SELECT x.document_id, 'tag', t.id, t.name FROM document_tags x JOIN tags t ON t.id = x.tag_id WHERE x.document_id IN ids \
                  UNION ALL SELECT x.document_id, 'farm', o.id, trim(o.name || ' ' || o.number) FROM document_farm x JOIN farm_objects o ON o.id = x.object_id WHERE x.document_id IN ids \
+                 UNION ALL SELECT x.document_id, 'person', p.id, p.name FROM document_persons x JOIN persons p ON p.id = x.person_id WHERE x.document_id IN ids \
                  UNION ALL SELECT document_id, 'share', id, '' FROM shares WHERE document_id IN ids"
             }
             Kind::Collection => {
@@ -123,6 +128,19 @@ impl Kind {
                  UNION ALL SELECT id, 'birth_date', NULL, birth_date FROM farm_objects WHERE id IN ids AND IFNULL(birth_date, '') <> '' \
                  UNION ALL SELECT id, 'note', NULL, note FROM farm_objects WHERE id IN ids AND note <> '' \
                  UNION ALL SELECT id, 'archived', NULL, '' FROM farm_objects WHERE id IN ids AND archived"
+            }
+            // Verknüpfte Dokumente stehen im Verlauf der Dokumente
+            Kind::Person => {
+                "SELECT id, 'name', NULL, name FROM persons WHERE id IN ids \
+                 UNION ALL SELECT id, 'birth_date', NULL, birth_date FROM persons WHERE id IN ids AND birth_date IS NOT NULL \
+                 UNION ALL SELECT id, 'email', NULL, email FROM persons WHERE id IN ids AND email <> '' \
+                 UNION ALL SELECT id, 'phone', NULL, phone FROM persons WHERE id IN ids AND phone <> '' \
+                 UNION ALL SELECT id, 'address', NULL, address FROM persons WHERE id IN ids AND address <> '' \
+                 UNION ALL SELECT id, 'note', NULL, note FROM persons WHERE id IN ids AND note <> '' \
+                 UNION ALL SELECT p.id, 'user', NULL, u.name FROM persons p JOIN users u ON u.id = p.user_id WHERE p.id IN ids \
+                 UNION ALL SELECT id, 'user', NULL, 'Hauptanmeldung' FROM persons WHERE id IN ids AND for_main \
+                 UNION ALL SELECT x.person_id, 'contract', c.id, c.name FROM contract_persons x JOIN contracts c ON c.id = x.contract_id WHERE x.person_id IN ids \
+                 UNION ALL SELECT x.person_id, 'account', a.id, COALESCE(NULLIF(a.name, ''), a.iban) FROM account_persons x JOIN bank_accounts a ON a.id = x.account_id WHERE x.person_id IN ids"
             }
             Kind::Todo => {
                 "SELECT id, 'title', NULL, title FROM todos WHERE id IN ids \

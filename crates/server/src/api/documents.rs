@@ -47,6 +47,7 @@ pub async fn list(
         hide_children: p.hide_children,
         tags: parse_ids(&p.tags),
         farm: parse_ids(&p.farm),
+        persons: parse_ids(&p.persons),
         kind: p.kind.clone(),
         unfiled: p.unfiled,
         exclude_collections: Vec::new(),
@@ -718,6 +719,13 @@ pub async fn update(
                 .bind(id).bind(o).execute(&mut *tx).await?;
         }
     }
+    if let Some(ps) = &u.person_ids {
+        sqlx::query("DELETE FROM document_persons WHERE document_id = ?").bind(id).execute(&mut *tx).await?;
+        for p in ps {
+            sqlx::query("INSERT OR IGNORE INTO document_persons (document_id, person_id) SELECT ?, id FROM persons WHERE id = ?")
+                .bind(id).bind(p).execute(&mut *tx).await?;
+        }
+    }
     sqlx::query("UPDATE documents SET updated_at = ? WHERE id = ?").bind(now()).bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
     before.record(&st.pool).await;
@@ -755,7 +763,7 @@ pub async fn bulk(State(st): State<AppState>, rights: Rights, Json(mut b): Json<
     let children = rights.editable(&st.pool, &children).await?;
     let before = history::take(&st.pool, Kind::Document, &[b.ids.as_slice(), &children].concat()).await;
     let mut tx = st.pool.begin().await?;
-    // Sammlungen auch für Unterdokumente, Tags, Schläge und Tiere nur für die gewählten Dokumente
+    // Sammlungen auch für Unterdokumente, Tags, Personen, Schläge und Tiere nur für die gewählten Dokumente
     for &id in b.ids.iter().chain(children.iter()) {
         for c in &b.add_collections {
             sqlx::query("INSERT OR IGNORE INTO document_collections (document_id, collection_id) SELECT d.id, c.id FROM documents d, collections c WHERE d.id = ? AND c.id = ?")
@@ -783,6 +791,14 @@ pub async fn bulk(State(st): State<AppState>, rights: Rights, Json(mut b): Json<
         for o in &b.remove_farm {
             sqlx::query("DELETE FROM document_farm WHERE document_id = ? AND object_id = ?")
                 .bind(id).bind(o).execute(&mut *tx).await?;
+        }
+        for p in &b.add_persons {
+            sqlx::query("INSERT OR IGNORE INTO document_persons (document_id, person_id) SELECT d.id, p.id FROM documents d, persons p WHERE d.id = ? AND p.id = ?")
+                .bind(id).bind(p).execute(&mut *tx).await?;
+        }
+        for p in &b.remove_persons {
+            sqlx::query("DELETE FROM document_persons WHERE document_id = ? AND person_id = ?")
+                .bind(id).bind(p).execute(&mut *tx).await?;
         }
     }
     b.ids.extend(children);

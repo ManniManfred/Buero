@@ -25,7 +25,7 @@ use tantivy::tokenizer::{
 };
 use tantivy::{DocAddress, Index, IndexReader, IndexWriter, Order, ReloadPolicy, TantivyDocument, Term};
 
-const SCHEMA_VERSION: &str = "10";
+const SCHEMA_VERSION: &str = "11";
 const TOKENIZER: &str = "de_stem";
 
 #[derive(Clone, Copy)]
@@ -45,6 +45,8 @@ struct Fields {
     tag: Field,
     farm_text: Field,
     farm: Field,
+    person_text: Field,
+    person: Field,
     kind: Field,
     unfiled: Field,
     created: Field,
@@ -96,6 +98,8 @@ pub struct IndexDoc {
     /// Schläge und Tiere: Namen und Nummern
     pub farm_names: Vec<String>,
     pub farm_ids: Vec<i64>,
+    pub person_names: Vec<String>,
+    pub person_ids: Vec<i64>,
     pub kind: String,
     pub created: i64,
     pub date: i64,
@@ -113,6 +117,8 @@ pub struct Query_ {
     pub tags: Vec<i64>,
     /// Schläge bzw. Tiere (UND-verknüpft)
     pub farm: Vec<i64>,
+    /// Personen (UND-verknüpft)
+    pub persons: Vec<i64>,
     pub kind: String,
     pub unfiled: bool,
     /// Dokumente aus diesen Sammlungen (samt Untersammlungen) ausschließen
@@ -158,6 +164,8 @@ fn schema() -> (Schema, Fields) {
         tag: b.add_u64_field("tag_id", INDEXED),
         farm_text: b.add_text_field("farm", text(false)),
         farm: b.add_u64_field("farm_id", INDEXED),
+        person_text: b.add_text_field("person", text(false)),
+        person: b.add_u64_field("person_id", INDEXED),
         kind: b.add_text_field("kind", STRING),
         unfiled: b.add_u64_field("unfiled", INDEXED),
         created: b.add_i64_field("created", INDEXED | FAST),
@@ -236,6 +244,12 @@ impl SearchIndex {
         }
         for o in &d.farm_ids {
             doc.add_u64(f.farm, *o as u64);
+        }
+        for n in &d.person_names {
+            doc.add_text(f.person_text, n);
+        }
+        for p in &d.person_ids {
+            doc.add_u64(f.person, *p as u64);
         }
         doc.add_u64(f.child, d.is_child as u64);
         for c in &d.parent_collection_ids {
@@ -326,12 +340,13 @@ impl SearchIndex {
         out
     }
 
-    fn text_fields(&self) -> [(Field, f32); 7] {
+    fn text_fields(&self) -> [(Field, f32); 8] {
         let f = &self.f;
         [
             (f.title, 4.0),
             (f.tags_text, 3.0),
             (f.farm_text, 3.0),
+            (f.person_text, 3.0),
             (f.filename, 2.0),
             (f.collections_text, 2.0),
             (f.description, 1.5),
@@ -457,6 +472,12 @@ impl SearchIndex {
         for o in &q.farm {
             clauses.push((Occur::Must, Box::new(TermQuery::new(
                 Term::from_field_u64(f.farm, *o as u64),
+                IndexRecordOption::Basic,
+            ))));
+        }
+        for p in &q.persons {
+            clauses.push((Occur::Must, Box::new(TermQuery::new(
+                Term::from_field_u64(f.person, *p as u64),
                 IndexRecordOption::Basic,
             ))));
         }
@@ -886,6 +907,8 @@ mod tests {
             tag_ids: vec![],
             farm_names: vec![],
             farm_ids: vec![],
+            person_names: vec![],
+            person_ids: vec![],
             kind: "pdf".into(),
             created: 0,
             date: 0,
@@ -927,6 +950,7 @@ mod tests {
                     hide_children: true,
                     tags: vec![],
                     farm: vec![],
+                    persons: vec![],
                     kind: String::new(),
                     unfiled: false,
                     exclude_collections: vec![],
@@ -976,6 +1000,7 @@ mod tests {
                 hide_children: false,
                 tags: vec![],
                 farm: vec![],
+                persons: vec![],
                 kind: String::new(),
                 unfiled: false,
                 exclude_collections: vec![],
@@ -1012,6 +1037,7 @@ mod tests {
                     hide_children: false,
                     tags: vec![],
                     farm: vec![],
+                    persons: vec![],
                     kind: String::new(),
                     unfiled: false,
                     exclude_collections: exclude,
@@ -1049,6 +1075,7 @@ mod tests {
                     hide_children: false,
                     tags: vec![],
                     farm: vec![],
+                    persons: vec![],
                     kind: String::new(),
                     unfiled: false,
                     exclude_collections: vec![],
@@ -1096,6 +1123,7 @@ mod tests {
                                 hide_children: false,
                                 tags: vec![],
                                 farm: vec![],
+                                persons: vec![],
                                 kind: String::new(),
                                 unfiled: false,
                                 exclude_collections: vec![],

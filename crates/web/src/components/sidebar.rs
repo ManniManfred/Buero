@@ -156,6 +156,7 @@ pub fn Sidebar() -> impl IntoView {
         c.todo_tab.track();
         c.kind.track();
         c.farm_filter.track();
+        c.person_filter.track();
         if prev.is_some() {
             c.sidebar_open.set(false);
         }
@@ -166,6 +167,7 @@ pub fn Sidebar() -> impl IntoView {
         c.unfiled.set(false);
         c.tag_filter.set(Vec::new());
         c.farm_filter.set(Vec::new());
+        c.person_filter.set(Vec::new());
         c.kind.set(String::new());
     };
     let select_unfiled = move |_| {
@@ -204,6 +206,12 @@ pub fn Sidebar() -> impl IntoView {
                     <div class="nav-item" class:active=move || c.dashboard.get() && c.area.with(|a| a == "vertraege") on:click=move |_| c.open_area("vertraege")
                         title="Verträge mit Dokumenten und Buchungen">
                         <span class="label"><Icon name="signature" />"Verträge"</span>
+                    </div>
+                </Show>
+                <Show when=move || c.is_admin() || c.persons.with(|v| !v.is_empty())>
+                    <div class="nav-item" class:active=move || c.dashboard.get() && c.area.with(|a| a == "personen") on:click=move |_| c.open_area("personen")
+                        title="Personen mit ihren Dokumenten, Verträgen und Konten">
+                        <span class="label"><Icon name="users" />"Personen"</span>
                     </div>
                 </Show>
                 <Show when=move || c.features.with(|f| f.farm)>

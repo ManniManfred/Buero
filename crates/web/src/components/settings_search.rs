@@ -42,7 +42,7 @@ const ENTRIES: &[Entry] = &[
     on(Only::Web, Pane::General, "Desktop-App", "herunterladen installieren Windows Linux Programm Download Client"),
     e(Pane::General, "Anmeldung", "abmelden Logout Passwort Kennwort ändern Sitzung Benutzer"),
     e(Pane::General, "Überall abmelden", "Logout alle Geräte verloren Handy Sicherheit"),
-    e(Pane::Users, "Benutzer", "Zugang Konto anlegen sperren löschen Verwalter Passwort Rechte an Sammlungen lesen bearbeiten Mitarbeiter Familie"),
+    e(Pane::Users, "Benutzer", "Zugang Konto anlegen sperren löschen Verwalter Passwort Rechte an Sammlungen lesen bearbeiten Mitarbeiter Familie Person koppeln"),
     e(Pane::Appearance, "Titel", "Name umbenennen Branding"),
     e(Pane::Appearance, "Logo", "Symbol Bild Icon Branding Favicon"),
     e(Pane::Sync, "Sync-Ordner", "Laufwerk Synchronisieren Abgleich Dateimanager Explorer Ordner ausschließen Muster"),

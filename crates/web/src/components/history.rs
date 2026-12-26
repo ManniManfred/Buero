@@ -12,11 +12,12 @@ use crate::components::todos::repeat_label;
 use crate::state::ctx;
 use crate::util::{format_date, format_ts};
 
-const KINDS: [(&str, &str); 6] = [
+const KINDS: [(&str, &str); 7] = [
     ("document", "Dokumente"),
     ("collection", "Sammlungen"),
     ("tag", "Tags"),
     ("farm", "Schläge und Tiere"),
+    ("person", "Personen"),
     ("todo", "Aufgaben"),
     ("user", "Benutzer"),
 ];
@@ -27,6 +28,7 @@ fn kind_label(kind: &str) -> &'static str {
         "collection" => "Sammlung",
         "tag" => "Tag",
         "farm" => "Schlag/Tier",
+        "person" => "Person",
         "todo" => "Aufgabe",
         "todo_list" => "Aufgabenliste",
         "user" => "Benutzer",
@@ -79,6 +81,13 @@ fn text(c: &Change) -> String {
         "collection" => ("Sammlung", true),
         "tag" => ("Tag", true),
         "farm" => ("Schlag/Tier", true),
+        "person" => ("Person", true),
+        "contract" => ("Vertrag", true),
+        "account" => ("Konto", true),
+        "user" => ("Gekoppelter Benutzer", false),
+        "email" => ("E-Mail", false),
+        "phone" => ("Telefon", false),
+        "address" => ("Anschrift", false),
         "document" => ("Dokument", true),
         "related" => ("Verweis auf", true),
         "parent" => ("Übergeordnetes Dokument", true),

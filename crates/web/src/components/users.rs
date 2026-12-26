@@ -135,6 +135,7 @@ pub fn UsersSection() -> impl IntoView {
             }
             // Auswahl „Zuständig“ in den Aufgaben
             c.load_todos().await;
+            c.load_persons().await;
         });
     };
     load();
@@ -154,6 +155,7 @@ pub fn UsersSection() -> impl IntoView {
             if !u.admin {
                 choices.push(choice("scope", "Rechte an Sammlungen", "folder"));
             }
+            choices.push(choice("person", "Mit Person koppeln", "users"));
             if !me {
                 choices.push(choice("password", "Neues Passwort vergeben", "lock"));
                 choices.push(choice("admin", if u.admin { "Verwalterrechte entziehen" } else { "Zum Verwalter machen" }, "settings"));
@@ -177,12 +179,13 @@ pub fn UsersSection() -> impl IntoView {
                 "scope" => {
                     let _ = form.try_set(Form::Scope(u));
                 }
+                "person" => crate::components::persons::couple(c, u.id, u.name).await,
                 "admin" => patch(u.id, UserInput { admin: Some(!u.admin), ..Default::default() }),
                 "active" => patch(u.id, UserInput { active: Some(!u.active), ..Default::default() }),
                 "delete" => {
                     let d = dialog::confirm(
                         format!("Benutzer „{}“ löschen?", u.name),
-                        "Er wird überall abgemeldet. Dokumente und gemeinsame Aufgaben bleiben erhalten; ihm zugewiesene haben dann keinen Zuständigen mehr. Seine privaten Aufgabenlisten werden gelöscht.",
+                        "Er wird überall abgemeldet. Dokumente, gemeinsame Aufgaben und eine gekoppelte Person bleiben erhalten; ihm zugewiesene haben dann keinen Zuständigen mehr. Seine privaten Aufgabenlisten werden gelöscht.",
                     );
                     if d.ok("Löschen").danger().ask_ok().await {
                         if let Err(e) = c.api.send_empty::<()>("DELETE", &format!("/api/users/{}", u.id), None).await {
@@ -199,7 +202,7 @@ pub fn UsersSection() -> impl IntoView {
         <h3>"Benutzer"</h3>
         <p class="muted small">
             "Jeder Benutzer meldet sich mit Namen und eigenem Passwort an und sieht alle oder nur ausgewählte Sammlungen – zum Lesen oder zum Bearbeiten. "
-            "Aufgaben, Schläge und Tiere sind für alle gemeinsam. "
+            "Aufgaben, Schläge, Tiere und die Namen der Personen sind für alle gemeinsam. "
             "Verwalter dürfen außerdem Benutzer, Einstellungen, E-Mail-Postfächer, KI-Zugang und Datensicherung ändern. "
             "Die Hauptanmeldung (ohne Namen, mit dem Passwort des Servers) bleibt immer Verwalter."
         </p>
@@ -218,7 +221,11 @@ pub fn UsersSection() -> impl IntoView {
                             {(!u.active).then(|| view! { <span class="chip">"gesperrt"</span> })}
                             {
                                 let u = u.clone();
-                                view! { <span class="muted small">{move || c.collections.with(|cs| rights_label(cs, &u))}" · "</span> }
+                                let id = u.id;
+                                view! {
+                                    {move || crate::components::persons::person_of(c, id).map(|p| view! { <span class="chip">{p.data.name}</span> })}
+                                    <span class="muted small">{move || c.collections.with(|cs| rights_label(cs, &u))}" · "</span>
+                                }
                             }
                             <span class="muted small">{match u.last_login {
                                 Some(t) => format!("zuletzt angemeldet {}", format_ts(t)),

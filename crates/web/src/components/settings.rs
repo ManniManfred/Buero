@@ -401,7 +401,7 @@ fn SearchTips() -> impl IntoView {
         <ul class="small tips">
             <li><code>"rechnung strom"</code>" – alle Wörter müssen vorkommen, das letzte auch als Wortanfang"</li>
             <li><code>"\"kaution 1500\""</code>" – genaue Wortfolge"</li>
-            <li><code>"title:vertrag"</code>" – nur im Titel (auch: tags:, filename:, content:, farm:)"</li>
+            <li><code>"title:vertrag"</code>" – nur im Titel (auch: tags:, filename:, content:, farm:, person:)"</li>
             <li><code>"versicherung -kfz"</code>" – Wort ausschließen"</li>
             <li><code>"miete OR pacht"</code>" – eines von beiden"</li>
             <li>"Tippfehler werden automatisch toleriert, wenn es keine exakten Treffer gibt."</li>

@@ -87,6 +87,9 @@ pub struct DocumentSummary {
     /// Zugeordnete Schläge und Tiere (Landwirtschaft)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub farm_ids: Vec<i64>,
+    /// Zugeordnete Personen
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub person_ids: Vec<i64>,
     /// Übergeordnetes Dokument (bei Unterdokumenten, z. B. Mail-Anhängen)
     #[serde(default)]
     pub parent_id: Option<i64>,
@@ -156,6 +159,9 @@ pub struct SearchParams {
     /// Kommagetrennte IDs von Schlägen bzw. Tieren (UND-verknüpft)
     #[serde(default)]
     pub farm: String,
+    /// Kommagetrennte IDs von Personen (UND-verknüpft)
+    #[serde(default)]
+    pub persons: String,
     #[serde(default)]
     pub kind: String,
     /// Nur Dokumente ohne Sammlung ("Eingang")
@@ -250,6 +256,8 @@ pub struct DocumentUpdate {
     /// Schläge und Tiere (Landwirtschaft)
     #[serde(default)]
     pub farm_ids: Option<Vec<i64>>,
+    #[serde(default)]
+    pub person_ids: Option<Vec<i64>>,
     /// Sammlungsänderungen auch auf alle Unterdokumente anwenden
     #[serde(default)]
     pub with_children: bool,
@@ -271,6 +279,11 @@ pub struct BulkUpdate {
     pub add_farm: Vec<i64>,
     #[serde(default)]
     pub remove_farm: Vec<i64>,
+    /// Personen zuordnen bzw. entfernen (nur die gewählten Dokumente)
+    #[serde(default)]
+    pub add_persons: Vec<i64>,
+    #[serde(default)]
+    pub remove_persons: Vec<i64>,
     /// In den Papierkorb verschieben
     #[serde(default)]
     pub delete: bool,
@@ -1983,7 +1996,7 @@ pub struct Change {
     pub at: i64,
     /// Benutzer, „Hauptanmeldung“, „KI-Zugang …“, „Postfach“ …
     pub actor: String,
-    /// `document`, `collection`, `tag`, `farm`, `todo`, `todo_list` oder `user`
+    /// `document`, `collection`, `tag`, `farm`, `person`, `todo`, `todo_list` oder `user`
     pub kind: String,
     pub object_id: i64,
     /// Name des Objekts vor der Änderung
@@ -2261,6 +2274,44 @@ pub struct AssignInput {
     pub remember: bool,
     /// … aber nur bei gleichem Betrag
     pub same_amount: bool,
+}
+
+/// Person, der Dokumente, Verträge und Bankkonten zugeordnet werden
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Person {
+    pub id: i64,
+    /// Nur der Name, wenn der Angemeldete weder Verwalter noch diese Person ist
+    #[serde(flatten)]
+    pub data: PersonInput,
+    /// Mit dem angemeldeten Benutzer gekoppelt
+    pub own: bool,
+    /// Nur Dokumente, die der Benutzer sieht
+    pub document_count: i64,
+    /// Nur für Verwalter
+    pub contracts: Vec<PersonLink>,
+    pub accounts: Vec<PersonLink>,
+}
+
+/// Zugeordneter Vertrag bzw. zugeordnetes Bankkonto
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PersonLink {
+    pub id: i64,
+    pub name: String,
+}
+
+/// Angaben zu einer Person (Anlegen und Ändern: immer alle)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PersonInput {
+    pub name: String,
+    /// `YYYY-MM-DD`
+    pub birth_date: Option<String>,
+    pub email: String,
+    pub phone: String,
+    pub address: String,
+    pub note: String,
+    /// Gekoppelter Benutzer oder [`MAIN_ASSIGNEE`]
+    pub user_id: Option<i64>,
 }
 
 #[cfg(test)]

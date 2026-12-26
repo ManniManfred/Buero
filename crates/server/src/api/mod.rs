@@ -39,6 +39,7 @@ mod desktop;
 pub(crate) mod documents;
 pub(crate) mod office;
 mod onedrive;
+mod persons;
 mod push;
 mod shares;
 mod sync;
@@ -99,6 +100,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/contracts/{id}", axum::routing::put(contracts::update).delete(contracts::delete))
         .route("/api/contracts/{id}/rules/{rule}", axum::routing::delete(contracts::delete_rule))
         .route("/api/contracts/{id}/documents/{doc}", axum::routing::put(contracts::add_document).delete(contracts::remove_document))
+        .route("/api/persons", post(persons::create))
+        .route("/api/persons/{id}", axum::routing::put(persons::update).delete(persons::delete))
+        .route("/api/persons/{id}/{kind}/{target}", axum::routing::put(persons::add_link).delete(persons::remove_link))
         .route("/api/mcp/tokens", get(mcp::list_tokens).post(mcp::create_token))
         .route("/api/mcp/tokens/{id}", axum::routing::patch(mcp::update_token).delete(mcp::delete_token))
         .route("/api/mcp/tokens/{id}/collections", axum::routing::put(mcp::set_token_collections))
@@ -149,6 +153,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/farm/news", get(farm_info::news))
         .route("/api/farm/{id}", axum::routing::patch(farm::update).delete(farm::delete))
         .route("/api/tags/{id}", axum::routing::patch(tags::update).delete(tags::delete))
+        .route("/api/persons", get(persons::list))
         // Aufgaben (To-dos); /api/tasks sind die Hintergrundaufgaben des Servers
         .route("/api/todos", get(todos::list).post(todos::create))
         .route("/api/todos/{id}", axum::routing::patch(todos::update).delete(todos::delete))

@@ -418,6 +418,8 @@ fn ContractDetail(contracts: Contracts, item: Memo<Contract>, id: i64) -> impl I
             </div>
             <div class="field-label">"Dokumente"</div>
             <Documents contracts=contracts item=item id=id />
+            <div class="field-label">"Personen"</div>
+            <super::persons::LinkedPersons kind="contracts" target=id />
             <div class="field-label">"Buchungen"</div>
             {move || match bookings.get() {
                 None => view! { <p class="muted small">"Lade…"</p> }.into_any(),
