@@ -47,6 +47,7 @@ pub enum Kind {
     TodoList,
     User,
     WorkTime,
+    Project,
 }
 
 /// Felder, deren Inhalt nicht in den Verlauf kommt
@@ -67,6 +68,7 @@ impl Kind {
             Kind::TodoList => "todo_list",
             Kind::User => "user",
             Kind::WorkTime => "work_time",
+            Kind::Project => "project",
         }
     }
 
@@ -81,6 +83,7 @@ impl Kind {
             Kind::TodoList => "todo_lists",
             Kind::User => "users",
             Kind::WorkTime => "work_times",
+            Kind::Project => "projects",
         }
     }
 
@@ -99,6 +102,7 @@ impl Kind {
                 "SELECT w.id, COALESCE(u.name, w.user_name, 'Hauptanmeldung') || ', ' || strftime('%d.%m.%Y', w.date) \
                  FROM work_times w LEFT JOIN users u ON u.id = w.user_id WHERE w.id IN ids"
             }
+            Kind::Project => "SELECT id, name FROM projects WHERE id IN ids",
         }
     }
 
@@ -184,7 +188,12 @@ impl Kind {
                  UNION ALL SELECT id, 'start', NULL, printf('%02d:%02d', start_min / 60, start_min % 60) FROM work_times WHERE id IN ids \
                  UNION ALL SELECT id, 'end', NULL, printf('%02d:%02d', end_min / 60 % 24, end_min % 60) FROM work_times WHERE id IN ids AND end_min IS NOT NULL \
                  UNION ALL SELECT id, 'pause', NULL, pause_min || ' min' FROM work_times WHERE id IN ids AND pause_min > 0 \
+                 UNION ALL SELECT w.id, 'project', NULL, p.name FROM work_times w JOIN projects p ON p.id = w.project_id WHERE w.id IN ids \
                  UNION ALL SELECT id, 'note', NULL, note FROM work_times WHERE id IN ids AND note <> ''"
+            }
+            Kind::Project => {
+                "SELECT id, 'name', NULL, name FROM projects WHERE id IN ids \
+                 UNION ALL SELECT id, 'archived', NULL, '' FROM projects WHERE id IN ids AND archived"
             }
         }
     }

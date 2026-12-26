@@ -12,7 +12,7 @@ use crate::components::todos::repeat_label;
 use crate::state::ctx;
 use crate::util::{format_date, format_ts};
 
-const KINDS: [(&str, &str); 8] = [
+const KINDS: [(&str, &str); 9] = [
     ("document", "Dokumente"),
     ("collection", "Sammlungen"),
     ("tag", "Tags"),
@@ -21,6 +21,7 @@ const KINDS: [(&str, &str); 8] = [
     ("todo", "Aufgaben"),
     ("user", "Benutzer"),
     ("work_time", "Arbeitszeiten"),
+    ("project", "Projekte"),
 ];
 
 fn kind_label(kind: &str) -> &'static str {
@@ -34,6 +35,7 @@ fn kind_label(kind: &str) -> &'static str {
         "todo_list" => "Aufgabenliste",
         "user" => "Benutzer",
         "work_time" => "Arbeitszeit",
+        "project" => "Projekt",
         _ => "",
     }
 }
@@ -59,6 +61,7 @@ fn text(c: &Change) -> String {
         "password" => return "Passwort geändert".into(),
         "starred" => return pick("Mit Stern markiert", "Stern entfernt"),
         "done" => return pick("Erledigt", "Wieder geöffnet"),
+        "archived" if c.kind == "project" => return pick("Abgeschlossen", "Wieder geöffnet"),
         "archived" => return pick("Archiviert", "Wieder aktiv"),
         "locked" => return pick("Für den KI-Zugang gesperrt", "Für den KI-Zugang freigegeben"),
         "share" => return pick("Freigabelink angelegt", "Freigabelink gelöscht"),
@@ -72,6 +75,7 @@ fn text(c: &Change) -> String {
         "start" => ("Beginn", false),
         "end" => ("Ende", false),
         "pause" => ("Pause", false),
+        "project" => ("Projekt", false),
         "repeat" => ("Wiederholung", false),
         "list" => ("Liste", false),
         "group" => ("Gruppe", false),

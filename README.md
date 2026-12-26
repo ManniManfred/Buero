@@ -164,8 +164,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Buchungen der Bankkonten ordnet Büro ihnen selbst zu, siehe [Verträge](#verträge).
 - **Personen**: Dokumente, Verträge und Bankkonten einer oder mehreren Personen zuordnen und
   Dokumente danach filtern; auf Wunsch gekoppelt mit einem Benutzer, siehe [Personen](#personen).
-- **Arbeitszeit** erfassen: kommen und gehen per Knopf oder nachtragen, Summen je Tag, Woche und
-  Monat, Export für Excel, siehe [Arbeitszeit](#arbeitszeit).
+- **Arbeitszeit** erfassen: kommen und gehen per Knopf oder nachtragen, auf Wunsch je Projekt,
+  Summen je Tag, Woche und Monat, Export für Excel, siehe [Arbeitszeit](#arbeitszeit).
 - **Verknüpfungen**: Dokumente lassen sich als **Unterdokument** einem anderen
   unterordnen (Mail-Anhänge automatisch) oder gegenseitig **verweisen** – in der
   Detailansicht unter „Verknüpfungen“ oder per Drag & Drop eines Dokuments auf
@@ -701,6 +701,10 @@ Im Bereich „Arbeitszeit“ (`#/arbeitszeit`) erfasst jeder Benutzer seine eige
 - **Pause**: entweder gehen und wieder kommen (zwei Einträge) oder die Minuten eintragen.
 - **Summen** für heute, die laufende Woche und den gewählten Monat. Eine Nachtschicht zählt ganz zu dem
   Tag, an dem sie beginnt. In der Nacht der Zeitumstellung zählt Büro nach der Uhr, also eine Stunde daneben.
+- **Projekte** legen Verwalter unter „Projekte“ an; wählen kann sie jeder beim Kommen, während die Zeit
+  läuft oder beim Bearbeiten. Unter den Einträgen steht die Summe des Monats je Projekt, unter „Projekte“
+  die gesamte. Für ein anderes Projekt gehen, es auswählen und wieder kommen. Abgeschlossene Projekte
+  stehen nicht mehr zur Auswahl; löschen lassen sich nur Projekte ohne Arbeitszeiten.
 - **Exportieren** lädt den gewählten Monat als CSV-Datei für Excel.
 
 Verwalter sehen, ändern und exportieren die Zeiten aller Benutzer; die übrigen nur ihre eigenen. Jede
@@ -1192,8 +1196,9 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `POST` | `/api/bank/transactions/{id}/contract` | Buchung zuordnen: `{ "contract_id", "remember", "same_amount" }` (`null` = keinem Vertrag, `"automatic": true` = der Erkennung überlassen) |
 | `GET/POST` | `/api/persons` · `PUT/DELETE /api/persons/{id}` | Personen · anlegen, ändern (immer alle Felder), löschen (nur Verwalter). `user_id`: gekoppelter Benutzer, `-1` = Hauptanmeldung |
 | `PUT/DELETE` | `/api/persons/{id}/contracts/{vertrag}` · `/api/persons/{id}/accounts/{konto}` | Vertrag bzw. Bankkonto zuordnen, lösen |
-| `GET/POST` | `/api/work-times?month=JJJJ-MM&user=` · `PUT/DELETE /api/work-times/{id}` | Arbeitszeiten eines Monats mit Summen (`user=0`: Hauptanmeldung, `-1`: alle; fremde nur für Verwalter) · eintragen, ändern (immer alle Felder: `{ "date", "start", "end", "pause", "note" }`, Uhrzeiten in Minuten ab Mitternacht), löschen |
-| `GET` | `/api/work-times/running` · `POST /api/work-times/start` · `…/stop` | Eigene laufende Zeit · kommen · gehen |
+| `GET/POST` | `/api/work-times?month=JJJJ-MM&user=` · `PUT/DELETE /api/work-times/{id}` | Arbeitszeiten eines Monats mit Summen (`user=0`: Hauptanmeldung, `-1`: alle; fremde nur für Verwalter) · eintragen, ändern (immer alle Felder: `{ "date", "start", "end", "pause", "note", "project_id" }`, Uhrzeiten in Minuten ab Mitternacht), löschen |
+| `GET` | `/api/work-times/running` · `POST /api/work-times/start` · `…/stop` | Eigene laufende Zeit · kommen (`{ "project_id" }` oder `null`) · gehen |
+| `GET/POST` | `/api/projects` · `PUT/DELETE /api/projects/{id}` | Projekte für Arbeitszeiten · anlegen, ändern (`{ "name", "archived" }`), löschen (nur Verwalter; nur ohne Zeiten) |
 | `GET` | `/api/work-times/export/{user}/{JJJJ-MM}` · `POST /api/work-times/export-link/{user}/{JJJJ-MM}` | CSV-Export · 5 Minuten gültiger Link dazu |
 | `GET` | `/api/push` | Benachrichtigungen: öffentlicher Schlüssel (VAPID) und eigene angemeldete Geräte |
 | `PUT/DELETE` | `/api/push/device` · `POST /api/push/test` | Gerät anmelden bzw. Anlässe ändern, abmelden · Test-Benachrichtigung (`{ "endpoint" }`) |

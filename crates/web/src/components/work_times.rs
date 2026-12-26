@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Manfred Roßkamp
 
 //! Bereich „Arbeitszeit“ (`#/arbeitszeit`): kommen und gehen per Knopf, von Hand nachtragen,
-//! Monatsübersicht und CSV-Export. Verwalter sehen und ändern die Zeiten aller Benutzer.
+//! Zuordnung zu Projekten, Monatsübersicht und CSV-Export. Verwalter sehen und ändern die Zeiten aller Benutzer.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::{format_clock, format_minutes, WorkMonth, WorkTime, WorkTimeInput, WORK_ALL};
+use shared::{format_clock, format_minutes, Project, ProjectInput, WorkMonth, WorkStart, WorkTime, WorkTimeInput, WORK_ALL};
 
 use crate::api::is_desktop;
 use crate::components::todos::today;
@@ -14,6 +14,9 @@ use crate::dialog;
 use crate::icons::Icon;
 use crate::state::{ctx, Ctx};
 use crate::util::format_date;
+
+/// localStorage: zuletzt beim Kommen gewähltes Projekt
+const PROJECT_KEY: &str = "buero.work_project";
 
 const DAY: i64 = 1440;
 const MONTHS: [&str; 12] = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
@@ -73,6 +76,28 @@ fn download(c: Ctx, user: i64, month: String) {
     });
 }
 
+/// Auswahl des Projekts: offene, dazu das gewählte, falls es abgeschlossen ist. Fehlt, solange es keine Projekte gibt.
+#[component]
+fn ProjectSelect(#[prop(into)] value: Signal<Option<i64>>, on_pick: Callback<Option<i64>>) -> impl IntoView {
+    let c = ctx();
+    let choices = Memo::new(move |_| {
+        let v = value.get();
+        c.projects.with(|p| p.iter().filter(|p| !p.data.archived || Some(p.id) == v).map(|p| (p.id, p.data.name.clone())).collect::<Vec<_>>())
+    });
+    move || {
+        let list = choices.get();
+        (!list.is_empty()).then(|| {
+            let options = list.into_iter().map(|(id, name)| view! { <option value=id.to_string() prop:selected=move || value.get() == Some(id)>{name}</option> }).collect_view();
+            view! {
+                <select aria-label="Projekt" on:change=move |ev| on_pick.run(event_target_value(&ev).parse().ok())>
+                    <option value="" prop:selected=move || value.get().is_none()>"Ohne Projekt"</option>
+                    {options}
+                </select>
+            }
+        })
+    }
+}
+
 /// Zeit in Bearbeitung; ohne Nummer eine neue
 type Edit = (Option<i64>, WorkTimeInput);
 
@@ -86,6 +111,25 @@ pub fn WorkTimesView() -> impl IntoView {
     let editing = RwSignal::new(None::<Edit>);
     let changed = RwSignal::new(0u32);
     let busy = RwSignal::new(false);
+    let show_projects = RwSignal::new(false);
+    // Für das nächste Kommen; Abgeschlossenes und Gelöschtes zählt nicht
+    let picked = RwSignal::new(crate::api::load(PROJECT_KEY).and_then(|s| s.parse::<i64>().ok()));
+    let next_project = move || picked.get().filter(|id| c.projects.with(|p| p.iter().any(|p| p.id == *id && !p.data.archived)));
+    let project = Signal::derive(move || c.work.with(|w| w.as_ref().map(|w| w.data.project_id)).unwrap_or_else(next_project));
+    let pick_project = Callback::new(move |id: Option<i64>| {
+        crate::api::save(PROJECT_KEY, id.map(|i| i.to_string()).as_deref());
+        picked.set(id);
+        // Läuft gerade etwas, gilt die Auswahl dafür
+        if let Some(w) = c.work.get_untracked() {
+            spawn_local(async move {
+                let data = WorkTimeInput { project_id: id, ..w.data };
+                if let Err(e) = c.api.send_empty("PUT", &format!("/api/work-times/{}", w.id), Some(&data)).await {
+                    c.notify(e, true);
+                }
+                let _ = changed.try_update(|n| *n += 1);
+            });
+        }
+    });
     // Laufende Dauer nachführen
     let tick = RwSignal::new(0u32);
     if let Ok(h) = set_interval_with_handle(move || tick.update(|t| *t += 1), std::time::Duration::from_secs(20)) {
@@ -100,6 +144,7 @@ pub fn WorkTimesView() -> impl IntoView {
         let mine = turn.get_value();
         spawn_local(async move {
             c.load_work().await;
+            c.load_projects().await;
             let r = c.api.get::<WorkMonth>(&path).await;
             if turn.try_get_value() == Some(mine) {
                 data.set(Some(r));
@@ -109,6 +154,7 @@ pub fn WorkTimesView() -> impl IntoView {
 
     let clock = move |_| {
         let running = c.work.with_untracked(Option::is_some);
+        let start = WorkStart { project_id: untrack(next_project) };
         busy.set(true);
         spawn_local(async move {
             let r = if running {
@@ -118,7 +164,7 @@ pub fn WorkTimesView() -> impl IntoView {
                     }
                 })
             } else {
-                c.api.send::<_, i64>("POST", "/api/work-times/start", &()).await.map(|_| ())
+                c.api.send::<_, i64>("POST", "/api/work-times/start", &start).await.map(|_| ())
             };
             if let Err(e) = r {
                 c.notify(e, true);
@@ -130,7 +176,7 @@ pub fn WorkTimesView() -> impl IntoView {
     let new = move |_| {
         let shown = user.get_untracked();
         let owner = if shown == WORK_ALL { me } else { shown };
-        editing.set(Some((None, WorkTimeInput { user_id: Some(owner), date: today(), start: 8 * 60, end: Some(16 * 60 + 30), pause: 30, note: String::new() })));
+        editing.set(Some((None, WorkTimeInput { user_id: Some(owner), date: today(), start: 8 * 60, end: Some(16 * 60 + 30), pause: 30, note: String::new(), project_id: untrack(next_project) })));
     };
     // Was gerade läuft, zählt bei den eigenen Zeiten mit
     let live = move || {
@@ -154,12 +200,15 @@ pub fn WorkTimesView() -> impl IntoView {
     };
 
     view! {
-        <div class="dashboard bank-area">
+        <div class="dashboard bank-area work-area">
             <div class="dashboard-head">
                 <button class="icon mobile-only" title="Sammlungen und Filter" aria-label="Sammlungen und Filter"
                     on:click=move |_| c.sidebar_open.set(true)><Icon name="menu" /></button>
                 <h2>"Arbeitszeit"</h2>
-                <button class="contract-new" on:click=new><Icon name="plus" />"Nachtragen"</button>
+                {c.is_admin().then(|| view! {
+                    <button class="contract-new" title="Projekte" aria-label="Projekte" on:click=move |_| show_projects.set(true)><Icon name="folder" /><span class="btn-text">"Projekte"</span></button>
+                })}
+                <button class:contract-new=!c.is_admin() on:click=new><Icon name="plus" />"Nachtragen"</button>
             </div>
             <div class="card dash-card work-clock">
                 <div class="grow">
@@ -180,6 +229,7 @@ pub fn WorkTimesView() -> impl IntoView {
                         }
                     }}
                 </div>
+                <ProjectSelect value=project on_pick=pick_project />
                 <button class="primary" disabled=move || busy.get() on:click=clock>
                     {move || if c.work.with(Option::is_some) {
                         view! { <Icon name="pause" />"Gehen" }.into_any()
@@ -235,10 +285,11 @@ pub fn WorkTimesView() -> impl IntoView {
                                 </li>
                             }
                         }).collect_view();
-                        view! { <ul class="bank-list">{days}</ul> }.into_any()
+                        view! { <ul class="bank-list">{days}</ul><ProjectSums entries=v.entries.clone() /> }.into_any()
                     }
                 }}
             </div>
+            <Show when=move || show_projects.get()><Projects open=show_projects changed=changed /></Show>
             {move || editing.get().map(|edit| {
                 // Bei Zeiten anderer steht dabei, wem sie gehören
                 let other = edit.1.user_id.filter(|u| *u != me).and_then(|u| data.with_untracked(|d| {
@@ -262,6 +313,9 @@ fn Entry(w: WorkTime, all: bool, editing: RwSignal<Option<Edit>>) -> impl IntoVi
     if all {
         info.push(w.user);
     }
+    if let Some(p) = w.project {
+        info.push(p);
+    }
     if d.pause > 0 {
         info.push(format!("{} min Pause", d.pause));
     }
@@ -279,6 +333,103 @@ fn Entry(w: WorkTime, all: bool, editing: RwSignal<Option<Edit>>) -> impl IntoVi
     }
 }
 
+/// Summen des Monats je Projekt, sobald etwas zugeordnet ist
+#[component]
+fn ProjectSums(entries: Vec<WorkTime>) -> impl IntoView {
+    if entries.iter().all(|w| w.project.is_none()) {
+        return ().into_any();
+    }
+    let mut sums: Vec<(Option<String>, i64)> = Vec::new();
+    for w in entries {
+        let min = w.data.minutes().unwrap_or(0);
+        match sums.iter_mut().find(|s| s.0 == w.project) {
+            Some(s) => s.1 += min,
+            None => sums.push((w.project, min)),
+        }
+    }
+    // Das größte zuerst, ohne Projekt am Ende
+    sums.sort_by_key(|(name, min)| (name.is_none(), -min));
+    let rows = sums.into_iter().map(|(name, min)| view! {
+        <li class="work-project"><span class="ellipsis">{name.unwrap_or("Ohne Projekt".into())}</span><span class="bank-amount">{hours(min)}</span></li>
+    }).collect_view();
+    view! { <h3 class="work-projects">"Nach Projekt"</h3><ul class="bank-list">{rows}</ul> }.into_any()
+}
+
+/// Projekte verwalten (nur Verwalter)
+#[component]
+fn Projects(open: RwSignal<bool>, changed: RwSignal<u32>) -> impl IntoView {
+    let c = ctx();
+    let handle = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" && !dialog::is_open() {
+            ev.prevent_default();
+            open.set(false);
+        }
+    });
+    on_cleanup(move || handle.remove());
+    let done = move |r: Result<(), String>| {
+        if let Err(e) = r {
+            c.notify(e, true);
+        }
+        // Lädt auch die Projekte neu
+        let _ = changed.try_update(|n| *n += 1);
+    };
+    let put = move |id: i64, data: ProjectInput| async move { done(c.api.send_empty("PUT", &format!("/api/projects/{id}"), Some(&data)).await) };
+    let add = move |_| {
+        spawn_local(async move {
+            if let Some(name) = dialog::prompt("Neues Projekt", "").placeholder("Name").ok("Anlegen").ask_text().await {
+                let data = ProjectInput { name, archived: false };
+                done(c.api.send::<_, i64>("POST", "/api/projects", &data).await.map(|_| ()));
+            }
+        });
+    };
+    let row = move |p: Project| {
+        let (id, archived) = (p.id, p.data.archived);
+        let (name, old) = (p.data.name.clone(), p.data.name.clone());
+        let rename = move |_| {
+            let old = old.clone();
+            spawn_local(async move {
+                if let Some(name) = dialog::prompt("Projekt umbenennen", "").value(old).ok("Speichern").ask_text().await {
+                    put(id, ProjectInput { name, archived }).await;
+                }
+            });
+        };
+        let data = p.data.clone();
+        let toggle = move |_| spawn_local(put(id, ProjectInput { archived: !archived, ..data.clone() }));
+        let title = format!("Projekt „{name}“ löschen?");
+        let remove = move |_| {
+            dialog::confirm_then(dialog::confirm(title.clone(), "Das geht nur, wenn ihm keine Arbeitszeiten zugeordnet sind.").ok("Löschen").danger(), move || {
+                spawn_local(async move { done(c.api.send_empty::<()>("DELETE", &format!("/api/projects/{id}"), None).await) })
+            });
+        };
+        view! {
+            <li class="work-project" class:muted=archived>
+                <span class="grow">{name}{archived.then_some(" (abgeschlossen)")}</span>
+                <span class="bank-amount small">{hours(p.minutes)}</span>
+                <button class="icon" title="Umbenennen" aria-label="Umbenennen" on:click=rename><Icon name="pencil" class="sm" /></button>
+                <button class="icon" title=if archived { "Wieder öffnen" } else { "Abschließen" } aria-label=if archived { "Wieder öffnen" } else { "Abschließen" }
+                    on:click=toggle><Icon name=if archived { "rotate" } else { "check" } class="sm" /></button>
+                <button class="icon" title="Löschen" aria-label="Löschen" on:click=remove><Icon name="trash" class="sm" /></button>
+            </li>
+        }
+    };
+    view! {
+        <div class="modal-bg dialog-bg">
+            <div class="card modal dialog contract-editor" role="dialog" aria-modal="true">
+                <div class="dialog-head">
+                    <h3>"Projekte"</h3>
+                    <button type="button" class="icon" title="Schließen" on:click=move |_| open.set(false)><Icon name="x" /></button>
+                </div>
+                <p class="muted small">"Alle Benutzer können ihre Arbeitszeit diesen Projekten zuordnen. Abgeschlossene stehen nicht mehr zur Auswahl, ihre Zeiten bleiben erhalten."</p>
+                <ul class="bank-list">{move || c.projects.get().into_iter().map(row).collect_view()}</ul>
+                <div class="dialog-actions">
+                    <button on:click=add><Icon name="plus" class="sm" />"Neues Projekt"</button>
+                    <button class="primary" on:click=move |_| open.set(false)>"Fertig"</button>
+                </div>
+            </div>
+        </div>
+    }
+}
+
 #[component]
 fn Editor(editing: RwSignal<Option<Edit>>, edit: Edit, other: Option<String>, changed: RwSignal<u32>) -> impl IntoView {
     let c = ctx();
@@ -289,6 +440,7 @@ fn Editor(editing: RwSignal<Option<Edit>>, edit: Edit, other: Option<String>, ch
     let end = RwSignal::new(data.end.map(format_clock).unwrap_or_default());
     let pause = RwSignal::new(data.pause.to_string());
     let note = RwSignal::new(data.note);
+    let project = RwSignal::new(data.project_id);
     let busy = RwSignal::new(false);
     let close = move || editing.set(None);
     // Endet die Zeit nicht nach dem Beginn, ist der nächste Tag gemeint
@@ -304,6 +456,7 @@ fn Editor(editing: RwSignal<Option<Edit>>, edit: Edit, other: Option<String>, ch
             end: end.map(|e| if e <= start { e + DAY } else { e }),
             pause: if pause.trim().is_empty() { 0 } else { pause.trim().parse().ok()? },
             note: note.get(),
+            project_id: project.get(),
         })
     };
     let hint = move || match input() {
@@ -374,6 +527,9 @@ fn Editor(editing: RwSignal<Option<Edit>>, edit: Edit, other: Option<String>, ch
                     {field("Beginn", "time", start, true)}
                     {field("Ende", "time", end, false)}
                 </div>
+                <Show when=move || !c.projects.with(Vec::is_empty)>
+                    <label>"Projekt"<ProjectSelect value=project on_pick=Callback::new(move |p| project.set(p)) /></label>
+                </Show>
                 {field("Tätigkeit", "text", note, false)}
                 <p class="muted small">{hint}</p>
                 <div class="dialog-actions">

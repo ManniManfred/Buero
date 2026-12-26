@@ -12,7 +12,7 @@ use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
 use axum::{Extension, Json};
 use serde::Deserialize;
-use shared::{format_clock, format_minutes, SignedLink, WorkMonth, WorkPerson, WorkTime, WorkTimeInput, WORK_ALL};
+use shared::{format_clock, format_minutes, SignedLink, WorkMonth, WorkPerson, WorkStart, WorkTime, WorkTimeInput, WORK_ALL};
 use sqlx::SqliteConnection;
 
 use super::farm_io::csv_field;
@@ -35,17 +35,20 @@ struct Row {
     end_min: Option<i64>,
     pause_min: i64,
     note: String,
+    project_id: Option<i64>,
+    project: Option<String>,
 }
 
 impl From<Row> for WorkTime {
     fn from(r: Row) -> Self {
-        let data = WorkTimeInput { user_id: Some(r.user_id), date: r.date, start: r.start_min, end: r.end_min, pause: r.pause_min, note: r.note };
-        WorkTime { id: r.id, user: r.user_name, data }
+        let data = WorkTimeInput { user_id: Some(r.user_id), date: r.date, start: r.start_min, end: r.end_min, pause: r.pause_min, note: r.note, project_id: r.project_id };
+        WorkTime { id: r.id, user: r.user_name, project: r.project, data }
     }
 }
 
 const SELECT: &str = "SELECT w.id, w.user_id, COALESCE(u.name, w.user_name, 'Hauptanmeldung') AS user_name, \
-     w.date, w.start_min, w.end_min, w.pause_min, w.note FROM work_times w LEFT JOIN users u ON u.id = w.user_id";
+     w.date, w.start_min, w.end_min, w.pause_min, w.note, w.project_id, p.name AS project \
+     FROM work_times w LEFT JOIN users u ON u.id = w.user_id LEFT JOIN projects p ON p.id = w.project_id";
 
 /// Tag und Minute in deutscher Zeit
 fn local_now() -> (String, i64) {
@@ -191,11 +194,17 @@ fn german(date: &str) -> String {
 /// Prüfen und eintragen; `id`: vorhandene ändern (Benutzer bleibt)
 async fn save(conn: &mut SqliteConnection, id: Option<i64>, user: i64, i: &WorkTimeInput) -> AppResult<i64> {
     check(i)?;
+    if let Some(p) = i.project_id {
+        let found: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?)").bind(p).fetch_one(&mut *conn).await?;
+        if !found {
+            return Err(AppError::bad_request("Dieses Projekt gibt es nicht"));
+        }
+    }
     check_overlap(conn, id, user, i).await?;
     let sql = if id.is_some() {
-        "UPDATE work_times SET date = ?1, start_min = ?2, end_min = ?3, pause_min = ?4, note = ?5 WHERE id = ?6 AND user_id = ?7 RETURNING id"
+        "UPDATE work_times SET date = ?1, start_min = ?2, end_min = ?3, pause_min = ?4, note = ?5, project_id = ?8 WHERE id = ?6 AND user_id = ?7 RETURNING id"
     } else {
-        "INSERT INTO work_times (date, start_min, end_min, pause_min, note, created_at, user_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id"
+        "INSERT INTO work_times (date, start_min, end_min, pause_min, note, created_at, user_id, project_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id"
     };
     sqlx::query_scalar(sql)
         .bind(&i.date)
@@ -205,6 +214,7 @@ async fn save(conn: &mut SqliteConnection, id: Option<i64>, user: i64, i: &WorkT
         .bind(i.note.trim())
         .bind(id.unwrap_or_else(now))
         .bind(user)
+        .bind(i.project_id)
         .fetch_optional(conn)
         .await?
         .ok_or_else(AppError::not_found)
@@ -253,14 +263,14 @@ pub async fn delete(State(st): State<AppState>, Extension(me): Extension<Current
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Kommen: eine Zeit ab jetzt laufen lassen
-pub async fn start(State(st): State<AppState>, Extension(me): Extension<CurrentUser>) -> AppResult<Json<i64>> {
+/// Kommen: eine Zeit ab jetzt laufen lassen (ohne Projekt auch mit `null` als Anfrage)
+pub async fn start(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Json(i): Json<Option<WorkStart>>) -> AppResult<Json<i64>> {
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
     if running_of(&mut tx, me.id).await?.is_some() {
         return Err(AppError::bad_request("Deine Arbeitszeit läuft schon"));
     }
     let (date, start) = local_now();
-    let id = save(&mut tx, None, me.id, &WorkTimeInput { date, start, ..Default::default() }).await?;
+    let id = save(&mut tx, None, me.id, &WorkTimeInput { date, start, project_id: i.unwrap_or_default().project_id, ..Default::default() }).await?;
     tx.commit().await?;
     history::event(&st.pool, Kind::WorkTime, &[id], "created", None).await;
     Ok(Json(id))
@@ -292,11 +302,11 @@ pub async fn stop(State(st): State<AppState>, Extension(me): Extension<CurrentUs
 }
 
 fn to_csv(entries: &[WorkTime]) -> String {
-    let mut out = String::from("\u{feff}Benutzer;Datum;Beginn;Ende;Pause (Minuten);Arbeitszeit;Stunden;Tätigkeit\r\n");
+    let mut out = String::from("\u{feff}Benutzer;Datum;Beginn;Ende;Pause (Minuten);Arbeitszeit;Stunden;Projekt;Tätigkeit\r\n");
     for w in entries {
         let d = &w.data;
         // Auch „-“ liest Excel als Formel
-        let note = if d.note.starts_with('-') { format!("'{}", d.note) } else { d.note.clone() };
+        let text = |s: &str| if s.starts_with('-') { format!("'{s}") } else { s.to_string() };
         let cells = [
             w.user.clone(),
             german(&d.date),
@@ -305,7 +315,8 @@ fn to_csv(entries: &[WorkTime]) -> String {
             d.pause.to_string(),
             d.minutes().map(format_minutes).unwrap_or_default(),
             d.minutes().map(|m| format!("{:.2}", m as f64 / 60.0).replace('.', ",")).unwrap_or_default(),
-            note,
+            text(w.project.as_deref().unwrap_or_default()),
+            text(&d.note),
         ];
         out.push_str(&cells.iter().map(|c| csv_field(c)).collect::<Vec<_>>().join(";"));
         out.push_str("\r\n");
@@ -357,9 +368,9 @@ mod tests {
     fn csv() {
         let data = WorkTimeInput { date: "2026-03-01".into(), start: 1320, end: Some(1800), pause: 30, note: "-1;x".into(), ..Default::default() };
         let running = WorkTimeInput { date: "2026-03-02".into(), start: 480, note: "=1".into(), ..Default::default() };
-        let csv = to_csv(&[WorkTime { id: 1, user: "Anna".into(), data }, WorkTime { id: 2, user: "Anna".into(), data: running }]);
+        let csv = to_csv(&[WorkTime { id: 1, user: "Anna".into(), project: Some("Bau".into()), data }, WorkTime { id: 2, user: "Anna".into(), project: None, data: running }]);
         let lines: Vec<&str> = csv.lines().skip(1).collect();
-        assert_eq!(lines, ["Anna;01.03.2026;22:00;06:00;30;7:30;7,50;\"'-1;x\"", "Anna;02.03.2026;08:00;;0;;;\"'=1\""]);
+        assert_eq!(lines, ["Anna;01.03.2026;22:00;06:00;30;7:30;7,50;Bau;\"'-1;x\"", "Anna;02.03.2026;08:00;;0;;;;\"'=1\""]);
     }
 
     #[tokio::test]

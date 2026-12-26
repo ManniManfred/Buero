@@ -1272,6 +1272,7 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 .bank-persons { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; }
 
 /* Arbeitszeit */
+.work-area .dashboard-head { gap: 8px; }
 .work-clock { display: flex; align-items: center; gap: 12px; }
 .work-clock .grow > * { display: block; }
 .work-clock strong { font-size: 20px; }
@@ -1287,3 +1288,12 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 .work-entry .grow { min-width: 0; overflow-wrap: anywhere; }
 .work-span { min-width: 100px; font-variant-numeric: tabular-nums; }
 .work-delete { margin-right: auto; }
+.work-clock select { max-width: 220px; }
+.dash-card h3.work-projects { margin: 14px 0 6px; }
+.work-project { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 4px; }
+.work-project .grow { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .work-clock { flex-wrap: wrap; }
+  .work-clock .grow { flex-basis: 100%; }
+  .work-clock select { flex: 1; max-width: none; min-width: 0; }
+}

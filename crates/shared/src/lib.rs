@@ -2323,6 +2323,9 @@ pub struct WorkTime {
     pub id: i64,
     /// Name des Benutzers
     pub user: String,
+    /// Name des Projekts
+    #[serde(default)]
+    pub project: Option<String>,
     #[serde(flatten)]
     pub data: WorkTimeInput,
 }
@@ -2342,6 +2345,32 @@ pub struct WorkTimeInput {
     /// Pause in Minuten
     pub pause: i64,
     pub note: String,
+    pub project_id: Option<i64>,
+}
+
+/// Arbeitszeit ab jetzt laufen lassen
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WorkStart {
+    pub project_id: Option<i64>,
+}
+
+/// Projekt, dem Arbeitszeiten zugeordnet werden
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Project {
+    pub id: i64,
+    #[serde(flatten)]
+    pub data: ProjectInput,
+    /// Summe aller beendeten Zeiten (nur für Verwalter, sonst 0)
+    pub minutes: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ProjectInput {
+    pub name: String,
+    /// Abgeschlossen: nicht mehr zur Auswahl
+    pub archived: bool,
 }
 
 impl WorkTimeInput {

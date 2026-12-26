@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::{Collection, DocumentSummary, FarmObject, Features, ListResponse, Person, Stats, Tag, Todos, WorkTime};
+use shared::{Collection, DocumentSummary, FarmObject, Features, ListResponse, Person, Project, Stats, Tag, Todos, WorkTime};
 
 use crate::api::Api;
 
@@ -82,6 +82,8 @@ pub struct Ctx {
     pub person: RwSignal<Option<i64>>,
     /// Eigene laufende Arbeitszeit
     pub work: RwSignal<Option<WorkTime>>,
+    /// Projekte für Arbeitszeiten, auch abgeschlossene
+    pub projects: RwSignal<Vec<Project>>,
     pub stats: RwSignal<Stats>,
     /// Heutiger Tag `YYYY-MM-DD` (Ortszeit), mit den Aufgaben aufgefrischt
     pub today: RwSignal<String>,
@@ -194,6 +196,7 @@ impl Ctx {
             persons: RwSignal::new(Vec::new()),
             person: RwSignal::new(None),
             work: RwSignal::new(None),
+            projects: RwSignal::new(Vec::new()),
             stats: RwSignal::new(Stats::default()),
             today: RwSignal::new(crate::components::todos::today()),
             todos: RwSignal::new(Todos::default()),
@@ -444,6 +447,14 @@ impl Ctx {
         if let Ok(v) = self.api.get::<Option<WorkTime>>("/api/work-times/running").await {
             if self.work.with_untracked(|w| *w != v) {
                 self.work.set(v);
+            }
+        }
+    }
+
+    pub async fn load_projects(&self) {
+        if let Ok(v) = self.api.get::<Vec<Project>>("/api/projects").await {
+            if self.projects.with_untracked(|p| *p != v) {
+                self.projects.set(v);
             }
         }
     }
