@@ -46,6 +46,7 @@ pub enum Kind {
     Todo,
     TodoList,
     User,
+    WorkTime,
 }
 
 /// Felder, deren Inhalt nicht in den Verlauf kommt
@@ -65,6 +66,7 @@ impl Kind {
             Kind::Todo => "todo",
             Kind::TodoList => "todo_list",
             Kind::User => "user",
+            Kind::WorkTime => "work_time",
         }
     }
 
@@ -78,6 +80,7 @@ impl Kind {
             Kind::Todo => "todos",
             Kind::TodoList => "todo_lists",
             Kind::User => "users",
+            Kind::WorkTime => "work_times",
         }
     }
 
@@ -92,6 +95,10 @@ impl Kind {
             Kind::Todo => "SELECT t.id, t.title FROM todos t JOIN todo_lists l ON l.id = t.list_id WHERE l.private_to IS NULL AND t.id IN ids",
             Kind::TodoList => "SELECT id, name FROM todo_lists WHERE private_to IS NULL AND id IN ids",
             Kind::User => "SELECT id, name FROM users WHERE id IN ids",
+            Kind::WorkTime => {
+                "SELECT w.id, COALESCE(u.name, w.user_name, 'Hauptanmeldung') || ', ' || strftime('%d.%m.%Y', w.date) \
+                 FROM work_times w LEFT JOIN users u ON u.id = w.user_id WHERE w.id IN ids"
+            }
         }
     }
 
@@ -171,6 +178,13 @@ impl Kind {
                  UNION ALL SELECT id, 'scoped', NULL, '' FROM users WHERE id IN ids AND scoped \
                  UNION ALL SELECT x.user_id, 'collection', c.id, c.name || CASE WHEN x.can_write THEN ' (bearbeiten)' ELSE ' (nur lesen)' END \
                      FROM user_collections x JOIN collections c ON c.id = x.collection_id WHERE x.user_id IN ids"
+            }
+            Kind::WorkTime => {
+                "SELECT id, 'date', NULL, date FROM work_times WHERE id IN ids \
+                 UNION ALL SELECT id, 'start', NULL, printf('%02d:%02d', start_min / 60, start_min % 60) FROM work_times WHERE id IN ids \
+                 UNION ALL SELECT id, 'end', NULL, printf('%02d:%02d', end_min / 60 % 24, end_min % 60) FROM work_times WHERE id IN ids AND end_min IS NOT NULL \
+                 UNION ALL SELECT id, 'pause', NULL, pause_min || ' min' FROM work_times WHERE id IN ids AND pause_min > 0 \
+                 UNION ALL SELECT id, 'note', NULL, note FROM work_times WHERE id IN ids AND note <> ''"
             }
         }
     }

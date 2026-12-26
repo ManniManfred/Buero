@@ -2314,6 +2314,73 @@ pub struct PersonInput {
     pub user_id: Option<i64>,
 }
 
+/// Statt eines Benutzers: die Arbeitszeiten aller (nur Verwalter)
+pub const WORK_ALL: i64 = -1;
+
+/// Arbeitszeit eines Benutzers
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WorkTime {
+    pub id: i64,
+    /// Name des Benutzers
+    pub user: String,
+    #[serde(flatten)]
+    pub data: WorkTimeInput,
+}
+
+/// Angaben zu einer Arbeitszeit (Anlegen und Ändern: immer alle), deutsche Ortszeit
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WorkTimeInput {
+    /// 0 = Hauptanmeldung; ohne Angabe der angemeldete Benutzer, beim Ändern ohne Wirkung
+    pub user_id: Option<i64>,
+    /// Tag des Beginns, `YYYY-MM-DD`
+    pub date: String,
+    /// Minuten ab Mitternacht dieses Tages …
+    pub start: i64,
+    /// … über 1440 = am nächsten Tag; leer = läuft noch
+    pub end: Option<i64>,
+    /// Pause in Minuten
+    pub pause: i64,
+    pub note: String,
+}
+
+impl WorkTimeInput {
+    /// Gearbeitete Minuten ohne Pause, sobald beendet
+    pub fn minutes(&self) -> Option<i64> {
+        self.end.map(|e| e - self.start - self.pause)
+    }
+}
+
+/// Arbeitszeiten eines Monats; Summen in Minuten ohne laufende
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WorkMonth {
+    /// Älteste zuerst
+    pub entries: Vec<WorkTime>,
+    /// Heute und in der laufenden Woche, unabhängig vom Monat
+    pub today: i64,
+    pub week: i64,
+    /// Nur für Verwalter: alle Benutzer
+    pub people: Vec<WorkPerson>,
+}
+
+/// Benutzer mit seiner Summe im Monat
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WorkPerson {
+    pub id: i64,
+    pub name: String,
+    pub minutes: i64,
+}
+
+/// Uhrzeit aus Minuten ab Mitternacht, z. B. `06:00` (auch für den nächsten Tag)
+pub fn format_clock(min: i64) -> String {
+    format!("{:02}:{:02}", min / 60 % 24, min % 60)
+}
+
+/// Dauer in Stunden und Minuten, z. B. `7:30`
+pub fn format_minutes(min: i64) -> String {
+    format!("{}:{:02}", min / 60, min % 60)
+}
+
 #[cfg(test)]
 mod bank_tests {
     #[test]

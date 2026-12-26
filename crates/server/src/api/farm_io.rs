@@ -854,7 +854,7 @@ pub(super) async fn apply(st: &AppState, result: &mut FarmImport, plans: Vec<Opt
 /// Zeichen, mit denen Excel eine Zelle als Formel liest
 const FORMULA: [char; 3] = ['=', '+', '@'];
 
-fn csv_field(s: &str) -> String {
+pub(super) fn csv_field(s: &str) -> String {
     if s.contains([';', '"', '\n', '\r']) || s.starts_with(FORMULA) {
         // Text nicht als Formel öffnen lassen: Apostroph davor (beim Einlesen wieder entfernt)
         let s = if s.starts_with(FORMULA) { format!("'{s}") } else { s.to_string() };

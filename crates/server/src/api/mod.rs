@@ -51,6 +51,7 @@ pub use todos::spawn as todos_spawn;
 pub(crate) mod trash;
 mod uploads;
 mod users;
+mod work_times;
 
 pub fn router(state: AppState) -> Router {
     // Nur für Verwalter: Einstellungen, Zugänge, Sicherung und Wartung
@@ -154,6 +155,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/farm/{id}", axum::routing::patch(farm::update).delete(farm::delete))
         .route("/api/tags/{id}", axum::routing::patch(tags::update).delete(tags::delete))
         .route("/api/persons", get(persons::list))
+        .route("/api/work-times", get(work_times::list).post(work_times::create))
+        .route("/api/work-times/{id}", axum::routing::put(work_times::update).delete(work_times::delete))
+        .route("/api/work-times/running", get(work_times::running))
+        .route("/api/work-times/start", post(work_times::start))
+        .route("/api/work-times/stop", post(work_times::stop))
+        .route("/api/work-times/export/{user}/{month}", get(work_times::export))
+        .route("/api/work-times/export-link/{user}/{month}", post(work_times::export_link))
         // Aufgaben (To-dos); /api/tasks sind die Hintergrundaufgaben des Servers
         .route("/api/todos", get(todos::list).post(todos::create))
         .route("/api/todos/{id}", axum::routing::patch(todos::update).delete(todos::delete))

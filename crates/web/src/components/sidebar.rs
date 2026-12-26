@@ -214,6 +214,11 @@ pub fn Sidebar() -> impl IntoView {
                         <span class="label"><Icon name="users" />"Personen"</span>
                     </div>
                 </Show>
+                <div class="nav-item" class:active=move || c.dashboard.get() && c.area.with(|a| a == "arbeitszeit") on:click=move |_| c.open_area("arbeitszeit")
+                    title="Arbeitszeiten erfassen und auswerten">
+                    <span class="label"><Icon name="clock" />"Arbeitszeit"</span>
+                    {move || c.work.with(|w| w.as_ref().map(|w| view! { <span class="count">{format!("seit {}", shared::format_clock(w.data.start))}</span> }))}
+                </div>
                 <Show when=move || c.features.with(|f| f.farm)>
                     <div class="nav-item" class:active=move || c.dashboard.get() && c.farm_dashboard.get() && c.farm_tab.with(String::is_empty)
                         on:click=move |_| c.open_farm("")

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::{Collection, DocumentSummary, FarmObject, Features, ListResponse, Person, Stats, Tag, Todos};
+use shared::{Collection, DocumentSummary, FarmObject, Features, ListResponse, Person, Stats, Tag, Todos, WorkTime};
 
 use crate::api::Api;
 
@@ -60,7 +60,7 @@ pub struct ShareTarget {
 pub const HIT_DISMISSED_KEY: &str = "buero.hit_dismissed";
 
 /// Weitere Bereiche, siehe `Ctx::area` („konten“ und „vertraege“ nur für Verwalter)
-pub const AREAS: [&str; 3] = ["konten", "vertraege", "personen"];
+pub const AREAS: [&str; 4] = ["konten", "vertraege", "personen", "arbeitszeit"];
 
 /// Reiter im Bereich „Betrieb“ (Teil der Adresse `#/betrieb/<reiter>`)
 pub const FARM_TABS: [&str; 3] = ["schlaege", "tiere", "austausch"];
@@ -80,6 +80,8 @@ pub struct Ctx {
     pub persons: RwSignal<Vec<Person>>,
     /// Im Bereich „Personen“ aufgeklappt
     pub person: RwSignal<Option<i64>>,
+    /// Eigene laufende Arbeitszeit
+    pub work: RwSignal<Option<WorkTime>>,
     pub stats: RwSignal<Stats>,
     /// Heutiger Tag `YYYY-MM-DD` (Ortszeit), mit den Aufgaben aufgefrischt
     pub today: RwSignal<String>,
@@ -191,6 +193,7 @@ impl Ctx {
             farm: RwSignal::new(Vec::new()),
             persons: RwSignal::new(Vec::new()),
             person: RwSignal::new(None),
+            work: RwSignal::new(None),
             stats: RwSignal::new(Stats::default()),
             today: RwSignal::new(crate::components::todos::today()),
             todos: RwSignal::new(Todos::default()),
@@ -424,6 +427,7 @@ impl Ctx {
                 c.load_farm().await;
             }
             c.load_persons().await;
+            c.load_work().await;
             c.load_todos().await;
         });
     }
@@ -432,6 +436,14 @@ impl Ctx {
         if let Ok(v) = self.api.get::<Vec<Person>>("/api/persons").await {
             if self.persons.with_untracked(|p| *p != v) {
                 self.persons.set(v);
+            }
+        }
+    }
+
+    pub async fn load_work(&self) {
+        if let Ok(v) = self.api.get::<Option<WorkTime>>("/api/work-times/running").await {
+            if self.work.with_untracked(|w| *w != v) {
+                self.work.set(v);
             }
         }
     }

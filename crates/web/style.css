@@ -1270,3 +1270,20 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 
 /* Personen */
 .bank-persons { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; }
+
+/* Arbeitszeit */
+.work-clock { display: flex; align-items: center; gap: 12px; }
+.work-clock .grow > * { display: block; }
+.work-clock strong { font-size: 20px; }
+.work-sums { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.work-sum { display: flex; flex-direction: column; justify-content: space-between; gap: 4px; padding: 12px 10px; }
+.work-sum strong { font-size: clamp(15px, 4vw, 18px); white-space: nowrap; }
+.work-month { min-width: 130px; text-align: center; }
+.flip { transform: rotate(180deg); }
+.work-day { padding: 8px 0; }
+.work-date { display: flex; justify-content: space-between; padding: 0 4px; font-weight: 600; }
+.work-entry { width: 100%; display: flex; align-items: baseline; justify-content: flex-start; flex-wrap: wrap; gap: 2px 12px; padding: 5px 4px; border: none; border-radius: 0; background: none; text-align: left; white-space: normal; }
+.work-entry:hover { background: var(--bg); }
+.work-entry .grow { min-width: 0; overflow-wrap: anywhere; }
+.work-span { min-width: 100px; font-variant-numeric: tabular-nums; }
+.work-delete { margin-right: auto; }
