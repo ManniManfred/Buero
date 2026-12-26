@@ -27,6 +27,7 @@ pub mod pdf;
 pub mod public;
 pub mod results;
 pub mod scan;
+pub mod scan_store;
 pub mod settings;
 mod settings_search;
 pub mod share;

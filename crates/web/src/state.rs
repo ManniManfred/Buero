@@ -19,6 +19,22 @@ pub struct UploadItem {
     pub doc_id: Option<i64>,
     /// Datei und Ziel, um ein Duplikat doch als eigenes Dokument hochzuladen
     pub retry: Option<UploadRetry>,
+    /// Nach einem Fehler: was nötig ist, um es noch einmal zu versuchen
+    pub again: Option<UploadAgain>,
+}
+
+impl UploadItem {
+    /// Läuft noch oder ist fehlgeschlagen und lässt sich wiederholen
+    pub fn is_open(&self) -> bool {
+        self.again.is_some() || matches!(self.status.as_str(), "waiting" | "uploading")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UploadAgain {
+    pub file: web_sys::File,
+    pub target: Option<i64>,
+    pub as_version: bool,
 }
 
 /// Erkanntes Duplikat: was nötig ist, um es doch als eigenes Dokument anzulegen
@@ -91,6 +107,10 @@ pub struct Ctx {
     /// Zeile, von der aus die Pfeiltasten weitergehen
     pub mark_cursor: RwSignal<Option<i64>>,
     pub uploads: RwSignal<Vec<UploadItem>>,
+    /// Scans auf diesem Gerät, die der Server noch nicht hat
+    pub kept: RwSignal<Vec<crate::components::scan_store::Kept>>,
+    /// Hinweis darauf weggeklickt
+    pub kept_hidden: RwSignal<bool>,
     pub toast: RwSignal<Option<(String, bool)>>,
     pub show_settings: RwSignal<bool>,
     /// Übersicht (Dashboard) statt der Dokumentliste
@@ -180,6 +200,8 @@ impl Ctx {
             mark_anchor: RwSignal::new(None),
             mark_cursor: RwSignal::new(None),
             uploads: RwSignal::new(Vec::new()),
+            kept: RwSignal::new(Vec::new()),
+            kept_hidden: RwSignal::new(false),
             toast: RwSignal::new(None),
             show_settings: RwSignal::new(false),
             dashboard: RwSignal::new(false),

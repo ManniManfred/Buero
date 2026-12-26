@@ -258,6 +258,7 @@ fn Main() -> impl IntoView {
     nav::init(c);
     // Offline gespeicherte Dokumente auf Stand bringen
     offline::start(c);
+    components::scan_store::start(c);
     // Benachrichtigungen dieses Geräts erneuern
     push::start(c);
     // Aufgaben ändern auch andere, und um Mitternacht wechselt „Heute“

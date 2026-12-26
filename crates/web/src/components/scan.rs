@@ -12,7 +12,8 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
-use crate::components::upload::{pick_files, start_uploads};
+use crate::components::scan_store;
+use crate::components::upload::{ask_same_name, finish, pick_files, push_item, upload_one};
 use crate::icons::Icon;
 use crate::state::{ctx, Ctx};
 
@@ -799,8 +800,30 @@ pub fn Scanner() -> impl IntoView {
             }
             match call(scan_pdf(&arr, &name)).await {
                 Ok(f) => {
-                    start_uploads(c, vec![f.unchecked_into()]);
-                    c.scan.set(false);
+                    let file: web_sys::File = f.unchecked_into();
+                    match scan_store::keep(c, &file).await {
+                        Ok(id) => {
+                            c.scan.set(false);
+                            scan_store::send(c, id).await;
+                        }
+                        // Kein Gerätespeicher: Die Seiten bleiben offen, bis der Server sie hat
+                        Err(_) => {
+                            let files = [(name, file, c.collection.get_untracked())];
+                            if let Some(as_version) = ask_same_name(c, &files).await {
+                                let [(name, file, target)] = files;
+                                match upload_one(c, &file, target, false, as_version).await {
+                                    Ok(r) => {
+                                        finish(c, push_item(c, &name), r, file, target);
+                                        c.load_meta();
+                                        c.reload();
+                                        c.scan.set(false);
+                                    }
+                                    Err(e) => c.notify(format!("Nicht gespeichert, bitte noch einmal versuchen: {e}"), true),
+                                }
+                            }
+                            saving.try_set(false);
+                        }
+                    }
                 }
                 Err(e) => {
                     c.notify(e, true);

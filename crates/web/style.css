@@ -386,6 +386,9 @@ button.link.th-sort.active { color: var(--accent); }
 .uploads-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
 .uploads ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .uploads li { display: flex; gap: 8px; font-size: 13px; cursor: pointer; }
+.uploads .up-kept { flex-wrap: wrap; align-items: center; gap: 4px 6px; cursor: default; }
+.up-kept .ellipsis { flex: 1; min-width: 0; }
+.up-kept-note { flex-basis: 100%; }
 .up-done .small { color: #16a34a; }
 .up-error .small { color: var(--danger); }
 .up-duplicate .small { color: #d97706; }

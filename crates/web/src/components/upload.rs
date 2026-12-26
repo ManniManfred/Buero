@@ -8,9 +8,10 @@ use std::collections::HashMap;
 use shared::{BulkUpdate, Collection, CollectionInput, DocumentSummary, SameNameItem, UploadResult};
 use wasm_bindgen::JsCast;
 
+use crate::components::scan_store::KeptScans;
 use crate::dialog;
 use crate::icons::Icon;
-use crate::state::{ctx, Ctx, UploadItem, UploadRetry};
+use crate::state::{ctx, Ctx, UploadAgain, UploadItem, UploadRetry};
 
 pub fn pick_files(list: Option<web_sys::FileList>) -> Vec<web_sys::File> {
     let Some(list) = list else { return Vec::new() };
@@ -41,7 +42,7 @@ fn start_uploads_to(c: Ctx, files: Vec<(String, web_sys::File, Option<i64>)>) {
 /// Gleichnamige Dokumente am Ziel? `Some(true)`: als neue Version speichern,
 /// `Some(false)`: eigene Dokumente (auch wenn es keine gibt oder die Abfrage
 /// scheitert), `None`: abgebrochen
-async fn ask_same_name(c: Ctx, files: &[(String, web_sys::File, Option<i64>)]) -> Option<bool> {
+pub async fn ask_same_name(c: Ctx, files: &[(String, web_sys::File, Option<i64>)]) -> Option<bool> {
     let items: Vec<SameNameItem> =
         files.iter().map(|(_, f, t)| SameNameItem { filename: f.name(), collection_id: *t }).collect();
     let Ok(found) = c.api.send::<_, Vec<Option<DocumentSummary>>>("POST", "/api/documents/same-name", &items).await else {
@@ -82,12 +83,12 @@ async fn ask_same_name(c: Ctx, files: &[(String, web_sys::File, Option<i64>)]) -
 /// Dateien in die Warteschlange; `as_version`: gleichnamige Dokumente am
 /// Ziel bekommen eine neue Version
 fn queue_uploads(c: Ctx, files: Vec<(String, web_sys::File, Option<i64>)>, as_version: bool) {
-    let base_key = c.uploads.with_untracked(|u| u.iter().map(|x| x.key).max().unwrap_or(0)) + 1;
+    let base_key = next_key(c);
     c.uploads.update(|u| {
-        u.retain(|x| x.status == "uploading" || x.status == "waiting");
+        u.retain(|x| x.is_open());
         for (i, (name, _, _)) in files.iter().enumerate() {
             let key = base_key + i as u32;
-            u.push(UploadItem { key, name: name.clone(), status: "waiting".into(), message: String::new(), doc_id: None, retry: None });
+            u.push(UploadItem { key, name: name.clone(), status: "waiting".into(), message: String::new(), doc_id: None, retry: None, again: None });
         }
     });
     let jobs: Vec<(u32, web_sys::File, Option<i64>)> =
@@ -99,27 +100,69 @@ fn queue_uploads(c: Ctx, files: Vec<(String, web_sys::File, Option<i64>)>, as_ve
             loop {
                 let next = queue.borrow_mut().pop_front();
                 let Some((key, file, target)) = next else { break };
-                set_status(c, key, "uploading", "", None);
-                match upload_one(c, &file, target, false, as_version).await {
-                    Ok(r) if r.new_version => {
-                        let msg = format!("Version {}", r.document.version);
-                        set_status(c, key, "version", &msg, Some(r.document.id));
-                    }
-                    Ok(r) if r.duplicate => {
-                        let msg = format!("schon vorhanden als „{}“", r.document.title);
-                        let retry = UploadRetry { file, target, existing: r.document.id, linked: r.linked_collections };
-                        // erst die Daten, dann der Status: die Liste rendert je (key, status)
-                        set_retry(c, key, Some(retry));
-                        set_status(c, key, "duplicate", &msg, Some(r.document.id));
-                    }
-                    Ok(r) => set_status(c, key, "done", "", Some(r.document.id)),
-                    Err(e) => set_status(c, key, "error", &e, None),
-                }
+                run(c, key, file, target, as_version).await;
             }
             c.load_meta();
             c.reload();
         });
     }
+}
+
+async fn run(c: Ctx, key: u32, file: web_sys::File, target: Option<i64>, as_version: bool) {
+    set_status(c, key, "uploading", "", None);
+    match upload_one(c, &file, target, false, as_version).await {
+        Ok(r) => finish(c, key, r, file, target),
+        Err(e) => {
+            // erst die Daten, dann der Status: die Liste rendert je (key, status)
+            set_again(c, key, Some(UploadAgain { file, target, as_version }));
+            set_status(c, key, "error", &e, None);
+        }
+    }
+}
+
+/// Ergebnis eines gelungenen Uploads anzeigen
+pub fn finish(c: Ctx, key: u32, r: UploadResult, file: web_sys::File, target: Option<i64>) {
+    if r.new_version {
+        let msg = format!("Version {}", r.document.version);
+        set_status(c, key, "version", &msg, Some(r.document.id));
+    } else if r.duplicate {
+        let msg = format!("schon vorhanden als „{}“", r.document.title);
+        let retry = UploadRetry { file, target, existing: r.document.id, linked: r.linked_collections };
+        set_retry(c, key, Some(retry));
+        set_status(c, key, "duplicate", &msg, Some(r.document.id));
+    } else {
+        set_status(c, key, "done", "", Some(r.document.id));
+    }
+}
+
+/// Fehlgeschlagenen Upload wiederholen
+fn upload_again(c: Ctx, key: u32) {
+    let Some(a) = c.uploads.with_untracked(|u| u.iter().find(|x| x.key == key).and_then(|x| x.again.clone())) else { return };
+    set_again(c, key, None);
+    spawn_local(async move {
+        run(c, key, a.file, a.target, a.as_version).await;
+        c.load_meta();
+        c.reload();
+    });
+}
+
+fn next_key(c: Ctx) -> u32 {
+    c.uploads.with_untracked(|u| u.iter().map(|x| x.key).max().unwrap_or(0)) + 1
+}
+
+/// Eintrag für einen schon laufenden Upload
+pub fn push_item(c: Ctx, name: &str) -> u32 {
+    let key = next_key(c);
+    let item = UploadItem { key, name: name.into(), status: "uploading".into(), message: String::new(), doc_id: None, retry: None, again: None };
+    c.uploads.update(|u| {
+        u.retain(|x| x.is_open());
+        u.push(item);
+    });
+    key
+}
+
+pub fn remove_item(c: Ctx, key: u32) {
+    c.uploads.update(|u| u.retain(|x| x.key != key));
 }
 
 /// Abgelegter Eintrag: Pfad (Ordner/…/Name) und Datei (`None`: Ordner)
@@ -212,7 +255,7 @@ async fn upload_folders(c: Ctx, entries: Vec<DropEntry>) {
 
 /// Eine Datei hochladen; `always_new`: gleichen Inhalt nicht als Duplikat
 /// erkennen; `as_version`: gleichnamiges Dokument am Ziel bekommt eine neue Version
-async fn upload_one(
+pub async fn upload_one(
     c: Ctx,
     file: &web_sys::File,
     target: Option<i64>,
@@ -270,6 +313,14 @@ fn set_retry(c: Ctx, key: u32, retry: Option<UploadRetry>) {
     });
 }
 
+fn set_again(c: Ctx, key: u32, again: Option<UploadAgain>) {
+    c.uploads.update(|u| {
+        if let Some(x) = u.iter_mut().find(|x| x.key == key) {
+            x.again = again;
+        }
+    });
+}
+
 fn set_status(c: Ctx, key: u32, status: &str, msg: &str, doc: Option<i64>) {
     c.uploads.update(|u| {
         if let Some(x) = u.iter_mut().find(|x| x.key == key) {
@@ -283,17 +334,22 @@ fn set_status(c: Ctx, key: u32, status: &str, msg: &str, doc: Option<i64>) {
 #[component]
 pub fn UploadPanel() -> impl IntoView {
     let c = ctx();
+    let kept = Memo::new(move |_| !c.kept_hidden.get() && c.kept.with(|k| k.iter().any(|k| !k.busy)));
     view! {
-        <Show when=move || c.uploads.with(|u| !u.is_empty())>
+        <Show when=move || kept.get() || c.uploads.with(|u| !u.is_empty())>
             <div class="uploads card">
                 <div class="uploads-head">
                     <strong>{move || {
                         let (done, all) = c.uploads.with(|u| (u.iter().filter(|x| x.status != "waiting" && x.status != "uploading").count(), u.len()));
-                        format!("Upload {done}/{all}")
+                        if all == 0 { "Noch nicht hochgeladen".to_string() } else { format!("Upload {done}/{all}") }
                     }}</strong>
-                    <button class="icon" on:click=move |_| c.uploads.update(|u| u.retain(|x| x.status == "uploading" || x.status == "waiting"))><Icon name="x" /></button>
+                    <button class="icon" title="Ausblenden" aria-label="Ausblenden" on:click=move |_| {
+                        c.uploads.update(|u| u.retain(|x| x.status == "uploading" || x.status == "waiting"));
+                        c.kept_hidden.set(true);
+                    }><Icon name="x" /></button>
                 </div>
                 <ul>
+                    <Show when=move || kept.get()><KeptScans /></Show>
                     <For each=move || c.uploads.get() key=|u| (u.key, u.status.clone()) let:u>
                         <li class=format!("up-{}", u.status) on:click=move |_| if let Some(id) = u.doc_id { c.selected.set(Some(id)) }>
                             <span class="ellipsis grow">{u.name.clone()}</span>
@@ -303,6 +359,10 @@ pub fn UploadPanel() -> impl IntoView {
                                 "done" => view! { <Icon name="check" class="ok" /> }.into_any(),
                                 _ => u.message.clone().into_any(),
                             }}</span>
+                            {u.again.is_some().then(|| {
+                                let key = u.key;
+                                view! { <button class="small" on:click=move |ev| { ev.stop_propagation(); upload_again(c, key); }>"Erneut versuchen"</button> }
+                            })}
                             {u.retry.is_some().then(|| {
                                 let key = u.key;
                                 view! {
