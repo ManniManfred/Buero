@@ -152,17 +152,7 @@ async fn update(st: &AppState, f: impl FnOnce(&mut Settings)) -> Result<Settings
         s.instance = hex::encode(rand::random::<[u8; 8]>());
     }
     let path = st.config.data_dir.join(SETTINGS_FILE);
-    let tmp = path.with_extension("json.tmp");
-    let _ = tokio::fs::remove_file(&tmp).await;
-    let mut o = tokio::fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    o.mode(0o600);
-    let mut file = o.open(&tmp).await?;
-    file.write_all(&serde_json::to_vec_pretty(&s)?).await?;
-    file.sync_all().await?;
-    drop(file);
-    tokio::fs::rename(&tmp, &path).await?;
+    crate::util::write_private(&path, &serde_json::to_vec_pretty(&s)?).await?;
     Ok(s)
 }
 

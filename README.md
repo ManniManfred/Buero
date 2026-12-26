@@ -63,7 +63,10 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   entzerrt, aufgehellt (Filter *Dokument*, *Farbe*, *Graustufen*, *Original*),
   lassen sich drehen, umsortieren und löschen und werden als **eine PDF** hochgeladen
   (danach OCR wie bei jedem Scan). Läuft komplett im Browser, braucht HTTPS; ohne
-  Kamerazugriff geht es über die Kamera-App oder Bilder aus der Galerie.
+  Kamerazugriff geht es über die Kamera-App oder Bilder aus der Galerie. Schlägt das Hochladen fehl, geht nichts verloren:
+  Die PDF liegt auf dem Gerät, bis der Server sie hat, und wird von selbst nachgeholt, auch nach einem Neustart. Bis dahin
+  lässt sie sich auch als Datei speichern. Auch ein angefangener Scan ist ab der ersten Aufnahme gesichert und lässt sich
+  später fortsetzen, samt Zuschnitt, Reihenfolge und Titel. Beides bleibt beim Abmelden liegen und erscheint nur bei dem Benutzer, der gescannt hat.
 - **Texterkennung** im Hintergrund:
   - PDF mit Textebene (`pdftotext`), gescannte PDFs und Bilder per **OCR**
     (Tesseract, Deutsch + Englisch)
@@ -261,6 +264,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   beim Zuständigen bzw. ohne Zuständigen bei allen. Listen, Aufgaben und Stern sind gemeinsam,
   außer in **privaten Listen** (Häkchen beim Anlegen oder „Privat machen“ im Menü der Liste): Die
   sieht nur, wem sie gehören, auch Verwalter nicht; sie stehen aber in jeder Datensicherung und werden mit dem Benutzer gelöscht.
+  Listen lassen sich im Menü der Liste zu **Gruppen** zusammenfassen, die in der Seitenleiste auf- und zuklappen; eine Gruppe
+  verschwindet mit ihrer letzten Liste.
   Mindestens eine Liste bleibt gemeinsam; gemeinsame Listen löschen oder privat machen dürfen nur Verwalter.
   Die **Suche** über den Aufgaben (Taste `/`) findet Wörter in Titel, Notiz, Teilschritten, Liste, Zuständigem und
   Verknüpftem; passen Aufgaben zu einer Dokumentsuche, steht das über deren Treffern. Geladen werden alle offenen und die letzten 500 erledigten Aufgaben.
@@ -269,6 +274,11 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   [Sicherung nach OneDrive](#sicherung-nach-onedrive); Büro darf die Aufgaben nur lesen und speichert den Zugang nicht. Schon
   Importiertes wird übersprungen. Erinnerungszeiten und Wiederholungen, die Büro so nicht kennt (z. B. montags und freitags),
   stehen in der Notiz; Anhänge und „Mein Tag“ bleiben zurück.
+  **Aufgaben aus einem Foto** (Kamera-Symbol über den Aufgaben, `#/aufgaben/alle/foto`): Zettel aufnehmen oder Bild wählen,
+  Vorschläge prüfen und anlegen. Gedrucktes erkennt der Server selbst (Tesseract, je Zeile eine Aufgabe). **Handschrift**
+  liest nur Claude, die KI von Anthropic: aus, bis ein Verwalter unter Einstellungen → Aufgaben einen eigenen API-Schlüssel
+  einträgt. Dann geht das Foto an Anthropic (Aufbewahrung dort 30 Tage, Kosten je Foto wenige Cent), wahlweise bleibt es bei
+  der Erkennung auf dem Server. Büro speichert das Foto in keinem Fall.
 - **Benutzer** (Einstellungen → Benutzer): Zugänge mit Namen und eigenem Passwort, dazu
   bleibt die **Hauptanmeldung** ohne Namen mit `BUERO_PASSWORD` bestehen. **Verwalter** –
   immer auch die Hauptanmeldung – sehen alles und dürfen außerdem Benutzer, Erscheinungsbild,
@@ -598,7 +608,7 @@ Minuten und ca. 2–4 GB RAM).
 - **Backups** enthalten alle Dokumente und `secret.key` unverschlüsselt – so
   sicher aufbewahren wie den Server selbst. Das gilt auch für die Sicherung nach
   OneDrive, solange dort keine Verschlüsselung eingeschaltet ist. Der Zugang dazu liegt nur in `/data/onedrive.json` und gehört nicht
-  zum Backup.
+  zum Backup, ebenso wenig der Schlüssel für die Handschrift-Erkennung (`/data/ki.json`).
 
 ### Euro-Office anbinden
 
@@ -1124,8 +1134,9 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `GET/POST` | `/api/todos` · `PATCH/DELETE /api/todos/{id}` | Aufgaben samt Listen · anlegen, ändern, löschen. `repeat`: Anzahl und Einheit `d`, `w`, `m`, `y`, z. B. `2w`; `1t` = werktags; leer = keine. `assignee_id`: Benutzer, `-1` = Hauptanmeldung, `0` = niemand |
 | `GET` | `/api/documents/{id}/history` · `/api/todos/{id}/history` · `/api/history?q=&actor=&kind=&before=` | Verlauf eines Dokuments bzw. einer Aufgabe · alles (nur Verwalter; je 100, weiter mit `before` = letzte `id`) |
 | `POST` | `/api/todos/{id}/move` | Karte im Board verschieben: `{ "column_id", "before" }` (vor diese Aufgabe, sonst ans Ende) |
-| `POST` | `/api/todo-lists` · `PATCH/DELETE /api/todo-lists/{id}` · `POST /api/todo-lists/{id}/columns` · `PATCH/DELETE /api/todo-columns/{id}` | Aufgabenlisten (`{ "name", "color", "private" }`) · Board-Spalten |
+| `POST` | `/api/todo-lists` · `PATCH/DELETE /api/todo-lists/{id}` · `POST /api/todo-lists/{id}/columns` · `PATCH/DELETE /api/todo-columns/{id}` | Aufgabenlisten (`{ "name", "color", "private", "group" }`) · Board-Spalten |
 | `POST/GET/DELETE` | `/api/todo-import` · `POST /api/todo-import/run` | Import aus Microsoft To Do: anmelden, Stand, abbrechen · Listen übernehmen (`{ "lists", "done", "private" }`) |
+| `GET/POST` | `/api/todo-photo?ai=true` · `PUT /api/ai` (Verwalter) | Verfügbare Erkennung · Aufgaben aus einem JPEG lesen, ohne sie anzulegen · Schlüssel für die Claude-API (`{ "key" }`) |
 | `GET` | `/api/stats` | Anzahl, Größe, offene Verarbeitung |
 | `GET/POST` | `/api/shares[?document_id=&collection_id=]` · `DELETE /api/shares/{id}` | Freigabelinks |
 | `GET` | `/api/features` · `/api/office/config/{id}` | Aktive Zusatzfunktionen (mit Versionen der Craft-Editoren) · Euro-Office-Editor-Konfiguration |

@@ -175,7 +175,7 @@ pub fn Settings() -> impl IntoView {
                             Pane::Sync => view! { <crate::components::drive::DriveSection /> }.into_any(),
                             Pane::Offline => view! { <crate::offline::OfflineSection /> }.into_any(),
                             Pane::Push => view! { <crate::push::PushSection /> }.into_any(),
-                            Pane::Todos => view! { <crate::components::todo_import::TodoImportSection /> }.into_any(),
+                            Pane::Todos => view! { <crate::components::todo_import::TodoImportSection /><crate::components::todo_photo::PhotoSection /> }.into_any(),
                             Pane::Shares => view! { <SharesPane /> }.into_any(),
                             Pane::Mail => view! { <crate::components::mail::MailSection /> }.into_any(),
                             Pane::Bank => view! { <crate::components::bank::BankSection /> }.into_any(),

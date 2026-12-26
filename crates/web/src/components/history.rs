@@ -67,6 +67,7 @@ fn text(c: &Change) -> String {
         "due" => ("Fällig", false),
         "repeat" => ("Wiederholung", false),
         "list" => ("Liste", false),
+        "group" => ("Gruppe", false),
         "column" => ("Spalte", false),
         "assignee" => ("Zuständig", false),
         "number" => ("Nummer", false),

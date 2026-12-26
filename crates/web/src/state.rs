@@ -19,6 +19,22 @@ pub struct UploadItem {
     pub doc_id: Option<i64>,
     /// Datei und Ziel, um ein Duplikat doch als eigenes Dokument hochzuladen
     pub retry: Option<UploadRetry>,
+    /// Nach einem Fehler: was nötig ist, um es noch einmal zu versuchen
+    pub again: Option<UploadAgain>,
+}
+
+impl UploadItem {
+    /// Läuft noch oder ist fehlgeschlagen und lässt sich wiederholen
+    pub fn is_open(&self) -> bool {
+        self.again.is_some() || matches!(self.status.as_str(), "waiting" | "uploading")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UploadAgain {
+    pub file: web_sys::File,
+    pub target: Option<i64>,
+    pub as_version: bool,
 }
 
 /// Erkanntes Duplikat: was nötig ist, um es doch als eigenes Dokument anzulegen
@@ -94,6 +110,12 @@ pub struct Ctx {
     /// Zeile, von der aus die Pfeiltasten weitergehen
     pub mark_cursor: RwSignal<Option<i64>>,
     pub uploads: RwSignal<Vec<UploadItem>>,
+    /// Scans auf diesem Gerät, die der Server noch nicht hat
+    pub kept: RwSignal<Vec<crate::components::scan_store::Kept>>,
+    /// Seiten eines angefangenen Scans auf diesem Gerät
+    pub scan_draft: RwSignal<usize>,
+    /// Hinweis auf beides weggeklickt
+    pub kept_hidden: RwSignal<bool>,
     pub toast: RwSignal<Option<(String, bool)>>,
     pub show_settings: RwSignal<bool>,
     /// Übersicht (Dashboard) statt der Dokumentliste
@@ -144,6 +166,8 @@ pub struct Ctx {
     pub text_view: RwSignal<String>,
     /// Titel für Editoren, wenn das Dokument (noch) nicht in der Liste steht
     pub editor_title: RwSignal<String>,
+    /// „Aufgaben aus Foto“ geöffnet
+    pub todo_photo: RwSignal<bool>,
     /// Dokumentenscanner (Kamera) geöffnet
     pub scan: RwSignal<bool>,
     /// Smartphone: Seitenleiste (Sammlungen, Tags, …) als Menü eingeblendet
@@ -183,6 +207,9 @@ impl Ctx {
             mark_anchor: RwSignal::new(None),
             mark_cursor: RwSignal::new(None),
             uploads: RwSignal::new(Vec::new()),
+            kept: RwSignal::new(Vec::new()),
+            scan_draft: RwSignal::new(0),
+            kept_hidden: RwSignal::new(false),
             toast: RwSignal::new(None),
             show_settings: RwSignal::new(false),
             dashboard: RwSignal::new(false),
@@ -210,6 +237,7 @@ impl Ctx {
             text_doc: RwSignal::new(None),
             text_view: RwSignal::new(String::new()),
             editor_title: RwSignal::new(String::new()),
+            todo_photo: RwSignal::new(false),
             scan: RwSignal::new(false),
             sidebar_open: RwSignal::new(false),
         }

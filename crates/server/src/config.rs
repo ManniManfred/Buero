@@ -44,6 +44,8 @@ pub struct Config {
     /// nur für nationale Clouds und Tests)
     pub onedrive_login_url: String,
     pub onedrive_graph_url: String,
+    /// Claude-API für Handschrift auf Fotos (abweichend nur für Tests)
+    pub claude_url: Option<String>,
     /// Wettervorhersage (Bright Sky, Daten des Deutschen Wetterdienstes) und Ortssuche
     /// (Nominatim) der Betriebs-Übersicht; abweichend für eigene Instanzen und Tests
     pub weather_url: String,
@@ -99,6 +101,7 @@ impl Config {
             },
             craft_dir: env("BUERO_CRAFT_DIR").unwrap_or_else(|| "./craft".into()).into(),
             webapp_updates: parse_updates(env("BUERO_WEBAPP_UPDATES").as_deref()),
+            claude_url: env("BUERO_CLAUDE_URL"),
             onedrive_login_url: env("BUERO_ONEDRIVE_LOGIN_URL")
                 .map(|u| u.trim_end_matches('/').to_string())
                 .unwrap_or_else(|| "https://login.microsoftonline.com".into()),

@@ -258,6 +258,7 @@ fn Main() -> impl IntoView {
     nav::init(c);
     // Offline gespeicherte Dokumente auf Stand bringen
     offline::start(c);
+    components::scan_store::start(c);
     // Benachrichtigungen dieses Geräts erneuern
     push::start(c);
     // Aufgaben ändern auch andere, und um Mitternacht wechselt „Heute“
@@ -423,6 +424,9 @@ fn Main() -> impl IntoView {
         </Show>
         <Show when=move || c.scan.get()>
             <components::scan::Scanner />
+        </Show>
+        <Show when=move || c.todo_photo.get()>
+            <components::todo_photo::TodoPhoto />
         </Show>
         {move || c.todo.get().map(|id| view! { <components::todos::TodoDialog id=id /> })}
         {move || c.share_target.get().map(|t| view! { <components::share::ShareDialog target=t /> })}

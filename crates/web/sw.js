@@ -74,19 +74,25 @@ self.addEventListener("push", (e) => {
   e.waitUntil(self.registration.showNotification(m.title || "Büro", options));
 });
 
-// Angetippt: ein offenes Büro nach vorn holen, sonst öffnen
+// Angetippt: ein offenes Büro nach vorn holen, sonst öffnen. Firefox auf Android öffnet dabei je
+// nach Version keine Seite, sondern kommt nur selbst nach vorn. Deshalb liegt das Ziel zusätzlich
+// im Cache; die Oberfläche holt es ab, sobald sie sichtbar wird (src/push.rs).
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
   const url = new URL((e.notification.data || {}).url || "/", self.location.origin);
   if (url.origin !== self.location.origin) return;
-  e.waitUntil((async () => {
+  const saved = caches.open("buero-open")
+    .then((c) => c.put("/__open", new Response(JSON.stringify({ hash: url.hash, at: Date.now() }))))
+    .catch(() => {});
+  const shown = (async () => {
     const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     // Nur die Oberfläche selbst: keine Freigabeseiten, keine eingebetteten Editoren
     const open = all.find((c) => c.frameType === "top-level" && new URL(c.url).pathname === "/");
     if (!open) return self.clients.openWindow(url.href);
     open.postMessage({ type: "open", hash: url.hash });
-    return open.focus();
-  })());
+    return open.focus().catch(() => self.clients.openWindow(url.href));
+  })().catch((err) => console.warn("Benachrichtigung öffnen:", err));
+  e.waitUntil(Promise.all([saved, shown]));
 });
 
 function reply(e, msg) {

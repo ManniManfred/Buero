@@ -60,14 +60,14 @@ pub(super) const SHARED_ONLY: i64 = -1;
 pub(super) async fn load(pool: &SqlitePool, rights: &Rights, user: i64) -> AppResult<Todos> {
     // Alles aus demselben Stand lesen
     let mut tx = pool.begin().await?;
-    let mut lists: Vec<TodoList> = sqlx::query_as::<_, (i64, String, Option<String>, bool)>(&format!(
-        "SELECT id, name, color, private_to IS NOT NULL FROM todo_lists WHERE {VISIBLE} ORDER BY id"
+    let mut lists: Vec<TodoList> = sqlx::query_as::<_, (i64, String, Option<String>, bool, String)>(&format!(
+        "SELECT id, name, color, private_to IS NOT NULL, folder FROM todo_lists WHERE {VISIBLE} ORDER BY id"
     ))
         .bind(user)
         .fetch_all(&mut *tx)
         .await?
         .into_iter()
-        .map(|(id, name, color, private)| TodoList { id, name, color, private, columns: Vec::new() })
+        .map(|(id, name, color, private, group)| TodoList { id, name, color, private, group, columns: Vec::new() })
         .collect();
     let columns: Vec<(i64, i64, String)> =
         sqlx::query_as("SELECT id, list_id, name FROM todo_columns ORDER BY list_id, position, id").fetch_all(&mut *tx).await?;
@@ -673,9 +673,17 @@ pub async fn create_list(State(st): State<AppState>, Extension(me): Extension<Cu
     let name = clean_name(i.name.as_deref(), "Name fehlt")?;
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
     let id = insert_list(&mut tx, &name, i.color.filter(|c| !c.is_empty()), i.private.unwrap_or(false).then_some(me.id)).await?;
+    set_group(&mut tx, id, i.group.as_deref()).await?;
     tx.commit().await?;
     history::event(&st.pool, Kind::TodoList, &[id], "created", None).await;
     Ok(Json(id))
+}
+
+async fn set_group(c: &mut SqliteConnection, id: i64, group: Option<&str>) -> AppResult<()> {
+    if let Some(g) = group {
+        sqlx::query("UPDATE todo_lists SET folder = ? WHERE id = ?").bind(g.trim()).bind(id).execute(c).await?;
+    }
+    Ok(())
 }
 
 pub async fn update_list(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Path(id): Path<i64>, Json(i): Json<TodoListInput>) -> AppResult<StatusCode> {
@@ -689,6 +697,7 @@ pub async fn update_list(State(st): State<AppState>, Extension(me): Extension<Cu
     if let Some(c) = &i.color {
         sqlx::query("UPDATE todo_lists SET color = NULLIF(?, '') WHERE id = ?").bind(c).bind(id).execute(&mut *tx).await?;
     }
+    set_group(&mut tx, id, i.group.as_deref()).await?;
     if let Some(p) = i.private.filter(|p| *p != private) {
         if p {
             only_admin(&me)?;
@@ -840,7 +849,7 @@ mod tests {
         assert!(!one(&st, a).await.is_done());
 
         // Spalte einer fremden Liste
-        let other = create_list(State(st.clone()), Extension(CurrentUser::main()), Json(TodoListInput { name: Some("Hof".into()), color: None, private: None })).await.unwrap().0;
+        let other = create_list(State(st.clone()), Extension(CurrentUser::main()), Json(TodoListInput { name: Some("Hof".into()), color: None, private: None, group: None })).await.unwrap().0;
         let foreign = all(&st).await.lists.iter().find(|l| l.id == other).unwrap().columns[0].id;
         assert_eq!(shift(&st, a, foreign, None).await.unwrap_err().status, StatusCode::BAD_REQUEST);
         change(&st, a, TodoUpdate { list_id: Some(other), ..Default::default() }).await.unwrap();
@@ -867,7 +876,7 @@ mod tests {
         assert!(delete_column(s(), Extension(CurrentUser::main()), Path(review)).await.is_err());
 
         assert!(delete_list(s(), Extension(CurrentUser::main()), Path(1)).await.is_err());
-        let _ = create_list(s(), Extension(CurrentUser::main()), Json(TodoListInput { name: Some("Hof".into()), color: None, private: None })).await.unwrap();
+        let _ = create_list(s(), Extension(CurrentUser::main()), Json(TodoListInput { name: Some("Hof".into()), color: None, private: None, group: None })).await.unwrap();
         delete_list(s(), Extension(CurrentUser::main()), Path(1)).await.unwrap();
         assert!(all(&st).await.todos.is_empty());
         // Ohne Liste landet Neues in der ersten vorhandenen
@@ -930,6 +939,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn list_groups() {
+        let (st, _rx) = test_state().await;
+        let main = || Extension(CurrentUser::main());
+        let input = |name: Option<&str>, group: Option<&str>| Json(TodoListInput { name: name.map(Into::into), group: group.map(Into::into), ..Default::default() });
+        let id = create_list(State(st.clone()), main(), input(Some("Zaun"), Some(" Hof "))).await.unwrap().0;
+        let group = || async { load(&st.pool, &Rights::full(), 0).await.unwrap().lists.into_iter().find(|l| l.id == id).unwrap().group };
+        assert_eq!(group().await, "Hof");
+        // Umbenennen lässt die Gruppe stehen, leer nimmt die Liste heraus
+        for (i, want) in [(input(Some("Zäune"), None), "Hof"), (input(None, Some("Büro")), "Büro"), (input(None, Some("")), "")] {
+            update_list(State(st.clone()), main(), Path(id), i).await.unwrap();
+            assert_eq!(group().await, want);
+        }
+        let log: Vec<(Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT old, new FROM changes WHERE kind = 'todo_list' AND field = 'group' ORDER BY id").fetch_all(&st.pool).await.unwrap();
+        assert_eq!(log, [(Some("Hof".into()), Some("Büro".into())), (Some("Büro".into()), None)]);
+    }
+
+    #[tokio::test]
     async fn private_lists() {
         use crate::push::tests::{browser, fake, wait_for};
         let (st, _rx) = test_state().await;
@@ -937,7 +964,7 @@ mod tests {
         sqlx::query("INSERT INTO users (id, name, password_hash, admin, created_at) VALUES (1, 'Anna', '', 0, 1), (2, 'Chef', '', 1, 1)").execute(&st.pool).await.unwrap();
         let anna = || Extension(CurrentUser { id: 1, name: "Anna".into(), admin: false, scoped: false });
         let chef = || Extension(CurrentUser { id: 2, name: "Chef".into(), admin: true, scoped: false });
-        let input = |private| TodoListInput { name: Some("Geheim".into()), color: None, private: Some(private) };
+        let input = |private| TodoListInput { name: Some("Geheim".into()), color: None, private: Some(private), group: None };
         let sees = |user: i64| { let st = st.clone(); async move { load(&st.pool, &Rights::full(), user).await.unwrap() } };
 
         let list = create_list(s(), anna(), Json(input(true))).await.unwrap().0;

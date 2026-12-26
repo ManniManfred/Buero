@@ -26,6 +26,8 @@ const BOARD_DONE: usize = 20;
 /// So viele Aufgaben zeigt die Karte in der Übersicht
 const CARD_LIMIT: usize = 8;
 
+/// localStorage: Namen der zugeklappten Gruppen (JSON)
+const CLOSED_KEY: &str = "buero.todo_groups_closed";
 /// localStorage: zuletzt gewählte Darstellung der Listen (`board` oder leer)
 const VIEW_KEY: &str = "buero.todo_view";
 
@@ -104,7 +106,7 @@ fn create_list(c: Ctx) {
         if name.is_empty() {
             return;
         }
-        if let Some(id) = post(c, "/api/todo-lists", &TodoListInput { name: Some(name), color: None, private: Some(a.checked) }).await {
+        if let Some(id) = post(c, "/api/todo-lists", &TodoListInput { name: Some(name), private: Some(a.checked), ..Default::default() }).await {
             open_list(c, id);
         }
     });
@@ -112,7 +114,7 @@ fn create_list(c: Ctx) {
 
 fn list_menu(c: Ctx, l: TodoList) {
     spawn_local(async move {
-        let mut choices = vec![choice("rename", "Umbenennen", "pencil"), choice("color", "Farbe", "tag")];
+        let mut choices = vec![choice("rename", "Umbenennen", "pencil"), choice("color", "Farbe", "tag"), choice("group", "Gruppe", "folder")];
         // Eine gemeinsame Liste muss bleiben, und anderen nehmen dürfen sie nur Verwalter
         let spare = l.private || c.is_admin() && c.todos.with_untracked(|t| t.lists.iter().filter(|x| !x.private).count() > 1);
         if l.private {
@@ -136,6 +138,10 @@ fn list_menu(c: Ctx, l: TodoList) {
                 let d = dialog::confirm(format!("Farbe für „{}“", l.name), "").colors().value(l.color.unwrap_or_default()).ok("Übernehmen");
                 let Some(a) = d.ask().await else { return };
                 call(c, "PATCH", &path, Some(&TodoListInput { color: Some(a.value), ..Default::default() })).await;
+            }
+            "group" => {
+                let Some(group) = pick_group(c, &l).await else { return };
+                call(c, "PATCH", &path, Some(&TodoListInput { group: Some(group), ..Default::default() })).await;
             }
             "share" => {
                 let d = dialog::confirm(format!("„{}“ mit allen teilen?", l.name), "Alle Benutzer sehen dann die Liste mit allen Aufgaben und dürfen sie ändern.");
@@ -215,7 +221,7 @@ fn column_menu(c: Ctx, id: i64, name: String, index: usize, count: usize) {
 // ---------------------------------------------------------------------------
 
 /// `liste/3` bzw. `board/3` -> 3
-fn list_of_tab(tab: &str) -> Option<i64> {
+pub fn list_of_tab(tab: &str) -> Option<i64> {
     tab.split_once('/').and_then(|(_, id)| id.parse().ok())
 }
 
@@ -246,7 +252,7 @@ fn grouped(t: &Todos, tab: &str, me: i64, today: &str, tomorrow: &str) -> (Vec<(
                 .map(|(n, name)| (name.to_string(), open.iter().filter(|x| of(x) == n).cloned().collect()))
                 .collect()
         }
-        "alle" => t.lists.iter().map(|l| (l.name.clone(), open.iter().filter(|x| x.list_id == l.id).cloned().collect())).collect(),
+        "alle" => list_groups(&t.lists).iter().flat_map(|g| &g.1).map(|l| (l.name.clone(), open.iter().filter(|x| x.list_id == l.id).cloned().collect())).collect(),
         _ => vec![(String::new(), open)],
     };
     (groups.into_iter().filter(|(_, v): &(String, Vec<Todo>)| !v.is_empty()).collect(), done)
@@ -290,12 +296,90 @@ fn row_key((today, t): &(String, Todo)) -> String {
     format!("{today} {t:?}")
 }
 
+/// Listen nach Gruppen, jede an der Stelle ihrer ersten Liste; ohne Gruppe einzeln unter ""
+fn list_groups(lists: &[TodoList]) -> Vec<(String, Vec<TodoList>)> {
+    let mut out: Vec<(String, Vec<TodoList>)> = Vec::new();
+    for l in lists {
+        match out.iter_mut().find(|g| !l.group.is_empty() && g.0 == l.group) {
+            Some(g) => g.1.push(l.clone()),
+            None => out.push((l.group.clone(), vec![l.clone()])),
+        }
+    }
+    out
+}
+
+fn toggle(v: &mut Vec<String>, name: &str) {
+    if v.iter().any(|n| n == name) {
+        v.retain(|n| n != name);
+    } else {
+        v.push(name.into());
+    }
+}
+
+/// Offene Aufgaben dieser Listen, ohne welche nichts
+fn open_count(c: Ctx, lists: &[i64]) -> Option<usize> {
+    let n = c.todos.with(|t| t.todos.iter().filter(|x| lists.contains(&x.list_id) && !x.is_done()).count());
+    (n > 0).then_some(n)
+}
+
+fn nav_list(c: Ctx, l: TodoList) -> impl IntoView {
+    let id = l.id;
+    view! {
+        <div class="nav-item small sub" on:click=move |_| open_list(c, id)
+            class:active=move || c.dashboard.get() && c.todo_tab.with(|t| list_of_tab(t) == Some(id))>
+            <span class="label ellipsis"><ListDot color=l.color.clone() />{l.name.clone()}{l.private.then(private_mark)}</span>
+            <span class="count">{move || open_count(c, &[id])}</span>
+        </div>
+    }
+}
+
+/// Gruppe für eine Liste wählen: vorhandene, neue oder keine
+async fn pick_group(c: Ctx, l: &TodoList) -> Option<String> {
+    let names: Vec<String> = c.todos.with_untracked(|t| list_groups(&t.lists)).into_iter().map(|g| g.0).filter(|n| !n.is_empty() && *n != l.group).collect();
+    if !names.is_empty() || !l.group.is_empty() {
+        // Schlüssel mit Nummer: Eine Gruppe darf auch „neu“ heißen
+        let mut choices: Vec<_> = names.iter().enumerate().map(|(n, name)| choice(&n.to_string(), name.clone(), "folder")).collect();
+        choices.push(choice("new", "Neue Gruppe …", "plus"));
+        if !l.group.is_empty() {
+            choices.push(choice("none", format!("Aus „{}“ herausnehmen", l.group), "x"));
+        }
+        match dialog::menu(format!("Gruppe für „{}“", l.name), choices).ask().await?.value.as_str() {
+            "new" => {}
+            "none" => return Some(String::new()),
+            n => return names.get(n.parse::<usize>().ok()?).cloned(),
+        }
+    }
+    dialog::prompt("Neue Gruppe", "").placeholder("Name, z. B. Hof").ok("Anlegen").ask_text().await
+}
+
+/// Eine Gruppe besteht nur aus dem Namen an ihren Listen: umbenennen und auflösen ändert diese
+fn group_menu(c: Ctx, group: String) {
+    spawn_local(async move {
+        let choices = vec![choice("rename", "Umbenennen", "pencil"), choice("dissolve", "Gruppe auflösen", "x")];
+        let Some(a) = dialog::menu(group.clone(), choices).text("Beim Auflösen bleiben die Listen erhalten.").ask().await else { return };
+        let name = if a.value == "rename" {
+            let Some(n) = dialog::prompt("Gruppe umbenennen", "").value(group.clone()).ok("Umbenennen").ask_text().await else { return };
+            n
+        } else {
+            String::new()
+        };
+        let ids: Vec<i64> = c.todos.with_untracked(|t| t.lists.iter().filter(|l| l.group == group).map(|l| l.id).collect());
+        for id in ids {
+            if !call(c, "PATCH", &format!("/api/todo-lists/{id}"), Some(&TodoListInput { group: Some(name.clone()), ..Default::default() })).await {
+                return;
+            }
+        }
+    });
+}
+
 #[component]
 pub fn TodoNav() -> impl IntoView {
     let c = ctx();
     let active = move |tab: &str| c.dashboard.get() && c.todo_tab.with(|t| t == tab);
     let open = move || c.dashboard.get() && c.todo_tab.with(|t| !t.is_empty());
     let due = move || c.todos.with(|t| { let d = c.today.get(); t.todos.iter().filter(|x| x.is_due(&d) && x.concerns(me(c))).count() });
+    let closed = RwSignal::new(crate::api::load(CLOSED_KEY).and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok()).unwrap_or_default());
+    Effect::new(move |_| closed.with(|v| crate::api::save(CLOSED_KEY, serde_json::to_string(v).ok().as_deref())));
     view! {
         <div class="nav-item" on:click=move |_| c.open_todos("mein-tag") title="Aufgaben, Listen und Board">
             <span class="label"><Icon name="todo" />"Aufgaben"</span>
@@ -316,18 +400,27 @@ pub fn TodoNav() -> impl IntoView {
                         })}</span>
                     </div>
                 }).collect_view()}
-            {move || c.todos.with(|t| t.lists.clone()).into_iter().map(|l| {
-                let id = l.id;
-                view! {
-                    <div class="nav-item small sub" on:click=move |_| open_list(c, id)
-                        class:active=move || c.dashboard.get() && c.todo_tab.with(|t| list_of_tab(t) == Some(id))>
-                        <span class="label ellipsis"><ListDot color=l.color.clone() />{l.name.clone()}{l.private.then(private_mark)}</span>
-                        <span class="count">{move || c.todos.with(|t| {
-                            let n = t.todos.iter().filter(|x| x.list_id == id && !x.is_done()).count();
-                            (n > 0).then_some(n)
-                        })}</span>
-                    </div>
+            {move || c.todos.with(|t| list_groups(&t.lists)).into_iter().map(|(name, lists)| {
+                if name.is_empty() {
+                    return lists.into_iter().map(|l| nav_list(c, l)).collect_view().into_any();
                 }
+                let ids: Vec<i64> = lists.iter().map(|l| l.id).collect();
+                let (key, title, toggled) = (name.clone(), name.clone(), name.clone());
+                let shut = Memo::new(move |_| closed.with(|v| v.contains(&key)));
+                view! {
+                    <div class="nav-item small sub todo-folder" role="button" aria-expanded=move || (!shut.get()).to_string()
+                        on:click=move |_| closed.update(|v| toggle(v, &toggled))>
+                        <span class="twisty">{move || view! { <Icon name=if shut.get() { "chevron-right" } else { "chevron-down" } class="sm" /> }}</span>
+                        <span class="label ellipsis">{name}</span>
+                        // Zugeklappt steht hier, was die Listen darin sonst zeigen
+                        <span class="count">{move || shut.get().then(|| open_count(c, &ids)).flatten()}</span>
+                        <button class="icon" title="Gruppe bearbeiten" aria-label="Gruppe bearbeiten"
+                            on:click=move |ev| { ev.stop_propagation(); group_menu(c, title.clone()) }><Icon name="more" class="sm" /></button>
+                    </div>
+                    <Show when=move || !shut.get()>
+                        <div class="todo-folder-lists">{lists.iter().cloned().map(|l| nav_list(c, l)).collect_view()}</div>
+                    </Show>
+                }.into_any()
             }).collect_view()}
             <div class="nav-item small sub muted" on:click=move |_| create_list(c)>
                 <span class="label"><Icon name="plus" />"Neue Liste"</span>
@@ -391,6 +484,8 @@ pub fn TodoView() -> impl IntoView {
                             on:click=move |_| list_menu(c, l.clone())><Icon name="more" /></button>
                     </div>
                 })}
+                <button class="icon todo-photo-open" title="Aufgaben aus Foto" aria-label="Aufgaben aus Foto"
+                    on:click=move |_| c.todo_photo.set(true)><Icon name="camera" /></button>
             </div>
             <TodoSearch />
             {move || {
@@ -1294,6 +1389,15 @@ mod tests {
         assert_eq!(ids("strassen"), [2]);
         assert_eq!(ids("pfaehle"), [3]);
         assert!(ids("dünger zaun").is_empty() && ids("  ").is_empty());
+    }
+
+    #[test]
+    fn groups_of_lists() {
+        let l = |id, group: &str| TodoList { id, group: group.into(), ..Default::default() };
+        let got: Vec<(String, Vec<i64>)> =
+            list_groups(&[l(1, ""), l(2, "Hof"), l(3, ""), l(4, "Büro"), l(5, "Hof")]).into_iter().map(|(n, v)| (n, v.iter().map(|l| l.id).collect())).collect();
+        let g = |n: &str, ids: &[i64]| (n.to_string(), ids.to_vec());
+        assert_eq!(got, [g("", &[1]), g("Hof", &[2, 5]), g("", &[3]), g("Büro", &[4])]);
     }
 
     #[test]

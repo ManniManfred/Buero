@@ -55,6 +55,7 @@ struct Route {
     diashow: Option<i64>,
     settings: bool,
     scan: bool,
+    todo_photo: bool,
 }
 
 impl Route {
@@ -79,6 +80,7 @@ impl Route {
             diashow: c.diashow.get(),
             settings: c.show_settings.get(),
             scan: c.scan.get(),
+            todo_photo: c.todo_photo.get(),
             ..Default::default()
         };
         if !dashboard {
@@ -96,7 +98,7 @@ impl Route {
 
     /// Ohne die Ebenen (Detailansicht, Editoren, Einstellungen, Scanner)
     fn base(&self) -> Self {
-        Route { doc: None, todo: None, text: None, text_view: String::new(), office: None, craft: None, tupfer: None, noten: None, diashow: None, settings: false, scan: false, ..self.clone() }
+        Route { doc: None, todo: None, text: None, text_view: String::new(), office: None, craft: None, tupfer: None, noten: None, diashow: None, settings: false, scan: false, todo_photo: false, ..self.clone() }
     }
 
     /// `self` entsteht aus `old` nur durch Schließen von Ebenen
@@ -117,6 +119,7 @@ impl Route {
             && sub(&self.diashow, &old.diashow)
             && (!self.settings || old.settings)
             && (!self.scan || old.scan)
+            && (!self.todo_photo || old.todo_photo)
     }
 
     /// Schließt eine Ebene, die vor dem Schließen nachfragen kann
@@ -166,6 +169,9 @@ impl Route {
         }
         if self.scan {
             seg("scannen".into());
+        }
+        if self.todo_photo {
+            seg("foto".into());
         }
 
         let enc = |s: &str| String::from(js_sys::encode_uri_component(s));
@@ -236,6 +242,7 @@ impl Route {
                 "eingang" => r.unfiled = true,
                 "einstellungen" => r.settings = true,
                 "scannen" => r.scan = true,
+                "foto" => r.todo_photo = true,
                 "sammlung" => r.collection = id(),
                 "dokument" => r.doc = id(),
                 "aufgabe" => r.todo = id(),
@@ -291,6 +298,7 @@ impl Route {
             diashow: self.diashow,
             settings: self.settings,
             scan: self.scan,
+            todo_photo: self.todo_photo,
             ..Default::default()
         }
     }
@@ -336,6 +344,7 @@ impl Route {
         set(c.diashow, &self.diashow);
         set(c.show_settings, &self.settings);
         set(c.scan, &self.scan);
+        set(c.todo_photo, &self.todo_photo);
     }
 }
 

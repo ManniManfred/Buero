@@ -1536,6 +1536,9 @@ pub struct TodoList {
     /// Nur der angemeldete Benutzer sieht sie
     #[serde(default)]
     pub private: bool,
+    /// Gruppe in der Seitenleiste, leer = keine
+    #[serde(default)]
+    pub group: String,
     /// Mindestens eine, in Anzeigereihenfolge
     pub columns: Vec<TodoColumn>,
 }
@@ -1748,6 +1751,9 @@ pub struct TodoListInput {
     /// Nur für den angemeldeten Benutzer sichtbar
     #[serde(default)]
     pub private: Option<bool>,
+    /// Leer = keine Gruppe
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 /// Import aus Microsoft To Do (`GET /api/todo-import`), je angemeldeter Person
@@ -1803,6 +1809,36 @@ pub struct TodoImportResult {
     pub adjusted: i64,
     /// Aufgaben mit Anhängen, die in Microsoft To Do bleiben (steht in der Notiz)
     pub attachments: i64,
+}
+
+/// Womit sich Aufgaben aus einem Foto lesen lassen (`GET /api/todo-photo`)
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+pub struct TodoPhotoStatus {
+    /// Texterkennung auf dem Server, nur für Gedrucktes
+    pub ocr: bool,
+    /// Claude (KI von Anthropic), auch für Handschrift
+    pub ai: bool,
+}
+
+/// Auf einem Foto erkannte Aufgabe (`POST /api/todo-photo`, mit `?ai=true` per KI)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TodoFound {
+    pub title: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub due: Option<String>,
+    /// Auf dem Zettel schon abgehakt oder durchgestrichen
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default)]
+    pub steps: Vec<TodoStep>,
+}
+
+/// Schlüssel für die Claude-API setzen (`PUT /api/ai`); leer = entfernen
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiKeyInput {
+    pub key: String,
 }
 
 /// Spalte anlegen (`POST /api/todo-lists/{id}/columns`) oder ändern (`PATCH /api/todo-columns/{id}`)

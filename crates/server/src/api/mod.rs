@@ -44,6 +44,7 @@ mod shares;
 mod sync;
 mod tags;
 mod todo_import;
+mod todo_photo;
 mod todos;
 pub use todos::spawn as todos_spawn;
 pub(crate) mod trash;
@@ -71,6 +72,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/webapps", get(crate::webapps::list))
         .route("/api/webapps/check", post(crate::webapps::check_now))
         .route("/api/history", get(history::all))
+        .route("/api/ai", axum::routing::put(todo_photo::set_key))
         .route("/api/admin/reindex", post(reindex))
         .route("/api/admin/reprocess-failed", post(reprocess_failed))
         .route("/api/admin/backup", get(backup::backup))
@@ -155,6 +157,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/todos/{id}/move", post(todos::move_to))
         .route("/api/todo-import", get(todo_import::status).post(todo_import::start).delete(todo_import::cancel))
         .route("/api/todo-import/run", post(todo_import::run))
+        .route("/api/todo-photo", get(todo_photo::status).post(todo_photo::read).layer(DefaultBodyLimit::max(todo_photo::MAX_IMAGE)))
         .route("/api/todo-lists", post(todos::create_list))
         .route("/api/todo-lists/{id}", axum::routing::patch(todos::update_list).delete(todos::delete_list))
         .route("/api/todo-lists/{id}/columns", post(todos::create_column))

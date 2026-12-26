@@ -5,6 +5,7 @@
 
 mod api;
 mod autotitle;
+mod ai;
 mod auth;
 mod bank;
 mod blink;
