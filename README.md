@@ -275,10 +275,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Importiertes wird übersprungen. Erinnerungszeiten und Wiederholungen, die Büro so nicht kennt (z. B. montags und freitags),
   stehen in der Notiz; Anhänge und „Mein Tag“ bleiben zurück.
   **Aufgaben aus einem Foto** (Kamera-Symbol über den Aufgaben, `#/aufgaben/alle/foto`): Zettel aufnehmen oder Bild wählen,
-  Vorschläge prüfen und anlegen. Gedrucktes erkennt der Server selbst (Tesseract, je Zeile eine Aufgabe). **Handschrift**
-  liest nur Claude, die KI von Anthropic: aus, bis ein Verwalter unter Einstellungen → Aufgaben einen eigenen API-Schlüssel
-  einträgt. Dann geht das Foto an Anthropic (Aufbewahrung dort 30 Tage, Kosten je Foto wenige Cent), wahlweise bleibt es bei
-  der Erkennung auf dem Server. Büro speichert das Foto in keinem Fall.
+  Vorschläge prüfen und anlegen; jede Zeile wird eine Aufgabe. Das Foto verlässt den Server nicht und wird nicht gespeichert:
+  Gedrucktes liest Tesseract, **Handschrift** ein eingebautes Modell für heutige deutsche Handschrift (nicht für Sütterlin
+  oder Kurrent; Herkunft: `crates/server/models/README.md`). `BUERO_OCR=false` schaltet beides ab.
 - **Benutzer** (Einstellungen → Benutzer): Zugänge mit Namen und eigenem Passwort, dazu
   bleibt die **Hauptanmeldung** ohne Namen mit `BUERO_PASSWORD` bestehen. **Verwalter** –
   immer auch die Hauptanmeldung – sehen alles und dürfen außerdem Benutzer, Erscheinungsbild,
@@ -608,7 +607,7 @@ Minuten und ca. 2–4 GB RAM).
 - **Backups** enthalten alle Dokumente und `secret.key` unverschlüsselt – so
   sicher aufbewahren wie den Server selbst. Das gilt auch für die Sicherung nach
   OneDrive, solange dort keine Verschlüsselung eingeschaltet ist. Der Zugang dazu liegt nur in `/data/onedrive.json` und gehört nicht
-  zum Backup, ebenso wenig der Schlüssel für die Handschrift-Erkennung (`/data/ki.json`).
+  zum Backup.
 
 ### Euro-Office anbinden
 
@@ -1136,7 +1135,7 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `POST` | `/api/todos/{id}/move` | Karte im Board verschieben: `{ "column_id", "before" }` (vor diese Aufgabe, sonst ans Ende) |
 | `POST` | `/api/todo-lists` · `PATCH/DELETE /api/todo-lists/{id}` · `POST /api/todo-lists/{id}/columns` · `PATCH/DELETE /api/todo-columns/{id}` | Aufgabenlisten (`{ "name", "color", "private", "group" }`) · Board-Spalten |
 | `POST/GET/DELETE` | `/api/todo-import` · `POST /api/todo-import/run` | Import aus Microsoft To Do: anmelden, Stand, abbrechen · Listen übernehmen (`{ "lists", "done", "private" }`) |
-| `GET/POST` | `/api/todo-photo?ai=true` · `PUT /api/ai` (Verwalter) | Verfügbare Erkennung · Aufgaben aus einem JPEG lesen, ohne sie anzulegen · Schlüssel für die Claude-API (`{ "key" }`) |
+| `GET/POST` | `/api/todo-photo?handwriting=true` | Ist die Erkennung eingeschaltet? · Aufgaben aus einem JPEG lesen, ohne sie anzulegen |
 | `GET` | `/api/stats` | Anzahl, Größe, offene Verarbeitung |
 | `GET/POST` | `/api/shares[?document_id=&collection_id=]` · `DELETE /api/shares/{id}` | Freigabelinks |
 | `GET` | `/api/features` · `/api/office/config/{id}` | Aktive Zusatzfunktionen (mit Versionen der Craft-Editoren) · Euro-Office-Editor-Konfiguration |
