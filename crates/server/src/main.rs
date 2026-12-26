@@ -6,6 +6,7 @@
 mod api;
 mod autotitle;
 mod auth;
+mod bank;
 mod blink;
 mod config;
 mod crypt;
@@ -13,6 +14,7 @@ mod db;
 mod email;
 mod error;
 mod extract;
+mod fints;
 mod history;
 mod mail;
 mod musescore;
@@ -114,6 +116,7 @@ async fn run(config: &config::Config) -> anyhow::Result<bool> {
     }
     let worker = worker::spawn(state.clone(), rx);
     mail::spawn(state.clone());
+    bank::spawn(state.clone());
     api::farm_hit_spawn(state.clone());
     onedrive::spawn(state.clone());
     push::spawn(state.clone());

@@ -99,6 +99,8 @@ pub struct Ctx {
     pub farm_dashboard: RwSignal<bool>,
     /// Bei `dashboard`: der Papierkorb (geht der Betriebs-Übersicht vor)
     pub trash: RwSignal<bool>,
+    /// Bereich „Konten“ statt der Übersicht (nur mit `dashboard`)
+    pub bank: RwSignal<bool>,
     /// Bei `dashboard`: der Bereich „Aufgaben“ mit dieser Ansicht – eine aus [`TODO_TABS`],
     /// `liste/<id>` oder `board/<id>`; leer = nicht offen
     pub todo_tab: RwSignal<String>,
@@ -183,6 +185,7 @@ impl Ctx {
             dashboard: RwSignal::new(false),
             farm_dashboard: RwSignal::new(false),
             trash: RwSignal::new(false),
+            bank: RwSignal::new(false),
             todo_tab: RwSignal::new(String::new()),
             todo_query: RwSignal::new(String::new()),
             todo: RwSignal::new(None),
@@ -228,6 +231,7 @@ impl Ctx {
         self.show_settings.set(false);
         self.farm_tab.set(tab.to_string());
         self.trash.set(false);
+        self.bank.set(false);
         self.todo_tab.set(String::new());
         self.farm_dashboard.set(true);
         self.dashboard.set(true);
@@ -238,7 +242,18 @@ impl Ctx {
         self.selected.set(None);
         self.farm_dashboard.set(false);
         self.todo_tab.set(String::new());
+        self.bank.set(false);
         self.trash.set(true);
+        self.dashboard.set(true);
+    }
+
+    /// Bereich „Konten“ öffnen
+    pub fn open_bank(&self) {
+        self.selected.set(None);
+        self.farm_dashboard.set(false);
+        self.todo_tab.set(String::new());
+        self.trash.set(false);
+        self.bank.set(true);
         self.dashboard.set(true);
     }
 
@@ -246,6 +261,7 @@ impl Ctx {
     pub fn open_todos(&self, tab: &str) {
         self.farm_dashboard.set(false);
         self.trash.set(false);
+        self.bank.set(false);
         self.todo_tab.set(tab.to_string());
         self.todo_query.set(String::new());
         self.dashboard.set(true);

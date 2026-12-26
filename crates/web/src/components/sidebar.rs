@@ -151,6 +151,7 @@ pub fn Sidebar() -> impl IntoView {
         c.dashboard.track();
         c.farm_dashboard.track();
         c.trash.track();
+        c.bank.track();
         c.farm_tab.track();
         c.todo_tab.track();
         c.kind.track();
@@ -187,12 +188,18 @@ pub fn Sidebar() -> impl IntoView {
                 </span>
             </div>
             <nav>
-                <div class="nav-item" class:active=move || c.dashboard.get() && !c.farm_dashboard.get() && !c.trash.get() && c.todo_tab.with(String::is_empty)
-                    on:click=move |_| { c.farm_dashboard.set(false); c.trash.set(false); c.todo_tab.set(String::new()); c.dashboard.set(true); }
+                <div class="nav-item" class:active=move || c.dashboard.get() && !c.farm_dashboard.get() && !c.trash.get() && !c.bank.get() && c.todo_tab.with(String::is_empty)
+                    on:click=move |_| { c.farm_dashboard.set(false); c.trash.set(false); c.bank.set(false); c.todo_tab.set(String::new()); c.dashboard.set(true); }
                     title="Speicherplatz und Kennzahlen">
                     <span class="label"><Icon name="dashboard" />"Übersicht"</span>
                 </div>
                 <crate::components::todos::TodoNav />
+                <Show when=move || c.is_admin() && c.features.with(|f| f.bank)>
+                    <div class="nav-item" class:active=move || c.dashboard.get() && c.bank.get() on:click=move |_| c.open_bank()
+                        title="Kontostände und Umsätze">
+                        <span class="label"><Icon name="bank" />"Konten"</span>
+                    </div>
+                </Show>
                 <Show when=move || c.features.with(|f| f.farm)>
                     <div class="nav-item" class:active=move || c.dashboard.get() && c.farm_dashboard.get() && c.farm_tab.with(String::is_empty)
                         on:click=move |_| c.open_farm("")

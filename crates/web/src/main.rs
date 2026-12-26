@@ -397,6 +397,8 @@ fn Main() -> impl IntoView {
                         view! { <crate::components::todos::TodoView /> }.into_any()
                     } else if c.trash.get() {
                         view! { <crate::components::trash::TrashView /> }.into_any()
+                    } else if c.bank.get() && c.is_admin() {
+                        view! { <crate::components::bank::BankView /> }.into_any()
                     } else if c.farm_dashboard.get() {
                         view! { <crate::components::farm_dashboard::FarmDashboardView /> }.into_any()
                     } else {

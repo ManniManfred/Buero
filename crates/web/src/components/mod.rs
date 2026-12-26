@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Manfred Roßkamp
 
 pub mod activity;
+pub mod bank;
 pub mod blink;
 pub mod colltree;
 pub mod craft;

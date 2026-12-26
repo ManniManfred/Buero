@@ -7,7 +7,7 @@
 //! Lesezeichen und Neuladen landen an derselben Stelle.
 //!
 //! Aufbau der Adresse (Teile in dieser Reihenfolge, alle optional):
-//! `#/uebersicht`, `#/papierkorb`, `#/aufgaben/<ansicht>` (`mein-tag`, `mir`, `wichtig`, `geplant`, `alle`, `liste/<id>`, `board/<id>`) bzw. `#/betrieb[/schlaege|/tiere|/austausch]` (Bereich Betrieb) · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` · `/aufgabe/<id>` ·
+//! `#/uebersicht`, `#/papierkorb`, `#/konten`, `#/aufgaben/<ansicht>` (`mein-tag`, `mir`, `wichtig`, `geplant`, `alle`, `liste/<id>`, `board/<id>`) bzw. `#/betrieb[/schlaege|/tiere|/austausch]` (Bereich Betrieb) · `/eingang` · `/sammlung/<id>` · `/dokument/<id>` · `/aufgabe/<id>` ·
 //! `/text/<id>` · `/office/<id>` · `/craft/<id>` · `/tupfer/<id>` · `/noten/<id>` · `/diashow/<id>` · `/einstellungen` · `/scannen`,
 //! dahinter `?q=…&tags=1,2&bezug=3,4&art=pdf&sort=…&unter=1` (`bezug`: Schläge bzw. Tiere).
 //! Zu `/text/<id>` gehört `ansicht=vorschau` bzw. `ansicht=beides` (Markdown; ohne Angabe nur der Text).
@@ -27,6 +27,8 @@ struct Route {
     farm_dashboard: bool,
     /// Papierkorb statt der Übersicht (nur mit `dashboard`)
     trash: bool,
+    /// Bereich „Konten“ (nur mit `dashboard`)
+    bank: bool,
     /// Ansicht im Bereich Aufgaben (nur mit `dashboard`; leer = nicht offen)
     todo_tab: String,
     /// Reiter im Bereich Betrieb (leer = Übersicht)
@@ -63,6 +65,7 @@ impl Route {
             dashboard,
             farm_dashboard: dashboard && c.farm_dashboard.get(),
             trash: dashboard && c.trash.get(),
+            bank: dashboard && c.bank.get(),
             todo_tab: if dashboard { c.todo_tab.get() } else { String::new() },
             farm_tab: if dashboard && c.farm_dashboard.get() { c.farm_tab.get() } else { String::new() },
             doc: c.selected.get(),
@@ -134,7 +137,7 @@ impl Route {
             h.push_str(&s);
         };
         if self.dashboard {
-            seg(if !self.todo_tab.is_empty() { format!("aufgaben/{}", self.todo_tab) } else if self.trash { "papierkorb".into() } else if self.farm_dashboard { "betrieb".into() } else { "uebersicht".into() });
+            seg(if !self.todo_tab.is_empty() { format!("aufgaben/{}", self.todo_tab) } else if self.trash { "papierkorb".into() } else if self.bank { "konten".into() } else if self.farm_dashboard { "betrieb".into() } else { "uebersicht".into() });
             if self.farm_dashboard && !self.farm_tab.is_empty() {
                 seg(self.farm_tab.clone());
             }
@@ -208,6 +211,10 @@ impl Route {
                     r.dashboard = true;
                     r.trash = true;
                 }
+                "konten" => {
+                    r.dashboard = true;
+                    r.bank = true;
+                }
                 "betrieb" => {
                     r.dashboard = true;
                     r.farm_dashboard = true;
@@ -259,7 +266,7 @@ impl Route {
         }
         if r.dashboard {
             // Die Übersicht hat keine Liste: Filter in der Adresse gelten nicht
-            r = Route { dashboard: true, farm_dashboard: r.farm_dashboard, trash: r.trash, todo_tab: r.todo_tab.clone(), farm_tab: r.farm_tab.clone(), ..r.base_layers_only() };
+            r = Route { dashboard: true, farm_dashboard: r.farm_dashboard, trash: r.trash, bank: r.bank, todo_tab: r.todo_tab.clone(), farm_tab: r.farm_tab.clone(), ..r.base_layers_only() };
         }
         if r.text.is_none() {
             r.text_view.clear();
@@ -313,6 +320,7 @@ impl Route {
         if self.dashboard {
             set(c.farm_dashboard, &self.farm_dashboard);
             set(c.trash, &self.trash);
+            set(c.bank, &self.bank);
             set(c.todo_tab, &self.todo_tab);
             set(c.farm_tab, &self.farm_tab);
         }
