@@ -88,12 +88,37 @@ export async function push_unsubscribe() {
   return sub.endpoint;
 }
 
+// Ansicht der zuletzt angetippten Benachrichtigung öffnen, wenn das gerade eben war
+async function openSaved() {
+  if (!(await caches.has("buero-open"))) return false;
+  const r = await (await caches.open("buero-open")).match("/__open");
+  const d = r ? await r.json() : null;
+  if (!d) return false;
+  await caches.delete("buero-open");
+  if (Date.now() - d.at < 120000) location.hash = d.hash;
+  return true;
+}
+
 // Auf eine Benachrichtigung getippt, während Büro offen ist: Der Service Worker nennt die Ansicht
 export function push_listen() {
   navigator.serviceWorker.addEventListener("message", (e) => {
     const d = e.data || {};
-    if (d.type === "open" && typeof d.hash === "string") location.hash = d.hash;
+    if (d.type === "open" && typeof d.hash === "string") {
+      location.hash = d.hash;
+      caches.delete("buero-open").catch(() => {});
+    }
   });
+  // Kam die Nachricht nicht an (Seite lud noch, war angehalten oder wurde nicht geöffnet):
+  // gemerktes Ziel abholen. Kurz nach dem Antippen kann es noch unterwegs sein.
+  const look = async () => {
+    for (const wait of [0, 300, 1000, 2000]) {
+      await new Promise((r) => setTimeout(r, wait));
+      if (document.visibilityState !== "visible") return;
+      if (await openSaved().catch(() => true)) return;
+    }
+  };
+  document.addEventListener("visibilitychange", look);
+  look();
 }
 "#)]
 extern "C" {
