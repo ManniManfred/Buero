@@ -5,6 +5,7 @@ pub mod activity;
 pub mod bank;
 pub mod blink;
 pub mod colltree;
+pub mod contracts;
 pub mod craft;
 pub mod farm;
 pub mod farm_dashboard;

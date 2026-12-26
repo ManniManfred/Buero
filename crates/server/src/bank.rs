@@ -354,6 +354,7 @@ pub async fn save_bookings(pool: &SqlitePool, account: i64, booked: &[Booking], 
     }
     sqlx::query("UPDATE bank_accounts SET fetched_to = MAX(IFNULL(fetched_to, ''), ?) WHERE id = ?").bind(to).bind(account).execute(&mut *tx).await?;
     tx.commit().await?;
+    crate::api::contracts::assign_all(pool).await?;
     Ok(count)
 }
 

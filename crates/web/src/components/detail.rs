@@ -474,6 +474,8 @@ fn DetailBody(
 
             <crate::components::todos::TodoSection doc=id />
 
+            {c.is_admin().then(|| view! { <crate::components::contracts::ContractSection doc=id title=s.title.clone() /> })}
+
             <crate::components::links::LinksSection id=id title=s.title.clone() />
 
             <div class="field-label">"Infos"</div>

@@ -212,6 +212,8 @@ pub async fn cancel(Path(id): Path<i64>) -> AppResult<StatusCode> {
 #[serde(default)]
 pub struct TransactionQuery {
     account: Option<i64>,
+    /// Vertrag, 0 = noch keinem zugeordnet
+    contract: Option<i64>,
     q: String,
     offset: i64,
     limit: Option<i64>,
@@ -223,9 +225,14 @@ fn conditions(qb: &mut QueryBuilder<'_, Sqlite>, q: &TransactionQuery) {
     if let Some(a) = q.account {
         qb.push(" AND account_id = ").push_bind(a);
     }
+    match q.contract {
+        Some(0) => drop(qb.push(" AND contract_id IS NULL AND NOT contract_manual")),
+        Some(c) => drop(qb.push(" AND contract_id = ").push_bind(c)),
+        None => {}
+    }
     for word in q.q.split_whitespace() {
         qb.push(" AND (");
-        if let Some(cents) = parse_amount(word) {
+        if let Some(cents) = shared::parse_amount(word) {
             qb.push("ABS(amount) = ").push_bind(cents).push(" OR ");
         }
         // SQLite vergleicht Umlaute sonst nach Groß-/Kleinschreibung: beide Fassungen suchen
@@ -237,17 +244,6 @@ fn conditions(qb: &mut QueryBuilder<'_, Sqlite>, q: &TransactionQuery) {
         }
         qb.push(")");
     }
-}
-
-/// `1.234,56`, `-12,5` oder `80` → Hundertstel ohne Vorzeichen
-fn parse_amount(s: &str) -> Option<i64> {
-    let s = s.trim_start_matches(['-', '+']).trim_end_matches('€').replace('.', "");
-    let (whole, frac) = s.split_once(',').unwrap_or((&s, ""));
-    let digits = |x: &str| x.bytes().all(|b| b.is_ascii_digit());
-    if whole.is_empty() || whole.len() > 12 || frac.len() > 2 || !digits(whole) || !digits(frac) {
-        return None;
-    }
-    Some(whole.parse::<i64>().ok()? * 100 + format!("{frac:0<2}").parse::<i64>().ok()?)
 }
 
 pub async fn transactions(State(st): State<AppState>, Query(q): Query<TransactionQuery>) -> AppResult<Json<BankTransactions>> {
@@ -284,6 +280,8 @@ fn transaction(r: &sqlx::sqlite::SqliteRow) -> sqlx::Result<BankTransaction> {
         mandate: r.try_get("mandate")?,
         creditor: r.try_get("creditor")?,
         pending: r.try_get("pending")?,
+        contract_id: r.try_get("contract_id")?,
+        contract_manual: r.try_get("contract_manual")?,
     })
 }
 
@@ -291,13 +289,6 @@ fn transaction(r: &sqlx::sqlite::SqliteRow) -> sqlx::Result<BankTransaction> {
 mod tests {
     use super::*;
     use crate::state::{cleanup_test_state, test_state};
-
-    #[test]
-    fn amounts() {
-        for (s, v) in [("12,50", Some(1250)), ("-12,5", Some(1250)), ("1.234,56€", Some(123456)), ("80", Some(8000)), ("a", None), (",5", None), ("1,234", None)] {
-            assert_eq!(parse_amount(s), v, "{s}");
-        }
-    }
 
     #[tokio::test]
     async fn search_and_sums() {

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Manfred Roßkamp
 
 //! Bankkonten: Bereich „Konten“ (`#/konten`) mit Kontoständen, Umsätzen und
-//! Abruf samt TAN; Zugänge verwalten unter Einstellungen → Bankkonten.
+//! Abruf samt TAN, Zuordnung zu Verträgen siehe `contracts`; Zugänge verwalten unter Einstellungen → Bankkonten.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -11,6 +11,7 @@ use shared::{
     BankSettingsInput, BankTanInput, BankTransaction, BankTransactions,
 };
 
+use super::contracts::{ContractDialog, Contracts};
 use crate::dialog;
 use crate::icons::Icon;
 use crate::state::{ctx, Ctx};
@@ -98,11 +99,11 @@ fn running(o: &BankOverview) -> bool {
 }
 
 /// `DE12345678901234567890` → `DE12 3456 …`
-fn format_iban(s: &str) -> String {
+pub fn format_iban(s: &str) -> String {
     s.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join(" ")
 }
 
-fn money(cents: i64, currency: &str) -> String {
+pub fn money(cents: i64, currency: &str) -> String {
     format!("{} {}", format_amount(cents), if currency == "EUR" { "€" } else { currency })
 }
 
@@ -240,18 +241,26 @@ pub fn BankView() -> impl IntoView {
     let bank = Bank::new();
     let account = RwSignal::new(None::<i64>);
     let query = RwSignal::new(String::new());
+    let contracts = Contracts::new();
+    // Vertrag, „0“ = noch keinem zugeordnet
+    let contract = RwSignal::new(String::new());
     let list = RwSignal::new(None::<Result<BankTransactions, String>>);
     // Antworten auf überholte Suchen verwerfen
     let turn = StoredValue::new(0u32);
-    let fetch = move |append: bool| {
+    // `keep`: so viele wie bisher neu laden, nach einer Zuordnung
+    let fetch = move |append: bool, keep: bool| {
         turn.update_value(|t| *t += 1);
         let mine = turn.get_value();
         let shown = list.with_untracked(|l| l.as_ref().and_then(|l| l.as_ref().ok()).map_or(0, |l| l.items.len()));
         let offset = if append { shown } else { 0 };
         let q = String::from(js_sys::encode_uri_component(query.get_untracked().trim()));
-        let acc = account.get_untracked().map(|a| format!("&account={a}")).unwrap_or_default();
+        let limit = if keep { shown.max(PAGE) } else { PAGE };
+        let mut filter = account.get_untracked().map(|a| format!("&account={a}")).unwrap_or_default();
+        if contract.with_untracked(|x| !x.is_empty()) {
+            filter += &format!("&contract={}", contract.get_untracked());
+        }
         spawn_local(async move {
-            let r = c.api.get::<BankTransactions>(&format!("/api/bank/transactions?q={q}&offset={offset}&limit={PAGE}{acc}")).await;
+            let r = c.api.get::<BankTransactions>(&format!("/api/bank/transactions?q={q}&offset={offset}&limit={limit}{filter}")).await;
             if turn.try_get_value() != Some(mine) {
                 return;
             }
@@ -267,8 +276,21 @@ pub fn BankView() -> impl IntoView {
     };
     Effect::new(move |_| {
         account.track();
+        contract.track();
+        fetch(false, false);
+    });
+    Effect::new(move |prev: Option<()>| {
+        contracts.changed.track();
+        if prev.is_some() {
+            fetch(false, true);
+        }
+    });
+    Effect::new(move |prev: Option<()>| {
         bank.fetched.track();
-        fetch(false);
+        if prev.is_some() {
+            contracts.load();
+            fetch(false, false);
+        }
     });
     Effect::new(move |prev: Option<()>| {
         let q = query.get();
@@ -276,7 +298,7 @@ pub fn BankView() -> impl IntoView {
             set_timeout(
                 move || {
                     if query.try_get_untracked() == Some(q) {
-                        fetch(false);
+                        fetch(false, false);
                     }
                 },
                 std::time::Duration::from_millis(200),
@@ -332,6 +354,17 @@ pub fn BankView() -> impl IntoView {
                     <div class="bank-search">
                         <input type="search" placeholder="Umsätze suchen: Name, Zweck, IBAN oder Betrag …" aria-label="Umsätze suchen"
                             prop:value=move || query.get() on:input=move |ev| query.set(event_target_value(&ev)) />
+                        <Show when=move || contracts.list.with(|l| l.as_ref().is_some_and(|l| !l.is_empty()))>
+                            <select aria-label="Vertrag" on:change=move |ev| contract.set(event_target_value(&ev))>
+                                <option value="">"Mit und ohne Vertrag"</option>
+                                <option value="0" selected=move || contract.with(|x| x == "0")>"Ohne Vertrag"</option>
+                                {move || contracts.list.get().into_iter().flatten().map(|x| {
+                                    let id = x.id.to_string();
+                                    let sel = id == contract.get_untracked();
+                                    view! { <option value=id selected=sel>{x.data.name}</option> }
+                                }).collect_view()}
+                            </select>
+                        </Show>
                         {move || list.with(|l| match l {
                             Some(Ok(l)) => Some(format!("{} Buchungen · Eingang {} · Ausgang {}", l.total, money(l.income, "EUR"), money(l.expenses, "EUR"))),
                             _ => None,
@@ -349,22 +382,26 @@ pub fn BankView() -> impl IntoView {
                                 <ul class="bank-list">
                                     {l.items.into_iter().map(|t| {
                                         let acc = show_account.then(|| names.get(&t.account_id).cloned()).flatten();
-                                        view! { <Row t=t account=acc /> }
+                                        view! { <Row t=t account=acc contracts=contracts /> }
                                     }).collect_view()}
                                 </ul>
-                                {more.then(|| view! { <button on:click=move |_| fetch(true)>"Mehr anzeigen"</button> })}
+                                {more.then(|| view! { <button on:click=move |_| fetch(true, false)>"Mehr anzeigen"</button> })}
                             }.into_any()
                         }
                     }}
                 </div>
             </Show>
+            <ContractDialog contracts=contracts />
         </div>
     }
 }
 
 /// Buchung; Antippen zeigt die Einzelheiten
 #[component]
-fn Row(t: BankTransaction, account: Option<String>) -> impl IntoView {
+pub fn Row(t: BankTransaction, account: Option<String>, contracts: Contracts) -> impl IntoView {
+    let booking = t.clone();
+    let contract = t.contract_id;
+    let name = move || contract.and_then(|id| contracts.name(id));
     let title = [&t.name, &t.posting_text, &t.purpose].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_else(|| "Buchung".into());
     let details: Vec<(&'static str, String)> = [
         ("IBAN", format_iban(&t.iban)),
@@ -386,12 +423,19 @@ fn Row(t: BankTransaction, account: Option<String>) -> impl IntoView {
                         <span class="ellipsis">{title}</span>
                         <span class="muted small ellipsis">{t.purpose.clone()}</span>
                         {account.map(|a| view! { <span class="muted small ellipsis">{a}</span> })}
+                        {move || name().map(|n| view! { <span class="bank-contract small"><Icon name="signature" class="sm" /><span class="ellipsis">{n}</span></span> })}
                     </span>
                     <strong class="bank-amount" class:good-text=t.amount.is_positive()>{money(t.amount, &t.currency)}</strong>
                 </summary>
                 <div class="bank-details small">
                     <p>{t.purpose}</p>
                     {details.into_iter().map(|(k, v)| view! { <div><span class="muted">{k}": "</span>{v}</div> }).collect_view()}
+                    // Vorgemerktes ersetzt der nächste Abruf
+                    {(!t.pending).then(|| view! {
+                        <button on:click=move |_| contracts.ask(booking.clone())>
+                            <Icon name="signature" class="sm" />{if contract.is_some() { "Vertrag ändern" } else { "Vertrag zuordnen" }}
+                        </button>
+                    })}
                 </div>
             </details>
         </li>

@@ -1230,3 +1230,22 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 .bank-amount { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .bank-details { padding: 0 4px 10px 92px; overflow-wrap: anywhere; }
 .bank-details p { margin: 0 0 6px; }
+.bank-search select { max-width: 220px; }
+.bank-details button { margin-top: 8px; }
+.bank-contract { display: flex !important; align-items: center; gap: 4px; color: var(--accent); }
+
+/* Verträge */
+.contract-new { margin-left: auto; }
+.contract-head { width: 100%; display: flex; align-items: flex-start; justify-content: flex-start; gap: 12px; padding: 10px 4px; border: none; border-radius: 0; background: none; text-align: left; white-space: normal; }
+.contract-head:hover { background: var(--bg); }
+.contract-head .grow > span { display: block; }
+.contract-sums { display: flex; flex-direction: column; align-items: flex-end; text-align: right; }
+.contract.ended .contract-head { opacity: .6; }
+.contract-detail { display: flex; flex-direction: column; gap: 8px; padding: 4px 4px 14px 14px; }
+.contract-detail p { margin: 0; }
+.contract-note { white-space: pre-line; }
+.contract-rules { list-style: none; margin: 0; padding: 0; }
+.contract-rules li { display: flex; align-items: center; gap: 6px; border: none; overflow-wrap: anywhere; }
+.contract-editor { max-width: 560px; max-height: calc(100dvh - 24px); overflow-y: auto; }
+.contract-editor label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.contract-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 10px; }
