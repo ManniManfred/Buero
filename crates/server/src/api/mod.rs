@@ -70,7 +70,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/webapps", get(crate::webapps::list))
         .route("/api/webapps/check", post(crate::webapps::check_now))
         .route("/api/history", get(history::all))
-        .route("/api/ai", axum::routing::put(todo_photo::set_key))
         .route("/api/admin/reindex", post(reindex))
         .route("/api/admin/reprocess-failed", post(reprocess_failed))
         .route("/api/admin/backup", get(backup::backup))

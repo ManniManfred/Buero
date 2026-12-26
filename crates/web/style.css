@@ -1128,7 +1128,6 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 .todo-photo-row { display: grid; grid-template-columns: auto 1fr 140px; gap: 4px 8px; align-items: center; }
 .todo-photo-row input[type=checkbox] { width: auto; margin: 0; }
 .todo-photo-row input[type=text] { min-width: 0; }
-.todo-photo-more { grid-column: 2 / -1; }
 @media (max-width: 600px) {
   .todo-photo-row { grid-template-columns: auto 1fr; }
   .todo-photo-row input[type=date] { grid-column: 2; justify-self: start; width: auto; }

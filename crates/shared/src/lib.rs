@@ -1808,34 +1808,19 @@ pub struct TodoImportResult {
     pub attachments: i64,
 }
 
-/// Womit sich Aufgaben aus einem Foto lesen lassen (`GET /api/todo-photo`)
+/// Lassen sich Aufgaben aus einem Foto lesen? (`GET /api/todo-photo`)
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
 pub struct TodoPhotoStatus {
-    /// Texterkennung auf dem Server, nur für Gedrucktes
     pub ocr: bool,
-    /// Claude (KI von Anthropic), auch für Handschrift
-    pub ai: bool,
 }
 
-/// Auf einem Foto erkannte Aufgabe (`POST /api/todo-photo`, mit `?ai=true` per KI)
+/// Auf einem Foto erkannte Aufgabe (`POST /api/todo-photo`, mit `?handwriting=true` für Handschrift)
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TodoFound {
     pub title: String,
-    #[serde(default)]
-    pub note: String,
-    #[serde(default)]
-    pub due: Option<String>,
-    /// Auf dem Zettel schon abgehakt oder durchgestrichen
+    /// Kästchen auf dem Zettel schon angekreuzt
     #[serde(default)]
     pub done: bool,
-    #[serde(default)]
-    pub steps: Vec<TodoStep>,
-}
-
-/// Schlüssel für die Claude-API setzen (`PUT /api/ai`); leer = entfernen
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct AiKeyInput {
-    pub key: String,
 }
 
 /// Spalte anlegen (`POST /api/todo-lists/{id}/columns`) oder ändern (`PATCH /api/todo-columns/{id}`)

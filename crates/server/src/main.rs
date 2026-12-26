@@ -5,7 +5,6 @@
 
 mod api;
 mod autotitle;
-mod ai;
 mod auth;
 mod blink;
 mod config;
@@ -14,6 +13,7 @@ mod db;
 mod email;
 mod error;
 mod extract;
+mod handwriting;
 mod history;
 mod mail;
 mod musescore;
@@ -66,6 +66,8 @@ async fn main() -> anyhow::Result<()> {
 
 /// Startet den Server; `true`, wenn er für eine Wiederherstellung neu starten soll.
 async fn run(config: &config::Config) -> anyhow::Result<bool> {
+    // Schlüssel für die Claude-API aus 0.60, seitdem liest der Server Handschrift selbst
+    let _ = tokio::fs::remove_file(config.data_dir.join("ki.json")).await;
     let pool = db::connect(&config.data_dir).await?;
     let storage = storage::Storage::new(&config.data_dir).await?;
     let (search, fresh_index) = search::SearchIndex::open(&config.data_dir.join("index"))?;

@@ -25,3 +25,17 @@ strip = true
 
 [profile.release.package.web]
 opt-level = "z"
+
+# Ohne Optimierung bräuchte das Lesen von Handschrift beim Entwickeln Minuten
+[profile.dev.package.rten]
+opt-level = 3
+[profile.dev.package.rten-base]
+opt-level = 3
+[profile.dev.package.rten-gemm]
+opt-level = 3
+[profile.dev.package.rten-simd]
+opt-level = 3
+[profile.dev.package.rten-tensor]
+opt-level = 3
+[profile.dev.package.rten-vecmath]
+opt-level = 3
