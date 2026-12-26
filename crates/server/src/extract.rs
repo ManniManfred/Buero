@@ -354,14 +354,15 @@ fn musescore_zip(z: &mut Zip) -> Result<String> {
 }
 
 fn xml_text(xml: &str, out: &mut String) {
-    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut reader = crate::util::xml_reader(xml);
     loop {
         match reader.read_event() {
             Ok(Event::Text(t)) => {
-                if let Ok(s) = t.unescape() {
+                if let Ok(s) = t.decode() {
                     out.push_str(&s);
                 }
             }
+            Ok(Event::GeneralRef(r)) => out.push_str(&crate::util::xml_ref(&r, quick_xml::escape::resolve_predefined_entity)),
             Ok(Event::Empty(e)) => match e.local_name().as_ref() {
                 b"tab" => out.push('\t'),
                 b"br" | b"cr" | b"line-break" => out.push('\n'),
@@ -635,6 +636,13 @@ mod tests {
         assert!(t.contains("Grüße & mehr"));
         assert!(!t.contains("alert"));
         assert!(t.contains("ende"));
+    }
+
+    #[test]
+    fn xml_references() {
+        let mut t = String::new();
+        xml_text("<w><p>M&#252;ller &amp; S&#xF6;hne &lt;GbR&gt;</p><p>Heu & Stroh &unbekannt; Ende</p></w>", &mut t);
+        assert_eq!(t, "Müller & Söhne <GbR>\nHeu & Stroh &unbekannt; Ende\n");
     }
 
     #[test]

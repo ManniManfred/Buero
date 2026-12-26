@@ -416,7 +416,7 @@ fn unescape(s: &str) -> String {
 
 /// Einträge eines Feeds (RSS 2.0, RSS 1.0/RDF, Atom)
 fn parse_feed(xml: &str, source: &str) -> Result<Vec<NewsItem>, String> {
-    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut reader = crate::util::xml_reader(xml);
     reader.config_mut().check_end_names = false;
     let mut out = Vec::new();
     let mut is_feed = false;
@@ -459,7 +459,8 @@ fn parse_feed(xml: &str, source: &str) -> Result<Vec<NewsItem>, String> {
                     text.clear();
                 }
             }
-            Event::Text(t) => text.push_str(&unescape(&String::from_utf8_lossy(&t))),
+            Event::Text(t) => text.push_str(&String::from_utf8_lossy(&t)),
+            Event::GeneralRef(r) => text.push_str(&crate::util::xml_ref(&r, entity)),
             Event::CData(t) => text.push_str(&String::from_utf8_lossy(&t)),
             Event::End(_) => {
                 let Some(it) = item.as_mut() else { continue };
@@ -605,13 +606,13 @@ mod tests {
     #[test]
     fn rss_and_atom() {
         let rss = r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Kanal</title><link>https://x.de</link>
-            <item><title><![CDATA[Weizen &amp; Raps]]></title><link>https://x.de/1</link><pubDate>Fri, 25 Dec 2026 10:00:00 +0100</pubDate>
+            <item><title><![CDATA[Weizen &amp; Raps]]></title><link>https://x.de/1?a=1&amp;b=2</link><pubDate>Fri, 25 Dec 2026 10:00:00 +0100</pubDate>
               <media:content url="b.jpg"><media:title>Bild</media:title><title>Bild</title></media:content><atom:link href="https://x.de/self"/></item>
             <item><title>B&ouml;rse &#8211; Milch</title><link>https://x.de/2</link><pubDate>Fri, 25 Dec 2026 11:00:00 GMT</pubDate></item>
             <item><title>böse</title><link>javascript:alert(1)</link></item></channel></rss>"#;
         let l = parse_feed(rss, "x.de").unwrap();
         assert_eq!(l.len(), 2);
-        assert_eq!((l[0].title.as_str(), l[0].url.as_str()), ("Weizen & Raps", "https://x.de/1"));
+        assert_eq!((l[0].title.as_str(), l[0].url.as_str()), ("Weizen & Raps", "https://x.de/1?a=1&b=2"));
         assert_eq!(l[0].published, rfc3339("2026-12-25T09:00:00Z"));
         assert_eq!(l[1].title, "Börse – Milch");
         assert_eq!(l[1].published, rfc3339("2026-12-25T11:00:00Z"));

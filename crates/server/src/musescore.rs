@@ -21,7 +21,7 @@ const SKIP_TEXT_OF: &[&[u8]] = &[b"Fingering", b"Dynamic", b"MeasureNumber", b"M
 
 /// Pfad der Partitur laut `META-INF/container.xml`
 pub fn score_path(container: &str) -> Option<String> {
-    let mut reader = quick_xml::Reader::from_str(container);
+    let mut reader = crate::util::xml_reader(container);
     loop {
         match reader.read_event() {
             Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == b"rootfile" => {
@@ -39,7 +39,7 @@ fn attr(e: &BytesStart, name: &[u8]) -> Option<String> {
     e.attributes()
         .flatten()
         .find(|a| a.key.as_ref() == name)
-        .and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()))
+        .and_then(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok().map(|v| v.into_owned()))
 }
 
 /// Zeilen in Reihenfolge, jede nur einmal (Titel stehen meist doppelt in der
@@ -69,7 +69,7 @@ struct Syllable {
 }
 
 pub fn text(xml: &str) -> Result<String> {
-    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut reader = crate::util::xml_reader(xml);
     let mut stack: Vec<Vec<u8>> = Vec::new();
     let mut is_score = false;
     // Gerade gelesener Text und die Tiefe seines Elements
@@ -133,9 +133,14 @@ pub fn text(xml: &str) -> Result<String> {
                     // <sym> nennt ein Notenzeichen beim Namen („metNoteQuarterUp“)
                     if stack.last().is_some_and(|n| n == b"sym") {
                         buf.push(' ');
-                    } else if let Ok(s) = t.unescape() {
+                    } else if let Ok(s) = t.decode() {
                         buf.push_str(&s);
                     }
+                }
+            }
+            Ok(Event::GeneralRef(r)) => {
+                if let Some((_, buf)) = capture.as_mut().filter(|_| stack.last().is_none_or(|n| n != b"sym")) {
+                    buf.push_str(&crate::util::xml_ref(&r, quick_xml::escape::resolve_predefined_entity));
                 }
             }
             Ok(Event::Empty(e)) => {

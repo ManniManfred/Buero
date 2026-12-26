@@ -19,6 +19,8 @@ const ALPHABET: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZäö
 const FIND_SIDE: f32 = 960.0;
 const READ_HEIGHT: u32 = 64;
 const READ_WIDTH: u32 = 1024;
+/// So viele Textstücke hat kein Zettel: Ein Muster statt Schrift rechnete sonst minutenlang
+const MAX_PIECES: usize = 600;
 
 /// Textstück als gedrehtes Rechteck: Mitte, Länge entlang der Zeile, Höhe, Winkel
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,7 +40,11 @@ pub fn read(image: &[u8]) -> Result<Vec<String>> {
     (limits.max_image_width, limits.max_image_height) = (Some(8000), Some(8000));
     r.limits(limits);
     let img = r.decode().map_err(|_| anyhow!("Das Bild lässt sich nicht lesen"))?.to_rgb8();
-    let lines = arrange(find(&img)?);
+    let pieces = find(&img)?;
+    if pieces.len() > MAX_PIECES {
+        return Err(anyhow!("Auf dem Bild ist zu viel Text – bitte einen Ausschnitt fotografieren"));
+    }
+    let lines = arrange(pieces);
     let gray = imageops::grayscale(&img);
     let model = Model::load_static_slice(READ)?;
     let mut out = Vec::new();

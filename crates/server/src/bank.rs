@@ -271,13 +271,14 @@ pub async fn save_balance(pool: &SqlitePool, account: i64, b: &Balance) -> Resul
 /// Erster Tag, ab dem Umsätze zu holen sind
 pub async fn fetch_from(pool: &SqlitePool, account: i64, days: Option<i64>, today: &str) -> Result<String> {
     let today = date_to_ts(today).context("Datum")?;
-    if let Some(d) = days {
-        return Ok(fmt_date(today - d.clamp(1, 3650) * DAY));
-    }
+    let wanted = days.map(|d| today - d.clamp(1, 3650) * DAY);
     let last: Option<String> = sqlx::query_scalar("SELECT fetched_to FROM bank_accounts WHERE id = ?").bind(account).fetch_one(pool).await?;
-    Ok(fmt_date(match last.as_deref().and_then(date_to_ts) {
-        Some(t) => t - OVERLAP_DAYS * DAY,
-        None => today - FIRST_DAYS * DAY,
+    let next = last.as_deref().and_then(date_to_ts).map(|t| t - OVERLAP_DAYS * DAY);
+    Ok(fmt_date(match (wanted, next) {
+        // Nie später als nötig, sonst bliebe zum letzten Abruf eine Lücke, die niemand bemerkt
+        (Some(w), Some(n)) => w.min(n),
+        (Some(t), None) | (None, Some(t)) => t,
+        (None, None) => today - FIRST_DAYS * DAY,
     }))
 }
 
@@ -390,7 +391,8 @@ pub async fn start(st: &AppState, id: i64, input: shared::BankRunInput, interact
         bail!("Der Anmeldename fehlt – bitte den Zugang bearbeiten");
     }
     let typed = input.pin.filter(|p| !p.is_empty());
-    let save_pin = typed.is_some() && input.save_pin;
+    // Ist schon eine gespeichert, ersetzt die neue sie: Mit der alten scheiterte der tägliche Abruf
+    let save_pin = typed.is_some() && (input.save_pin || secret.pin.is_some());
     let pin = typed.or(secret.pin).context("Bitte die PIN eingeben")?;
     let job = Job {
         connection: id,
@@ -402,6 +404,13 @@ pub async fn start(st: &AppState, id: i64, input: shared::BankRunInput, interact
         session: secret.session,
         days: input.days,
     };
+    // Schon vorher vermerken: Nach einem Absturz mittendrin meldete sich der tägliche Abruf
+    // sonst alle zehn Minuten neu bei der Bank an
+    sqlx::query("UPDATE bank_connections SET last_run = ?, last_error = 'Abruf wurde unterbrochen' WHERE id = ?")
+        .bind(now())
+        .bind(id)
+        .execute(&st.pool)
+        .await?;
     let st = st.clone();
     tokio::spawn(async move {
         let _task = crate::tasks::start("bank", format!("Bank: {name}"), "Umsätze abrufen", None);
@@ -547,7 +556,9 @@ mod tests {
         assert_eq!(fetch_from(&st.pool, a, None, "2026-12-20").await.unwrap(), "2026-11-19");
         save_bookings(&st.pool, a, &[], None, "2026-11-01").await.unwrap();
         assert_eq!(fetch_from(&st.pool, a, None, "2026-12-20").await.unwrap(), "2026-11-19");
-        assert_eq!(fetch_from(&st.pool, a, Some(10), "2026-12-20").await.unwrap(), "2026-12-10");
+        assert_eq!(fetch_from(&st.pool, a, Some(90), "2026-12-20").await.unwrap(), "2026-09-21");
+        // Lange nicht abgerufen: 90 Tage ließen eine Lücke
+        assert_eq!(fetch_from(&st.pool, a, Some(90), "2027-06-01").await.unwrap(), "2026-11-19");
         cleanup_test_state(&st);
     }
 
@@ -580,6 +591,15 @@ mod tests {
         finish(&st, c, "a", Err(Stop::NeedsTan), 0, None).await.unwrap();
         assert!(due(&st, noon + DAY).await.unwrap().is_empty());
         assert!(secrets(&st).await.unwrap()["a"].pin.is_some());
+
+        // Beginnt ein Abruf, ist er für heute vermerkt, auch wenn er nie endet (unbekannte Bank, sonst ginge es ins Netz)
+        sqlx::query("UPDATE bank_connections SET needs_user = 0, last_run = NULL, blz = '0'").execute(&st.pool).await.unwrap();
+        sqlx::query("UPDATE bank_settings SET product_id = 'TEST'").execute(&st.pool).await.unwrap();
+        start(&st, c, Default::default(), false).await.unwrap();
+        assert!(sqlx::query_scalar::<_, Option<i64>>("SELECT last_run FROM bank_connections").fetch_one(&st.pool).await.unwrap().is_some());
+        while current(c).is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

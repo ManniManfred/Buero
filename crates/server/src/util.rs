@@ -54,6 +54,20 @@ pub fn valid_date(date: &str) -> bool {
     date.len() == 10 && date_to_ts(date).is_some()
 }
 
+/// Leser für XML; ein einzelnes `&` im Text ist kein Grund abzubrechen
+pub fn xml_reader(xml: &str) -> quick_xml::Reader<&[u8]> {
+    let mut r = quick_xml::Reader::from_str(xml);
+    r.config_mut().allow_dangling_amp = true;
+    r
+}
+
+/// Verweis im Text (`&amp;`, `&#252;`), den der Leser getrennt vom Text meldet.
+/// Unbekanntes bleibt stehen.
+pub fn xml_ref(r: &quick_xml::events::BytesRef, entity: impl Fn(&str) -> Option<&'static str>) -> String {
+    let raw = format!("&{};", String::from_utf8_lossy(r));
+    quick_xml::escape::unescape_with(&raw, entity).map(|c| c.into_owned()).unwrap_or(raw)
+}
+
 /// Titel aus Dateiname ableiten: Endung entfernen, Unterstriche zu Leerzeichen.
 pub fn title_from_filename(name: &str) -> String {
     let stem = match name.rfind('.') {
