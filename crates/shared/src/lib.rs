@@ -1533,6 +1533,9 @@ pub struct TodoList {
     /// Nur der angemeldete Benutzer sieht sie
     #[serde(default)]
     pub private: bool,
+    /// Gruppe in der Seitenleiste, leer = keine
+    #[serde(default)]
+    pub group: String,
     /// Mindestens eine, in Anzeigereihenfolge
     pub columns: Vec<TodoColumn>,
 }
@@ -1745,6 +1748,9 @@ pub struct TodoListInput {
     /// Nur für den angemeldeten Benutzer sichtbar
     #[serde(default)]
     pub private: Option<bool>,
+    /// Leer = keine Gruppe
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 /// Import aus Microsoft To Do (`GET /api/todo-import`), je angemeldeter Person

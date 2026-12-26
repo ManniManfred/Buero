@@ -141,7 +141,10 @@ impl Kind {
                  UNION ALL SELECT x.todo_id, 'document', d.id, d.title FROM todo_documents x JOIN documents d ON d.id = x.document_id WHERE x.todo_id IN ids \
                  UNION ALL SELECT x.todo_id, 'farm', o.id, trim(o.name || ' ' || o.number) FROM todo_farm x JOIN farm_objects o ON o.id = x.object_id WHERE x.todo_id IN ids"
             }
-            Kind::TodoList => "SELECT id, 'name', NULL, name FROM todo_lists WHERE id IN ids",
+            Kind::TodoList => {
+                "SELECT id, 'name', NULL, name FROM todo_lists WHERE id IN ids \
+                 UNION ALL SELECT id, 'group', NULL, folder FROM todo_lists WHERE id IN ids AND folder <> ''"
+            }
             Kind::User => {
                 "SELECT id, 'name', NULL, name FROM users WHERE id IN ids \
                  UNION ALL SELECT id, 'password', NULL, password_hash FROM users WHERE id IN ids \
