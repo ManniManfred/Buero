@@ -248,7 +248,7 @@ async fn ocr_pdf(path: &Path, opts: &ExtractOptions) -> Result<String> {
     result
 }
 
-async fn ocr_image(path: &Path, lang: &str) -> Result<String> {
+pub(crate) async fn ocr_image(path: &Path, lang: &str) -> Result<String> {
     let out = run(Command::new("tesseract")
         .arg(path)
         .arg("stdout")

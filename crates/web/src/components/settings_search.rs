@@ -51,6 +51,7 @@ const ENTRIES: &[Entry] = &[
     e(Pane::Push, "Benachrichtigungen auf diesem Gerät", "Push Meldung Hinweis Handy App einschalten iPhone Test senden angemeldete Geräte"),
     e(Pane::Push, "Benachrichtigen bei", "Push Anlass Aufnahme neue Dokumente Sicherung Alarm Bewegung Aufgaben fällig zugewiesen Erinnerung"),
     e(Pane::Todos, "Aus Microsoft To Do importieren", "Aufgaben Import übernehmen Todo Outlook Wunderlist Listen umziehen"),
+    e(Pane::Todos, "Aufgaben aus Fotos", "Handschrift Zettel Kamera KI Claude Anthropic Schlüssel API Texterkennung OCR"),
     e(Pane::Shares, "Freigaben", "teilen Link Links verwalten öffentlich"),
     e(Pane::Mail, "E-Mails abrufen", "Mail IMAP Postfach Konto Ordner Posteingang Anhänge Port"),
     e(Pane::Camera, "Kameras (Blink)", "Video Überwachung Bewegung"),

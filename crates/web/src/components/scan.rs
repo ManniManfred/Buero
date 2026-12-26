@@ -143,6 +143,25 @@ function loadImage(src) {
   });
 }
 
+// Foto aufrecht und höchstens max Pixel lang als JPEG-Datei
+export async function scan_shrink(blob, max) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const i = await loadImage(url);
+    const k = Math.min(1, max / Math.max(i.naturalWidth, i.naturalHeight));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(i.naturalWidth * k));
+    c.height = Math.max(1, Math.round(i.naturalHeight * k));
+    const x = c.getContext("2d");
+    x.fillStyle = "white";
+    x.fillRect(0, 0, c.width, c.height);
+    x.drawImage(i, 0, 0, c.width, c.height);
+    return new File([await toBlob(c, 0.85)], "foto.jpg", { type: "image/jpeg" });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 // Bild übernehmen: [url, breite, höhe, 8 Eckkoordinaten (oben links, oben rechts, unten rechts, unten links)]
 export async function scan_prepare(blob) {
   const url = URL.createObjectURL(blob);
@@ -418,6 +437,12 @@ extern "C" {
     fn scan_render(url: &str, corners: &[f64], rot: u32, mode: &str) -> js_sys::Promise;
     fn scan_pdf(pages: &js_sys::Array, name: &str) -> js_sys::Promise;
     fn scan_free(url: &str);
+    fn scan_shrink(blob: &web_sys::Blob, max: u32) -> js_sys::Promise;
+}
+
+/// Foto als JPEG mit höchstens `max` Pixeln Kantenlänge
+pub async fn shrink(file: &web_sys::File, max: u32) -> Result<web_sys::File, String> {
+    call(scan_shrink(file, max)).await?.dyn_into().map_err(|_| "Bild konnte nicht erzeugt werden.".to_string())
 }
 
 async fn call(p: js_sys::Promise) -> Result<JsValue, String> {

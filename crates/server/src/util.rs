@@ -72,6 +72,22 @@ pub fn extension_of(name: &str) -> String {
     }
 }
 
+/// Datei mit Zugangsdaten am Stück ersetzen; nur der Server darf sie lesen
+pub async fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let tmp = path.with_extension("json.tmp");
+    let _ = tokio::fs::remove_file(&tmp).await;
+    let mut o = tokio::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    o.mode(0o600);
+    let mut file = o.open(&tmp).await?;
+    file.write_all(data).await?;
+    file.sync_all().await?;
+    drop(file);
+    tokio::fs::rename(&tmp, path).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

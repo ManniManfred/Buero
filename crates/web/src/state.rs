@@ -139,6 +139,8 @@ pub struct Ctx {
     pub text_view: RwSignal<String>,
     /// Titel für Editoren, wenn das Dokument (noch) nicht in der Liste steht
     pub editor_title: RwSignal<String>,
+    /// „Aufgaben aus Foto“ geöffnet
+    pub todo_photo: RwSignal<bool>,
     /// Dokumentenscanner (Kamera) geöffnet
     pub scan: RwSignal<bool>,
     /// Smartphone: Seitenleiste (Sammlungen, Tags, …) als Menü eingeblendet
@@ -204,6 +206,7 @@ impl Ctx {
             text_doc: RwSignal::new(None),
             text_view: RwSignal::new(String::new()),
             editor_title: RwSignal::new(String::new()),
+            todo_photo: RwSignal::new(false),
             scan: RwSignal::new(false),
             sidebar_open: RwSignal::new(false),
         }

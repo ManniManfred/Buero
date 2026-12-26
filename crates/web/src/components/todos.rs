@@ -215,7 +215,7 @@ fn column_menu(c: Ctx, id: i64, name: String, index: usize, count: usize) {
 // ---------------------------------------------------------------------------
 
 /// `liste/3` bzw. `board/3` -> 3
-fn list_of_tab(tab: &str) -> Option<i64> {
+pub fn list_of_tab(tab: &str) -> Option<i64> {
     tab.split_once('/').and_then(|(_, id)| id.parse().ok())
 }
 
@@ -391,6 +391,8 @@ pub fn TodoView() -> impl IntoView {
                             on:click=move |_| list_menu(c, l.clone())><Icon name="more" /></button>
                     </div>
                 })}
+                <button class="icon todo-photo-open" title="Aufgaben aus Foto" aria-label="Aufgaben aus Foto"
+                    on:click=move |_| c.todo_photo.set(true)><Icon name="camera" /></button>
             </div>
             <TodoSearch />
             {move || {
