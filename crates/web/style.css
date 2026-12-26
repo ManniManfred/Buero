@@ -1289,6 +1289,11 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 .work-span { min-width: 100px; font-variant-numeric: tabular-nums; }
 .work-delete { margin-right: auto; }
 .work-clock select { max-width: 220px; }
+.work-copy { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; }
+.work-copy > .muted { flex-basis: 100%; }
+.work-copy code { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: all; }
+.work-keys details summary { cursor: pointer; }
+.work-keys ol { margin: 6px 0; padding-left: 20px; }
 .dash-card h3.work-projects { margin: 14px 0 6px; }
 .work-project { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 4px; }
 .work-project .grow { min-width: 0; overflow-wrap: anywhere; }

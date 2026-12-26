@@ -2355,6 +2355,33 @@ pub struct WorkStart {
     pub project_id: Option<i64>,
 }
 
+/// Schlüssel zum automatischen Stempeln vom Handy aus
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WorkKey {
+    pub id: i64,
+    #[serde(flatten)]
+    pub data: WorkKeyInput,
+    /// Name des Projekts
+    pub project: Option<String>,
+    pub created_at: i64,
+    pub last_used: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WorkKeyInput {
+    pub name: String,
+    /// Nur in diesem WLAN kommen (`*` = beliebige Zeichen); leer = ohne Prüfung
+    pub wlan: String,
+    pub project_id: Option<i64>,
+}
+
+/// Neuer Schlüssel; der Server zeigt ihn nur dieses eine Mal
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WorkKeyNew {
+    pub token: String,
+}
+
 /// Projekt, dem Arbeitszeiten zugeordnet werden
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Project {

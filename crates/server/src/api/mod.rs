@@ -52,6 +52,7 @@ pub use todos::spawn as todos_spawn;
 pub(crate) mod trash;
 mod uploads;
 mod users;
+mod work_keys;
 mod work_times;
 
 pub fn router(state: AppState) -> Router {
@@ -159,6 +160,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tags/{id}", axum::routing::patch(tags::update).delete(tags::delete))
         .route("/api/persons", get(persons::list))
         .route("/api/projects", get(projects::list))
+        .route("/api/work-keys", get(work_keys::list).post(work_keys::create))
+        .route("/api/work-keys/{id}", axum::routing::delete(work_keys::delete))
         .route("/api/work-times", get(work_times::list).post(work_times::create))
         .route("/api/work-times/{id}", axum::routing::put(work_times::update).delete(work_times::delete))
         .route("/api/work-times/running", get(work_times::running))
@@ -216,6 +219,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/desktop/update", get(desktop::update))
         // Auslöser für Kamera-Aufnahmen (z. B. vom Handy), geprüft über eigenen Schlüssel
         .route("/api/blink/trigger", post(blink::trigger))
+        // Kommen und gehen vom Handy, geprüft über eigenen Schlüssel
+        .route("/api/work-trigger/{action}", post(work_keys::trigger))
         .route("/api/blink/helper/poll", post(blink::helper_poll))
         .route("/api/blink/helper/upload", post(blink::helper_upload))
         .route("/api/blink/helper/error", post(blink::helper_error))

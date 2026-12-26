@@ -94,7 +94,7 @@ pub async fn update(State(st): State<AppState>, Json(i): Json<BlinkSettingsInput
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn new_token(prefix: &str) -> String {
+pub(super) fn new_token(prefix: &str) -> String {
     let mut bytes = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut bytes);
     format!("{prefix}{}", hex::encode(bytes))

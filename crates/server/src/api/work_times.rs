@@ -13,7 +13,7 @@ use axum::response::IntoResponse;
 use axum::{Extension, Json};
 use serde::Deserialize;
 use shared::{format_clock, format_minutes, SignedLink, WorkMonth, WorkPerson, WorkStart, WorkTime, WorkTimeInput, WORK_ALL};
-use sqlx::SqliteConnection;
+use sqlx::{Sqlite, SqliteConnection, Transaction};
 
 use super::farm_io::csv_field;
 use crate::auth::CurrentUser;
@@ -51,7 +51,7 @@ const SELECT: &str = "SELECT w.id, w.user_id, COALESCE(u.name, w.user_name, 'Hau
      FROM work_times w LEFT JOIN users u ON u.id = w.user_id LEFT JOIN projects p ON p.id = w.project_id";
 
 /// Tag und Minute in deutscher Zeit
-fn local_now() -> (String, i64) {
+pub(super) fn local_now() -> (String, i64) {
     let t = now();
     let local = t + berlin_offset(t);
     (fmt_date(local), local.rem_euclid(86_400) / 60)
@@ -136,7 +136,7 @@ pub async fn list(State(st): State<AppState>, Extension(me): Extension<CurrentUs
     Ok(Json(WorkMonth { entries, today: today_sum, week: week_sum, people }))
 }
 
-async fn running_of(conn: &mut SqliteConnection, user: i64) -> AppResult<Option<WorkTime>> {
+pub(super) async fn running_of(conn: &mut SqliteConnection, user: i64) -> AppResult<Option<WorkTime>> {
     let row: Option<Row> = sqlx::query_as(&format!("{SELECT} WHERE w.user_id = ? AND w.end_min IS NULL")).bind(user).fetch_optional(conn).await?;
     Ok(row.map(Into::into))
 }
@@ -169,7 +169,7 @@ fn check(i: &WorkTimeInput) -> AppResult<()> {
 }
 
 /// Zeiten desselben Benutzers dürfen sich nicht überschneiden; eine laufende hat kein Ende
-async fn check_overlap(conn: &mut SqliteConnection, id: Option<i64>, user: i64, i: &WorkTimeInput) -> AppResult<()> {
+pub(super) async fn check_overlap(conn: &mut SqliteConnection, id: Option<i64>, user: i64, i: &WorkTimeInput) -> AppResult<()> {
     const START: &str = "CAST(strftime('%s', date) AS INTEGER) / 60";
     let hit: Option<(String, i64, Option<i64>)> = sqlx::query_as(&format!(
         "SELECT date, start_min, end_min FROM work_times WHERE user_id = ?1 AND id IS NOT ?2 \
@@ -192,7 +192,7 @@ fn german(date: &str) -> String {
 }
 
 /// Prüfen und eintragen; `id`: vorhandene ändern (Benutzer bleibt)
-async fn save(conn: &mut SqliteConnection, id: Option<i64>, user: i64, i: &WorkTimeInput) -> AppResult<i64> {
+pub(super) async fn save(conn: &mut SqliteConnection, id: Option<i64>, user: i64, i: &WorkTimeInput) -> AppResult<i64> {
     check(i)?;
     if let Some(p) = i.project_id {
         let found: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?)").bind(p).fetch_one(&mut *conn).await?;
@@ -202,7 +202,7 @@ async fn save(conn: &mut SqliteConnection, id: Option<i64>, user: i64, i: &WorkT
     }
     check_overlap(conn, id, user, i).await?;
     let sql = if id.is_some() {
-        "UPDATE work_times SET date = ?1, start_min = ?2, end_min = ?3, pause_min = ?4, note = ?5, project_id = ?8 WHERE id = ?6 AND user_id = ?7 RETURNING id"
+        "UPDATE work_times SET date = ?1, start_min = ?2, end_min = ?3, pause_min = ?4, note = ?5, project_id = ?8, left_at = NULL WHERE id = ?6 AND user_id = ?7 RETURNING id"
     } else {
         "INSERT INTO work_times (date, start_min, end_min, pause_min, note, created_at, user_id, project_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id"
     };
@@ -282,6 +282,11 @@ pub async fn stop(State(st): State<AppState>, Extension(me): Extension<CurrentUs
     let Some(w) = running_of(&mut tx, me.id).await? else {
         return Err(AppError::bad_request("Es läuft keine Arbeitszeit"));
     };
+    Ok(Json(finish(&st, tx, w, false).await?))
+}
+
+/// Laufende Zeit jetzt beenden, `false` wie bei [`stop`]; `by_key`: vom Auslöser, siehe `work_keys`
+pub(super) async fn finish(st: &AppState, mut tx: Transaction<'static, Sqlite>, w: WorkTime, by_key: bool) -> AppResult<bool> {
     let (today, minute) = local_now();
     let end = absolute(&today, minute) - absolute(&w.data.date, 0);
     let keep = end != w.data.start;
@@ -292,13 +297,17 @@ pub async fn stop(State(st): State<AppState>, Extension(me): Extension<CurrentUs
     // Eigene Verbindung: der Stand vor dieser Transaktion
     let before = history::take(&st.pool, Kind::WorkTime, &[w.id]).await;
     if keep {
-        save(&mut tx, Some(w.id), me.id, &WorkTimeInput { end: Some(end), ..w.data }).await?;
+        let user = w.data.user_id.unwrap_or_default();
+        save(&mut tx, Some(w.id), user, &WorkTimeInput { end: Some(end), ..w.data }).await?;
+        if by_key {
+            sqlx::query("UPDATE work_times SET left_at = ? WHERE id = ?").bind(now()).bind(w.id).execute(&mut *tx).await?;
+        }
     } else {
         sqlx::query("DELETE FROM work_times WHERE id = ?").bind(w.id).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     before.record(&st.pool).await;
-    Ok(Json(keep))
+    Ok(keep)
 }
 
 fn to_csv(entries: &[WorkTime]) -> String {

@@ -78,7 +78,7 @@ fn download(c: Ctx, user: i64, month: String) {
 
 /// Auswahl des Projekts: offene, dazu das gewählte, falls es abgeschlossen ist. Fehlt, solange es keine Projekte gibt.
 #[component]
-fn ProjectSelect(#[prop(into)] value: Signal<Option<i64>>, on_pick: Callback<Option<i64>>) -> impl IntoView {
+pub fn ProjectSelect(#[prop(into)] value: Signal<Option<i64>>, on_pick: Callback<Option<i64>>) -> impl IntoView {
     let c = ctx();
     let choices = Memo::new(move |_| {
         let v = value.get();
@@ -112,6 +112,7 @@ pub fn WorkTimesView() -> impl IntoView {
     let changed = RwSignal::new(0u32);
     let busy = RwSignal::new(false);
     let show_projects = RwSignal::new(false);
+    let show_keys = RwSignal::new(false);
     // Für das nächste Kommen; Abgeschlossenes und Gelöschtes zählt nicht
     let picked = RwSignal::new(crate::api::load(PROJECT_KEY).and_then(|s| s.parse::<i64>().ok()));
     let next_project = move || picked.get().filter(|id| c.projects.with(|p| p.iter().any(|p| p.id == *id && !p.data.archived)));
@@ -132,7 +133,18 @@ pub fn WorkTimesView() -> impl IntoView {
     });
     // Laufende Dauer nachführen
     let tick = RwSignal::new(0u32);
-    if let Ok(h) = set_interval_with_handle(move || tick.update(|t| *t += 1), std::time::Duration::from_secs(20)) {
+    let on_tick = move || {
+        tick.update(|t| *t += 1);
+        // Vielleicht hat inzwischen das Handy gestempelt
+        spawn_local(async move {
+            let before = c.work.get_untracked();
+            c.load_work().await;
+            if c.work.get_untracked() != before {
+                let _ = changed.try_update(|n| *n += 1);
+            }
+        });
+    };
+    if let Ok(h) = set_interval_with_handle(on_tick, std::time::Duration::from_secs(20)) {
         on_cleanup(move || h.clear());
     }
     // Antworten auf überholte Anfragen verwerfen
@@ -205,10 +217,11 @@ pub fn WorkTimesView() -> impl IntoView {
                 <button class="icon mobile-only" title="Sammlungen und Filter" aria-label="Sammlungen und Filter"
                     on:click=move |_| c.sidebar_open.set(true)><Icon name="menu" /></button>
                 <h2>"Arbeitszeit"</h2>
+                <button class="contract-new" title="Automatisch stempeln" aria-label="Automatisch stempeln" on:click=move |_| show_keys.set(true)><Icon name="lightning" /><span class="btn-text">"Automatik"</span></button>
                 {c.is_admin().then(|| view! {
-                    <button class="contract-new" title="Projekte" aria-label="Projekte" on:click=move |_| show_projects.set(true)><Icon name="folder" /><span class="btn-text">"Projekte"</span></button>
+                    <button title="Projekte" aria-label="Projekte" on:click=move |_| show_projects.set(true)><Icon name="folder" /><span class="btn-text">"Projekte"</span></button>
                 })}
-                <button class:contract-new=!c.is_admin() on:click=new><Icon name="plus" />"Nachtragen"</button>
+                <button on:click=new><Icon name="plus" />"Nachtragen"</button>
             </div>
             <div class="card dash-card work-clock">
                 <div class="grow">
@@ -289,6 +302,7 @@ pub fn WorkTimesView() -> impl IntoView {
                     }
                 }}
             </div>
+            <Show when=move || show_keys.get()><super::work_keys::WorkKeys open=show_keys /></Show>
             <Show when=move || show_projects.get()><Projects open=show_projects changed=changed /></Show>
             {move || editing.get().map(|edit| {
                 // Bei Zeiten anderer steht dabei, wem sie gehören

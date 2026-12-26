@@ -705,11 +705,27 @@ Im Bereich „Arbeitszeit“ (`#/arbeitszeit`) erfasst jeder Benutzer seine eige
   läuft oder beim Bearbeiten. Unter den Einträgen steht die Summe des Monats je Projekt, unter „Projekte“
   die gesamte. Für ein anderes Projekt gehen, es auswählen und wieder kommen. Abgeschlossene Projekte
   stehen nicht mehr zur Auswahl; löschen lassen sich nur Projekte ohne Arbeitszeiten.
+- **Automatisch stempeln**, z. B. beim Betreten eines WLANs, siehe unten.
 - **Exportieren** lädt den gewählten Monat als CSV-Datei für Excel.
 
 Verwalter sehen, ändern und exportieren die Zeiten aller Benutzer; die übrigen nur ihre eigenen. Jede
 Änderung steht unter Einstellungen → Verlauf. Wird ein Benutzer gelöscht, bleiben seine Zeiten unter seinem
 Namen erhalten. Sollstunden, Überstunden und Urlaub rechnet Büro nicht.
+
+**Automatisch stempeln:** Büro selbst kann den Namen des WLANs nicht auslesen, das Handy meldet ihn.
+„Automatik“ erzeugt dafür einen Schlüssel (`bwork_…`), der nur für diesen Benutzer stempeln kann, auf Wunsch
+mit einem Projekt und einem WLAN wie `firma*` (`*` = beliebige Zeichen). Eine Automation auf dem Handy,
+etwa mit MacroDroid (Android) oder Kurzbefehle (iPhone), ruft dann auf:
+
+```bash
+curl -X POST -H "Authorization: Bearer bwork_…" "https://buero.example.com/api/work-trigger/kommen?wlan=firma-gast"
+curl -X POST -H "Authorization: Bearer bwork_…" "https://buero.example.com/api/work-trigger/gehen"
+```
+
+- Das Handy darf jedes WLAN melden: Passt der Name nicht, geschieht nichts. Läuft die Zeit schon, läuft sie weiter.
+- Gehen ist freiwillig. Es beendet nur Zeiten, zu denen derselbe Schlüssel vorher das Kommen gemeldet hat.
+- Kommt das Handy innerhalb von 10 Minuten wieder, läuft die Zeit weiter, als wäre es nie weg gewesen.
+- Sonderzeichen und Leerzeichen im WLAN-Namen müssen in der Adresse kodiert sein (`%20`).
 
 ### Blink-Kameras
 
@@ -1198,6 +1214,8 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `PUT/DELETE` | `/api/persons/{id}/contracts/{vertrag}` · `/api/persons/{id}/accounts/{konto}` | Vertrag bzw. Bankkonto zuordnen, lösen |
 | `GET/POST` | `/api/work-times?month=JJJJ-MM&user=` · `PUT/DELETE /api/work-times/{id}` | Arbeitszeiten eines Monats mit Summen (`user=0`: Hauptanmeldung, `-1`: alle; fremde nur für Verwalter) · eintragen, ändern (immer alle Felder: `{ "date", "start", "end", "pause", "note", "project_id" }`, Uhrzeiten in Minuten ab Mitternacht), löschen |
 | `GET` | `/api/work-times/running` · `POST /api/work-times/start` · `…/stop` | Eigene laufende Zeit · kommen (`{ "project_id" }` oder `null`) · gehen |
+| `GET/POST` | `/api/work-keys` · `DELETE /api/work-keys/{id}` | Eigene Schlüssel zum automatischen Stempeln · erzeugen (`{ "name", "wlan", "project_id" }`), löschen |
+| `POST` | `/api/work-trigger/kommen?wlan=` · `/api/work-trigger/gehen` | Automatisch stempeln (Schlüssel `bwork_…` statt Anmeldung) |
 | `GET/POST` | `/api/projects` · `PUT/DELETE /api/projects/{id}` | Projekte für Arbeitszeiten · anlegen, ändern (`{ "name", "archived" }`), löschen (nur Verwalter; nur ohne Zeiten) |
 | `GET` | `/api/work-times/export/{user}/{JJJJ-MM}` · `POST /api/work-times/export-link/{user}/{JJJJ-MM}` | CSV-Export · 5 Minuten gültiger Link dazu |
 | `GET` | `/api/push` | Benachrichtigungen: öffentlicher Schlüssel (VAPID) und eigene angemeldete Geräte |
