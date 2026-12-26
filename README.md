@@ -157,6 +157,11 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   (z. B. „Mails › Posteingang“, „Mails › Gesendet“); wahlweise landen seine
   Mails direkt in der Sammlung des Postfachs oder in einer beliebigen anderen.
   Büro liest nur: nichts wird verschoben oder als gelesen markiert.
+- **Bankkonten** (FinTS): Kontostände und Umsätze von Volksbank, Sparkasse und
+  anderen deutschen Banken im Bereich „Konten“, mit Suche nach Name, Zweck, IBAN
+  oder Betrag. Nur lesend, nur für Verwalter, siehe [Bankkonten](#bankkonten-fints).
+- **Verträge** mit Partner, Nummer, Betrag, Laufzeit, Kündigungstag und Dokumenten;
+  Buchungen der Bankkonten ordnet Büro ihnen selbst zu, siehe [Verträge](#verträge).
 - **Verknüpfungen**: Dokumente lassen sich als **Unterdokument** einem anderen
   unterordnen (Mail-Anhänge automatisch) oder gegenseitig **verweisen** – in der
   Detailansicht unter „Verknüpfungen“ oder per Drag & Drop eines Dokuments auf
@@ -619,6 +624,49 @@ Minuten und ca. 2–4 GB RAM).
 Im Detailbereich erscheint dann „Bearbeiten“. Gespeichert wird beim Schließen
 des Editors (nach wenigen Sekunden) oder sofort mit dem Speichern-Knopf in
 Euro-Office – jeweils als neue Version.
+
+### Bankkonten (FinTS)
+
+1. **Produkt-ID besorgen**: Banken antworten nur registrierten Programmen. Die
+   [Registrierung bei der Deutschen Kreditwirtschaft](https://www.fints.org/de/hersteller/produktregistrierung)
+   ist kostenlos und kann einige Tage dauern. Die ID unter Einstellungen → Bankkonten eintragen.
+2. **Bank hinzufügen**: nach Name, BLZ oder IBAN suchen und den Anmeldenamen des
+   Online-Bankings eintragen (Volksbank: VR-NetKey oder Alias).
+3. **Abrufen**: PIN eingeben und die Anmeldung in der Banking-App freigeben bzw. die TAN
+   eintippen. Der erste Abruf holt 90 Tage, auf Wunsch mehr, soweit die Bank zurückreicht.
+   Andere TAN-Verfahren lassen sich danach unter „Bearbeiten“ wählen.
+
+**Täglich** ruft Büro nur ab, wenn die PIN gespeichert ist. Verlangt die Bank dabei eine
+Freigabe, ruht der tägliche Abruf bis zum nächsten eigenen Abruf. Lehnt sie die PIN ab,
+vergisst Büro sie, damit Wiederholungen den Zugang nicht sperren.
+
+Überweisungen kann Büro nicht auslösen. PDF-Kontoauszüge und das Postfach der Bank kann es
+nicht abrufen, Flickercodes nicht anzeigen (App-Freigabe, eingetippte TAN und Foto-TAN gehen).
+Anmeldename, PIN und Sitzung liegen unverschlüsselt in `/data/bank.json` (nur für den Server
+lesbar) und gehören nicht zum Backup, die Umsätze in der Datenbank schon. Nach einer
+Wiederherstellung auf einem anderen Server sind die Zugangsdaten neu einzugeben.
+
+### Verträge
+
+Der Bereich „Verträge“ (nur für Verwalter) zeigt je Vertrag Betrag, Kündigungstag, Dokumente,
+zugeordnete Buchungen und deren Summe der letzten 12 Monate, dazu alle laufenden Kosten im Monat.
+Anlegen geht dort, in der Detailansicht eines Dokuments und bei einer Buchung.
+
+Zu **„Kündigen bis“** legt Büro eine Aufgabe an, fällig zwei Wochen vorher (samt Erinnerung wie bei
+anderen Aufgaben). Sie steht in der privaten Liste „Verträge“ dessen, der den Vertrag speichert, damit
+andere Benutzer ihn nicht sehen, und lässt sich in eine andere Liste verschieben. Ein geänderter Tag
+passt sie an; ist sie erledigt, entsteht eine neue. Gelöschte legt Büro für denselben Tag nicht wieder an.
+
+Buchungen kommen auf zwei Wegen zu ihrem Vertrag:
+
+- Die **Vertragsnummer** (ab 5 Zeichen) steht im Verwendungszweck.
+- **Von Hand**: unter Konten die Buchung aufklappen → „Vertrag zuordnen“. Auf Wunsch folgen alle
+  gleichartigen, auch künftige: Büro merkt sich Mandat und Gläubiger-ID, sonst die IBAN, sonst den
+  Namen, wahlweise nur bei gleichem Betrag (z. B. für PayPal oder mehrere Verträge beim selben Anbieter).
+
+Passt eine Buchung zu mehreren Verträgen gleich gut, entscheiden Laufzeit und Betrag; ist es dann
+noch unklar, bleibt sie ohne Vertrag (Filter „Ohne Vertrag“). Von Hand Zugeordnetes ändert Büro nicht.
+Eine Sammelabbuchung für mehrere Verträge lässt sich nicht aufteilen.
 
 ### Blink-Kameras
 
@@ -1097,6 +1145,12 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `POST` | `/api/admin/restore` | Backup einspielen (Archiv als Anfragekörper), danach Neustart |
 | `GET/PATCH` | `/api/onedrive` · `POST/DELETE /api/onedrive/connection` | Sicherung nach OneDrive: Stand und Einstellungen · verbinden, trennen |
 | `GET/POST` | `/api/onedrive/backups` · `POST /api/onedrive/backups/{name}/restore` | Sicherungen auflisten, jetzt sichern · einspielen, danach Neustart |
+| `GET` | `/api/bank` · `/api/bank/transactions?account=&contract=&q=&offset=&limit=` | Bankzugänge, Konten und laufende Abrufe · Umsätze (Beträge in Cent; nur Verwalter) |
+| `POST` | `/api/bank/connections` · `PATCH/DELETE /api/bank/connections/{id}` | Bankzugang anlegen (`{ "blz", "username" }`), ändern, löschen; Banken suchen: `GET /api/bank/banks?q=` |
+| `POST` | `/api/bank/connections/{id}/run` · `…/tan` · `…/cancel` | Umsätze abrufen (`{ "pin", "save_pin", "days" }`) · TAN senden bzw. Freigabe bestätigen (`{ "tan" }`) · abbrechen |
+| `GET/POST` | `/api/contracts` · `PUT/DELETE /api/contracts/{id}` | Verträge samt Dokumenten, Merkmalen und Summen (nur Verwalter) · anlegen, ändern (immer alle Felder), löschen |
+| `PUT/DELETE` | `/api/contracts/{id}/documents/{doc}` · `DELETE /api/contracts/{id}/rules/{rule}` | Dokument verknüpfen, lösen · Merkmal für die Erkennung löschen |
+| `POST` | `/api/bank/transactions/{id}/contract` | Buchung zuordnen: `{ "contract_id", "remember", "same_amount" }` (`null` = keinem Vertrag, `"automatic": true` = der Erkennung überlassen) |
 | `GET` | `/api/push` | Benachrichtigungen: öffentlicher Schlüssel (VAPID) und eigene angemeldete Geräte |
 | `PUT/DELETE` | `/api/push/device` · `POST /api/push/test` | Gerät anmelden bzw. Anlässe ändern, abmelden · Test-Benachrichtigung (`{ "endpoint" }`) |
 

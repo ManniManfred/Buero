@@ -40,6 +40,7 @@ pub async fn features(State(st): State<AppState>) -> Json<Features> {
         tupfer: st.webapps.current("tupfer").is_some(),
         notenleser_sounds: st.config.notenleser_sounds_dir.join("0.wav").is_file(),
         farm: super::farm::enabled(&st).await,
+        bank: super::bank::configured(&st).await,
         webapps: st.webapps.craft_versions(),
     })
 }

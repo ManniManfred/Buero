@@ -617,6 +617,9 @@ pub struct Features {
     /// Landwirtschaft: Schläge und Tiere (Einstellungen → Betrieb)
     #[serde(default)]
     pub farm: bool,
+    /// Mindestens ein Bankzugang ist eingerichtet (Einstellungen → Bankkonten)
+    #[serde(default)]
+    pub bank: bool,
     /// Verfügbare Craft-Editoren (`wordcraft`, `gridcraft`, `deckcraft`) mit ihrer aktuellen
     /// Version; ausgeliefert unter `/webapps/<app>/<version>/`
     #[serde(default)]
@@ -2001,4 +2004,278 @@ pub struct ChangeList {
     pub more: bool,
     /// Alle, die etwas geändert haben
     pub actors: Vec<String>,
+}
+
+/// Bankkonten (FinTS): Zugänge, Konten und Stand laufender Abrufe (nur Verwalter)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BankOverview {
+    /// Produkt-ID der Deutschen Kreditwirtschaft (leer = fehlt noch)
+    pub product_id: String,
+    pub connections: Vec<BankConnection>,
+    pub accounts: Vec<BankAccount>,
+}
+
+/// Zugang zu einer Bank (die PIN wird nie ausgeliefert)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BankConnection {
+    pub id: i64,
+    pub name: String,
+    pub blz: String,
+    /// Leer: Zugangsdaten fehlen (z. B. nach einer Wiederherstellung)
+    pub username: String,
+    pub has_pin: bool,
+    /// Täglich abrufen (nur mit gespeicherter PIN)
+    pub auto: bool,
+    /// Automatischer Abruf ruht, bis jemand selbst abruft
+    pub needs_user: bool,
+    pub last_run: Option<i64>,
+    pub last_success: Option<i64>,
+    pub last_error: Option<String>,
+    /// Neue Buchungen beim letzten Abruf
+    pub last_new: i64,
+    /// TAN-Verfahren, die die Bank erlaubt (bekannt nach der ersten Anmeldung)
+    pub tan_methods: Vec<BankTanMethod>,
+    pub tan_method: String,
+    /// Name des TAN-Geräts, falls das Verfahren einen braucht
+    pub tan_medium: String,
+    /// Laufender Abruf
+    pub run: Option<BankRun>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BankTanMethod {
+    pub id: String,
+    pub name: String,
+    pub needs_medium: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BankRun {
+    /// Was gerade passiert
+    pub phase: String,
+    /// Die Bank wartet auf eine TAN oder Freigabe
+    pub challenge: Option<BankChallenge>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BankChallenge {
+    /// Text der Bank (ohne Formatierung)
+    pub text: String,
+    /// TAN eintippen; sonst Freigabe in der App
+    pub typed: bool,
+    /// Freigabe muss in Büro bestätigt werden, weil die Bank kein selbsttätiges Nachfragen erlaubt
+    pub confirm: bool,
+    /// Bild für die TAN-App als `data:`-Adresse
+    pub image: Option<String>,
+    /// Die vorige TAN wurde abgelehnt
+    pub rejected: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BankAccount {
+    pub id: i64,
+    pub connection_id: i64,
+    pub name: String,
+    pub owner: String,
+    pub iban: String,
+    pub number: String,
+    pub currency: String,
+    /// Beträge in Hundertsteln
+    pub balance: Option<i64>,
+    pub balance_date: Option<String>,
+    pub available: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BankTransaction {
+    pub id: i64,
+    pub account_id: i64,
+    pub date: String,
+    pub value_date: Option<String>,
+    /// In Hundertsteln, negativ = Abbuchung
+    pub amount: i64,
+    pub currency: String,
+    /// Gegenseite
+    pub name: String,
+    pub iban: String,
+    pub purpose: String,
+    pub posting_text: String,
+    pub end_to_end: String,
+    pub mandate: String,
+    pub creditor: String,
+    /// Vorgemerkt, noch nicht gebucht
+    pub pending: bool,
+    #[serde(default)]
+    pub contract_id: Option<i64>,
+    /// Von Hand zugeordnet (ohne Vertrag: gehört zu keinem)
+    #[serde(default)]
+    pub contract_manual: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BankTransactions {
+    pub items: Vec<BankTransaction>,
+    pub total: i64,
+    /// Summe der Eingänge und Ausgänge aller Treffer in Euro (ohne Vorgemerktes)
+    pub income: i64,
+    pub expenses: i64,
+}
+
+/// Bank aus dem Verzeichnis der FinTS-Zugänge
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BankInfo {
+    pub blz: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BankSettingsInput {
+    pub product_id: String,
+}
+
+/// Zugang anlegen (BLZ und Anmeldename nötig) oder ändern (nur Angegebenes)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BankConnectionInput {
+    pub name: Option<String>,
+    pub blz: Option<String>,
+    pub username: Option<String>,
+    pub auto: Option<bool>,
+    /// Gespeicherte PIN löschen
+    pub forget_pin: bool,
+    pub tan_method: Option<String>,
+    pub tan_medium: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BankRunInput {
+    /// Leer: gespeicherte PIN
+    pub pin: Option<String>,
+    pub save_pin: bool,
+    /// Umsätze so vieler Tage zurück; sonst seit dem letzten Abruf (beim ersten Mal 90 Tage)
+    pub days: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BankTanInput {
+    /// Leer bei Freigabe in der App
+    pub tan: String,
+}
+
+/// `-123456` → `-1.234,56`
+pub fn format_amount(cents: i64) -> String {
+    let abs = cents.unsigned_abs();
+    let whole = (abs / 100).to_string();
+    let mut s = String::from(if cents < 0 { "-" } else { "" });
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            s.push('.');
+        }
+        s.push(c);
+    }
+    s.push_str(&format!(",{:02}", abs % 100));
+    s
+}
+
+/// `1.234,56`, `-12,5` oder `80` → Hundertstel ohne Vorzeichen
+pub fn parse_amount(s: &str) -> Option<i64> {
+    let s = s.trim().trim_start_matches(['-', '+']).trim_end_matches('€').trim().replace('.', "");
+    let (whole, frac) = s.split_once(',').unwrap_or((&s, ""));
+    let digits = |x: &str| x.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() || whole.len() > 12 || frac.len() > 2 || !digits(whole) || !digits(frac) {
+        return None;
+    }
+    Some(whole.parse::<i64>().ok()? * 100 + format!("{frac:0<2}").parse::<i64>().ok()?)
+}
+
+/// Vertrag mit Dokumenten und zugeordneten Buchungen (nur Verwalter)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Contract {
+    pub id: i64,
+    #[serde(flatten)]
+    pub data: ContractInput,
+    /// Ohne Dokumente im Papierkorb
+    pub documents: Vec<TodoDocument>,
+    pub rules: Vec<ContractRule>,
+    /// Offene Aufgabe, die an die Kündigung erinnert (evtl. in der privaten Liste eines anderen)
+    pub todo_id: Option<i64>,
+    /// Zugeordnete Buchungen (ohne Vorgemerktes)
+    pub bookings: i64,
+    /// Ihre Summe in Euro in den letzten 12 Monaten
+    pub year_sum: i64,
+    pub last_date: Option<String>,
+    pub last_amount: Option<i64>,
+}
+
+impl Contract {
+    pub fn is_active(&self, today: &str) -> bool {
+        self.data.end_date.as_deref().is_none_or(|d| d >= today)
+    }
+    /// Betrag je Monat, soweit regelmäßig
+    pub fn monthly(&self) -> Option<i64> {
+        let (a, m) = (self.data.amount?, self.data.months);
+        (m > 0).then(|| (a as f64 / m as f64).round() as i64)
+    }
+}
+
+/// Angaben zu einem Vertrag (Anlegen und Ändern: immer alle)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ContractInput {
+    pub name: String,
+    pub partner: String,
+    /// Vertragsnummer; steht sie im Verwendungszweck, gehört die Buchung hierher
+    pub number: String,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    /// Spätester Tag für die Kündigung
+    pub cancel_by: Option<String>,
+    /// Erwarteter Betrag in Hundertsteln (negativ = Ausgabe) …
+    pub amount: Option<i64>,
+    /// … alle so viele Monate (0 = unregelmäßig)
+    pub months: i64,
+    pub note: String,
+}
+
+/// Merkmale, an denen Büro Buchungen erkennt: Alles Ausgefüllte muss passen
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ContractRule {
+    pub id: i64,
+    pub mandate: String,
+    pub creditor: String,
+    pub iban: String,
+    pub name: String,
+    pub amount: Option<i64>,
+}
+
+/// Buchung zuordnen
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AssignInput {
+    /// Leer: gehört zu keinem Vertrag
+    pub contract_id: Option<i64>,
+    /// Zuordnung von Hand aufheben und wieder der Erkennung überlassen
+    pub automatic: bool,
+    /// Gleichartige Buchungen ebenso zuordnen, auch künftige …
+    pub remember: bool,
+    /// … aber nur bei gleichem Betrag
+    pub same_amount: bool,
+}
+
+#[cfg(test)]
+mod bank_tests {
+    #[test]
+    fn parsing() {
+        for (s, v) in [("12,50", Some(1250)), ("-12,5", Some(1250)), ("1.234,56 €", Some(123456)), ("80", Some(8000)), ("a", None), (",5", None), ("1,234", None)] {
+            assert_eq!(super::parse_amount(s), v, "{s}");
+        }
+    }
+
+    #[test]
+    fn amounts() {
+        for (cents, text) in [(0, "0,00"), (-5, "-0,05"), (99999, "999,99"), (-123456, "-1.234,56"), (123456789, "1.234.567,89")] {
+            assert_eq!(super::format_amount(cents), text);
+        }
+    }
 }

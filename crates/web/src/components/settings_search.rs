@@ -53,6 +53,8 @@ const ENTRIES: &[Entry] = &[
     e(Pane::Todos, "Aus Microsoft To Do importieren", "Aufgaben Import übernehmen Todo Outlook Wunderlist Listen umziehen"),
     e(Pane::Shares, "Freigaben", "teilen Link Links verwalten öffentlich"),
     e(Pane::Mail, "E-Mails abrufen", "Mail IMAP Postfach Konto Ordner Posteingang Anhänge Port"),
+    e(Pane::Bank, "Bankkonten", "Bank Konto Volksbank Sparkasse FinTS HBCI Umsätze Kontostand PIN TAN Buchungen Online-Banking"),
+    e(Pane::Bank, "Produkt-ID", "FinTS Registrierung Deutsche Kreditwirtschaft"),
     e(Pane::Camera, "Kameras (Blink)", "Video Überwachung Bewegung"),
     e(Pane::Camera, "Kamera-Helfer", "blinki Raspberry Pi Schlüssel verbinden trennen"),
     e(Pane::Camera, "Aufnahme", "Video Länge Dauer Sekunden Sammlung ablegen Standard-Kamera"),

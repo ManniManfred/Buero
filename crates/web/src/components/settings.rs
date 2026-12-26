@@ -24,6 +24,7 @@ pub enum Pane {
     Todos,
     Shares,
     Mail,
+    Bank,
     Camera,
     Farm,
     Mcp,
@@ -49,7 +50,7 @@ impl Pane {
         }
         v.extend([Pane::Todos, Pane::Shares]);
         if admin {
-            v.extend([Pane::Mail, Pane::Camera, Pane::Farm, Pane::Mcp, Pane::History, Pane::Backup, Pane::Maintenance]);
+            v.extend([Pane::Mail, Pane::Bank, Pane::Camera, Pane::Farm, Pane::Mcp, Pane::History, Pane::Backup, Pane::Maintenance]);
         }
         v.extend([Pane::Search, Pane::About]);
         v
@@ -66,6 +67,7 @@ impl Pane {
             Pane::Todos => "Aufgaben",
             Pane::Shares => "Freigaben",
             Pane::Mail => "E-Mail",
+            Pane::Bank => "Bankkonten",
             Pane::Camera => "Kameras",
             Pane::Farm => "Betrieb",
             Pane::Mcp => "KI-Zugang",
@@ -88,6 +90,7 @@ impl Pane {
             Pane::Todos => "todo",
             Pane::Shares => "link",
             Pane::Mail => "email",
+            Pane::Bank => "bank",
             Pane::Camera => "video",
             Pane::Farm => "sprout",
             Pane::Mcp => "lock",
@@ -175,6 +178,7 @@ pub fn Settings() -> impl IntoView {
                             Pane::Todos => view! { <crate::components::todo_import::TodoImportSection /> }.into_any(),
                             Pane::Shares => view! { <SharesPane /> }.into_any(),
                             Pane::Mail => view! { <crate::components::mail::MailSection /> }.into_any(),
+                            Pane::Bank => view! { <crate::components::bank::BankSection /> }.into_any(),
                             Pane::Camera => view! { <crate::components::blink::BlinkSection /> }.into_any(),
                             Pane::Farm => view! { <crate::components::farm::FarmSection /> }.into_any(),
                             Pane::Mcp => view! { <crate::components::mcp::McpSection /> }.into_any(),

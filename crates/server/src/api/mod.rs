@@ -17,10 +17,12 @@ use crate::rights::Rights;
 use crate::state::AppState;
 
 mod auth;
+mod bank;
 mod blink;
 mod branding;
 pub(crate) mod backup;
 mod collections;
+pub mod contracts;
 pub(crate) mod dashboard;
 pub(crate) mod farm;
 mod farm_hit;
@@ -83,6 +85,20 @@ pub fn router(state: AppState) -> Router {
         .route("/api/blink/key", post(blink::create_key).delete(blink::delete_key))
         .route("/api/blink/helper-key", post(blink::create_helper_key).delete(blink::delete_helper_key))
         .route("/api/blink/record", post(blink::record))
+        .route("/api/bank", get(bank::overview))
+        .route("/api/bank/settings", axum::routing::put(bank::put_settings))
+        .route("/api/bank/banks", get(bank::banks))
+        .route("/api/bank/transactions", get(bank::transactions))
+        .route("/api/bank/connections", post(bank::create))
+        .route("/api/bank/connections/{id}", axum::routing::patch(bank::update).delete(bank::delete))
+        .route("/api/bank/connections/{id}/run", post(bank::run))
+        .route("/api/bank/connections/{id}/tan", post(bank::tan))
+        .route("/api/bank/connections/{id}/cancel", post(bank::cancel))
+        .route("/api/bank/transactions/{id}/contract", post(contracts::assign_booking))
+        .route("/api/contracts", get(contracts::list).post(contracts::create))
+        .route("/api/contracts/{id}", axum::routing::put(contracts::update).delete(contracts::delete))
+        .route("/api/contracts/{id}/rules/{rule}", axum::routing::delete(contracts::delete_rule))
+        .route("/api/contracts/{id}/documents/{doc}", axum::routing::put(contracts::add_document).delete(contracts::remove_document))
         .route("/api/mcp/tokens", get(mcp::list_tokens).post(mcp::create_token))
         .route("/api/mcp/tokens/{id}", axum::routing::patch(mcp::update_token).delete(mcp::delete_token))
         .route("/api/mcp/tokens/{id}/collections", axum::routing::put(mcp::set_token_collections))
