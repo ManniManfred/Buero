@@ -12,6 +12,8 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
+use serde::{Deserialize, Serialize};
+
 use crate::components::scan_store;
 use crate::components::upload::{ask_same_name, finish, pick_files, push_item, upload_one};
 use crate::icons::Icon;
@@ -462,10 +464,15 @@ const FILTERS: [(&str, &str); 4] = [
     ("original", "Original"),
 ];
 
-#[derive(Clone, Debug, PartialEq)]
+/// Seite im Entwurf und im Scanner; gespeichert wird alles, was sich nicht neu berechnen lässt
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Page {
+    #[serde(skip)]
     id: u32,
+    /// Nummer der gesicherten Aufnahme; `None`: (noch) nicht auf dem Gerät
+    key: Option<f64>,
     /// Aufnahme (Object-URL) und ihre Größe
+    #[serde(skip)]
     src: String,
     w: f64,
     h: f64,
@@ -477,7 +484,31 @@ struct Page {
     rot: u32,
     filter: String,
     /// fertige Seite (Object-URL, Breite, Höhe)
+    #[serde(skip)]
     out: Option<(String, f64, f64)>,
+}
+
+/// Angefangener Scan, wie er auf dem Gerät liegt
+#[derive(Default, Serialize, Deserialize)]
+struct Draft {
+    title: String,
+    filter: String,
+    pages: Vec<Page>,
+}
+
+/// Was den Entwurf ausmacht. Seiten, deren Aufnahme noch nicht gesichert ist, folgen später.
+fn draft_info(title: &str, filter: &str, pages: &[Page]) -> String {
+    let pages = pages.iter().filter(|p| p.key.is_some()).cloned().collect();
+    serde_json::to_string(&Draft { title: title.into(), filter: filter.into(), pages }).unwrap_or_default()
+}
+
+/// Seiten des Entwurfs in ihrer Reihenfolge und Aufnahmen, die darin noch fehlen
+/// (Absturz direkt nach dem Auslösen)
+fn draft_parts(info: &str, keys: &[f64]) -> (Draft, Vec<f64>) {
+    let mut d: Draft = serde_json::from_str(info).unwrap_or_default();
+    d.pages.retain(|p| p.key.is_some_and(|k| keys.contains(&k)));
+    let rest = keys.iter().filter(|k| !d.pages.iter().any(|p| p.key == Some(**k))).copied().collect();
+    (d, rest)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -494,11 +525,18 @@ struct Scan {
     filter: RwSignal<String>,
     next_id: RwSignal<u32>,
     busy: RwSignal<u32>,
+    /// Auf dem Gerät ließ sich etwas nicht sichern
+    unsafe_pages: RwSignal<bool>,
 }
 
 impl Scan {
     /// Neues Bild als Seite übernehmen
     async fn add(self, blob: web_sys::Blob) {
+        self.add_stored(blob, None).await;
+    }
+
+    /// `key`: Aufnahme liegt schon auf dem Gerät
+    async fn add_stored(self, blob: web_sys::Blob, key: Option<f64>) {
         match call(scan_prepare(&blob)).await {
             Ok(v) => {
                 let a: js_sys::Array = v.unchecked_into();
@@ -517,6 +555,7 @@ impl Scan {
                 };
                 let page = Page {
                     id,
+                    key,
                     src: src.clone(),
                     w: num(1),
                     h: num(2),
@@ -530,10 +569,66 @@ impl Scan {
                     scan_free(&src);
                     return;
                 }
+                if key.is_none() {
+                    self.store(id, &blob).await;
+                }
                 self.render(id).await;
             }
             Err(e) => self.c.notify(e, true),
         }
+    }
+
+    /// Aufnahme auf dem Gerät sichern
+    async fn store(self, id: u32, blob: &web_sys::Blob) {
+        let Some(key) = scan_store::add_page(self.c, blob).await else {
+            if self.unsafe_pages.try_get_untracked() == Some(false) {
+                self.unsafe_pages.set(true);
+                self.c.notify("Die Seiten lassen sich auf diesem Gerät nicht zwischenspeichern. Bitte den Scanner bis zum Speichern offen lassen.", true);
+            }
+            return;
+        };
+        let known = self.pages.try_update(|ps| ps.iter_mut().find(|p| p.id == id).map(|p| p.key = Some(key)).is_some());
+        // Inzwischen gelöscht
+        if known == Some(false) {
+            scan_store::remove_page(self.c, key);
+        }
+    }
+
+    /// Angefangenen Scan vom Gerät holen; Ergebnis: Anzahl der Seiten
+    async fn restore(self, title: RwSignal<String>) -> usize {
+        let stored = scan_store::load_draft(self.c).await;
+        let (d, rest) = draft_parts(&stored.info, &stored.keys);
+        if stored.keys.is_empty() {
+            return 0;
+        }
+        if !d.pages.is_empty() {
+            title.try_set(d.title);
+            self.filter.try_set(d.filter);
+        }
+        let mut n = 0;
+        for mut p in d.pages {
+            let Some(blob) = scan_store::load_page(self.c, p.key.unwrap_or_default()).await else { continue };
+            let Ok(src) = web_sys::Url::create_object_url_with_blob(&blob) else { continue };
+            let Some(id) = self.next_id.try_update(|n| {
+                *n += 1;
+                *n
+            }) else {
+                scan_free(&src);
+                return n;
+            };
+            (p.id, p.src) = (id, src);
+            // Vor Seiten, die inzwischen schon neu aufgenommen wurden
+            self.pages.try_update(|ps| ps.insert(n.min(ps.len()), p));
+            n += 1;
+            self.render(id).await;
+        }
+        for key in rest {
+            if let Some(blob) = scan_store::load_page(self.c, key).await {
+                self.add_stored(blob, Some(key)).await;
+                n += 1;
+            }
+        }
+        n
     }
 
     /// Seite (neu) berechnen
@@ -586,6 +681,9 @@ impl Scan {
         self.pages.update(|ps| {
             if let Some(i) = ps.iter().position(|p| p.id == id) {
                 let p = ps.remove(i);
+                if let Some(k) = p.key {
+                    scan_store::remove_page(self.c, k);
+                }
                 free_page(&p);
             }
         });
@@ -654,6 +752,7 @@ pub fn Scanner() -> impl IntoView {
         filter: RwSignal::new("dokument".to_string()),
         next_id: RwSignal::new(0),
         busy: RwSignal::new(0),
+        unsafe_pages: RwSignal::new(false),
     };
     let pages = s.pages;
     // Desktop-Client: Scanner (Windows-Scan-Dialog) statt Kamera als Standard
@@ -667,6 +766,28 @@ pub fn Scanner() -> impl IntoView {
     let title = RwSignal::new(default_title());
     let gallery = NodeRef::<leptos::html::Input>::new();
     let camera_app = NodeRef::<leptos::html::Input>::new();
+
+    // Angefangenen Scan fortsetzen; erst danach darf sein Entwurf überschrieben werden
+    let live = RwSignal::new(false);
+    s.busy.update(|b| *b += 1);
+    spawn_local(async move {
+        let n = s.restore(title).await;
+        s.busy.try_update(|b| *b = b.saturating_sub(1));
+        if live.try_set(true).is_some() {
+            return;
+        }
+        if n > 0 {
+            mode.set(Mode::Pages);
+            c.notify(format!("Angefangener Scan mit {} fortgesetzt", if n == 1 { "1 Seite".to_string() } else { format!("{n} Seiten") }), false);
+        }
+    });
+    let info = Memo::new(move |_| title.with(|t| s.filter.with(|f| pages.with(|ps| draft_info(t, f, ps)))));
+    Effect::new(move |_| {
+        let info = info.get();
+        if live.get() && pages.with_untracked(|ps| ps.iter().any(|p| p.key.is_some())) {
+            scan_store::save_draft(c, &info);
+        }
+    });
 
     // Kamera nur in der Aufnahme-Ansicht laufen lassen
     Effect::new(move |_| {
@@ -694,6 +815,7 @@ pub fn Scanner() -> impl IntoView {
     on_cleanup(move || {
         scan_camera_stop();
         pages.try_with_untracked(|ps| ps.iter().for_each(free_page));
+        scan_store::count_draft(c);
     });
 
     let close = move || {
@@ -702,11 +824,30 @@ pub fn Scanner() -> impl IntoView {
             c.scan.set(false);
             return;
         }
-        let what = if n == 1 { "Die gescannte Seite".to_string() } else { format!("Die {n} gescannten Seiten") };
-        crate::dialog::confirm_then(
-            crate::dialog::confirm("Scan verwerfen?", format!("{what} gehen verloren.")).ok("Verwerfen").danger(),
-            move || c.scan.set(false),
-        );
+        let discard = move || {
+            live.set(false);
+            scan_store::clear_draft(c);
+            c.scan.set(false);
+        };
+        if s.unsafe_pages.get_untracked() && pages.with_untracked(|ps| ps.iter().any(|p| p.key.is_none())) {
+            let what = if n == 1 { "Die gescannte Seite geht".to_string() } else { format!("Die {n} gescannten Seiten gehen") };
+            crate::dialog::confirm_then(crate::dialog::confirm("Scan verwerfen?", format!("{what} verloren.")).ok("Verwerfen").danger(), discard);
+            return;
+        }
+        spawn_local(async move {
+            let mut drop = crate::dialog::choice("drop", "Verwerfen", "trash");
+            drop.danger = true;
+            let choices = vec![crate::dialog::choice("later", "Später weitermachen", "clock"), drop];
+            let text = if n == 1 { "Die Seite ist auf diesem Gerät gesichert.".to_string() } else { format!("Die {n} Seiten sind auf diesem Gerät gesichert.") };
+            match crate::dialog::menu("Scan schließen?", choices).text(text).ask().await.as_ref().map(|a| a.value.as_str()) {
+                Some("later") => {
+                    c.kept_hidden.set(false);
+                    c.scan.set(false);
+                }
+                Some("drop") => discard(),
+                _ => {}
+            }
+        });
     };
     crate::nav::guard_back(close);
 
@@ -801,6 +942,7 @@ pub fn Scanner() -> impl IntoView {
             match call(scan_pdf(&arr, &name)).await {
                 Ok(f) => {
                     let file: web_sys::File = f.unchecked_into();
+                    live.try_set(false);
                     match scan_store::keep(c, &file).await {
                         Ok(id) => {
                             c.scan.set(false);
@@ -813,6 +955,7 @@ pub fn Scanner() -> impl IntoView {
                                 let [(name, file, target)] = files;
                                 match upload_one(c, &file, target, false, as_version).await {
                                     Ok(r) => {
+                                        scan_store::clear_draft(c);
                                         finish(c, push_item(c, &name), r, file, target);
                                         c.load_meta();
                                         c.reload();
@@ -821,6 +964,7 @@ pub fn Scanner() -> impl IntoView {
                                     Err(e) => c.notify(format!("Nicht gespeichert, bitte noch einmal versuchen: {e}"), true),
                                 }
                             }
+                            live.try_set(true);
                             saving.try_set(false);
                         }
                     }
@@ -1124,5 +1268,25 @@ fn CropEditor(page: Page, on_done: Callback<Option<[f64; 8]>>) -> impl IntoView 
                 <span class="small muted">"Ecken auf die Blattecken ziehen"</span>
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draft_order_and_missing() {
+        let page = |key, rot| Page { id: 9, key, rot, src: "blob:x".into(), q: [1.5; 8], ..Default::default() };
+        // Neue Reihenfolge, die ungesicherte Seite fehlt noch
+        let info = draft_info("Brief", "grau", &[page(Some(20.0), 1), page(None, 0), page(Some(10.0), 0)]);
+        assert!(!info.contains("blob:"));
+        let (d, rest) = draft_parts(&info, &[10.0, 20.0, 30.0]);
+        assert_eq!((d.title.as_str(), d.filter.as_str()), ("Brief", "grau"));
+        assert_eq!(d.pages.iter().map(|p| (p.key, p.rot)).collect::<Vec<_>>(), [(Some(20.0), 1), (Some(10.0), 0)]);
+        assert_eq!(rest, [30.0]);
+        // Gelöschte Aufnahme und fehlender Entwurf
+        assert_eq!(draft_parts(&info, &[20.0]).0.pages.len(), 1);
+        assert_eq!(draft_parts("", &[10.0]).1, [10.0]);
     }
 }

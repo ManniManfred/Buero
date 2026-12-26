@@ -109,7 +109,9 @@ pub struct Ctx {
     pub uploads: RwSignal<Vec<UploadItem>>,
     /// Scans auf diesem Gerät, die der Server noch nicht hat
     pub kept: RwSignal<Vec<crate::components::scan_store::Kept>>,
-    /// Hinweis darauf weggeklickt
+    /// Seiten eines angefangenen Scans auf diesem Gerät
+    pub scan_draft: RwSignal<usize>,
+    /// Hinweis auf beides weggeklickt
     pub kept_hidden: RwSignal<bool>,
     pub toast: RwSignal<Option<(String, bool)>>,
     pub show_settings: RwSignal<bool>,
@@ -201,6 +203,7 @@ impl Ctx {
             mark_cursor: RwSignal::new(None),
             uploads: RwSignal::new(Vec::new()),
             kept: RwSignal::new(Vec::new()),
+            scan_draft: RwSignal::new(0),
             kept_hidden: RwSignal::new(false),
             toast: RwSignal::new(None),
             show_settings: RwSignal::new(false),

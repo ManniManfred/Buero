@@ -334,7 +334,7 @@ fn set_status(c: Ctx, key: u32, status: &str, msg: &str, doc: Option<i64>) {
 #[component]
 pub fn UploadPanel() -> impl IntoView {
     let c = ctx();
-    let kept = Memo::new(move |_| !c.kept_hidden.get() && c.kept.with(|k| k.iter().any(|k| !k.busy)));
+    let kept = Memo::new(move |_| !c.kept_hidden.get() && (c.scan_draft.get() > 0 || c.kept.with(|k| k.iter().any(|k| !k.busy))));
     view! {
         <Show when=move || kept.get() || c.uploads.with(|u| !u.is_empty())>
             <div class="uploads card">

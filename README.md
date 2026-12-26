@@ -65,7 +65,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   (danach OCR wie bei jedem Scan). Läuft komplett im Browser, braucht HTTPS; ohne
   Kamerazugriff geht es über die Kamera-App oder Bilder aus der Galerie. Schlägt das Hochladen fehl, geht nichts verloren:
   Die PDF liegt auf dem Gerät, bis der Server sie hat, und wird von selbst nachgeholt, auch nach einem Neustart. Bis dahin
-  lässt sie sich auch als Datei speichern. Sie bleibt beim Abmelden liegen und erscheint nur bei dem Benutzer, der sie gescannt hat.
+  lässt sie sich auch als Datei speichern. Auch ein angefangener Scan ist ab der ersten Aufnahme gesichert und lässt sich
+  später fortsetzen, samt Zuschnitt, Reihenfolge und Titel. Beides bleibt beim Abmelden liegen und erscheint nur bei dem Benutzer, der gescannt hat.
 - **Texterkennung** im Hintergrund:
   - PDF mit Textebene (`pdftotext`), gescannte PDFs und Bilder per **OCR**
     (Tesseract, Deutsch + Englisch)

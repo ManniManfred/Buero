@@ -5,6 +5,9 @@
 //! PDF auf dem Gerät (IndexedDB), bis der Server sie hat, und wird bei Fehlern von selbst
 //! nachgereicht, auch nach einem Neustart. Kommt nur die Antwort nicht an, erkennt der Server
 //! den gleichen Inhalt wieder; doppelte Dokumente entstehen nicht.
+//!
+//! Auch der angefangene Scan (Entwurf, höchstens einer je Benutzer) liegt hier: jede Aufnahme
+//! sofort, dazu Zuschnitt, Reihenfolge und Titel. Er verschwindet, sobald die PDF gesichert ist.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -18,36 +21,51 @@ use crate::icons::Icon;
 use crate::state::{ctx, Ctx};
 
 #[wasm_bindgen(inline_js = r#"
-// Zwei Ablagen: „scans“ mit den Angaben, „data“ mit dem Inhalt, damit die Liste nicht alles liest
+// „scans“ und „data“: fertige PDFs, Angaben und Inhalt getrennt, damit die Liste nicht alles liest.
+// „drafts“ und „pages“: angefangener Scan je Besitzer und seine Aufnahmen unter [Besitzer, Nummer].
+const ALL = ["scans", "data", "drafts", "pages"];
 function open() {
   return new Promise((resolve, reject) => {
-    const r = indexedDB.open("buero-scans", 1);
+    const r = indexedDB.open("buero-scans", 2);
     r.onupgradeneeded = () => {
-      r.result.createObjectStore("scans", { keyPath: "id", autoIncrement: true });
-      r.result.createObjectStore("data");
+      const has = r.result.objectStoreNames;
+      for (const name of ALL) {
+        if (!has.contains(name)) r.result.createObjectStore(name, name === "scans" ? { keyPath: "id", autoIncrement: true } : undefined);
+      }
     };
     r.onsuccess = () => resolve(r.result);
     r.onerror = () => reject(r.error);
     r.onblocked = () => reject(new Error("Gerätespeicher ist belegt"));
   });
 }
-async function run(mode, work) {
+// Nacheinander, damit ein späterer Schritt nie vor einem früheren ankommt
+let last = Promise.resolve();
+function run(mode, work) {
+  const next = last.then(() => step(mode, work));
+  last = next.catch(() => {});
+  return next;
+}
+async function step(mode, work) {
   const db = await open();
   try {
     return await new Promise((resolve, reject) => {
-      const t = db.transaction(["scans", "data"], mode, { durability: "strict" });
+      const t = db.transaction(ALL, mode, { durability: "strict" });
       let out;
       t.oncomplete = () => resolve(out);
       t.onerror = t.onabort = () => reject(t.error || new Error("Gerätespeicher nicht verfügbar"));
-      work(t.objectStore("scans"), t.objectStore("data"), (v) => { out = v; });
+      work(t.objectStore("scans"), t.objectStore("data"), (v) => { out = v; }, t.objectStore("drafts"), t.objectStore("pages"));
     });
   } finally {
     db.close();
   }
 }
+const pagesOf = (owner) => IDBKeyRange.bound([owner, 0], [owner, Infinity]);
+// Fertige PDF; in einem Zug damit verschwindet der Entwurf
 export async function store_add(owner, info, file) {
   const data = await file.arrayBuffer();
-  return run("readwrite", (scans, files, done) => {
+  return run("readwrite", (scans, files, done, drafts, pages) => {
+    drafts.delete(owner);
+    pages.delete(pagesOf(owner));
     scans.add({ owner, info }).onsuccess = (e) => { files.put(data, e.target.result); done(e.target.result); };
   });
 }
@@ -64,6 +82,35 @@ export async function store_file(id, name) {
 }
 export function store_remove(id) {
   return run("readwrite", (scans, files) => { scans.delete(id); files.delete(id); });
+}
+// Entwurf als JSON { info, keys }; keys: alle gesicherten Aufnahmen, die älteste zuerst
+export async function draft_load(owner) {
+  const out = { info: "", keys: [] };
+  await run("readonly", (_s, _d, _done, drafts, pages) => {
+    drafts.get(owner).onsuccess = (e) => { out.info = e.target.result || ""; };
+    pages.getAllKeys(pagesOf(owner)).onsuccess = (e) => { out.keys = e.target.result.map((k) => k[1]); };
+  });
+  return JSON.stringify(out);
+}
+export function draft_save(owner, info) {
+  return run("readwrite", (_s, _d, _done, drafts) => { drafts.put(info, owner); });
+}
+export function draft_clear(owner) {
+  return run("readwrite", (_s, _d, _done, drafts, pages) => { drafts.delete(owner); pages.delete(pagesOf(owner)); });
+}
+let lastKey = 0;
+export async function draft_add_page(owner, blob) {
+  const key = lastKey = Math.max(Date.now(), lastKey + 1);
+  const data = await blob.arrayBuffer();
+  await run("readwrite", (_s, _d, _done, _drafts, pages) => { pages.put({ type: blob.type, data }, [owner, key]); });
+  return key;
+}
+export async function draft_page(owner, key) {
+  const p = await run("readonly", (_s, _d, done, _drafts, pages) => { pages.get([owner, key]).onsuccess = (e) => done(e.target.result); });
+  return p ? new Blob([p.data], { type: p.type }) : null;
+}
+export function draft_remove_page(owner, key) {
+  return run("readwrite", (_s, _d, _done, _drafts, pages) => { pages.delete([owner, key]); });
 }
 // Browser bitten, die Daten nicht bei Platzmangel zu löschen
 export function store_persist() {
@@ -84,6 +131,12 @@ extern "C" {
     fn store_file(id: u32, name: &str) -> js_sys::Promise;
     fn store_remove(id: u32) -> js_sys::Promise;
     fn store_persist();
+    fn draft_load(owner: &str) -> js_sys::Promise;
+    fn draft_save(owner: &str, info: &str) -> js_sys::Promise;
+    fn draft_clear(owner: &str) -> js_sys::Promise;
+    fn draft_add_page(owner: &str, blob: &web_sys::Blob) -> js_sys::Promise;
+    fn draft_page(owner: &str, key: f64) -> js_sys::Promise;
+    fn draft_remove_page(owner: &str, key: f64) -> js_sys::Promise;
     fn store_save_as(file: &web_sys::File);
 }
 
@@ -127,6 +180,52 @@ impl Kept {
 /// Je Server und Benutzer: Andere auf demselben Gerät sehen die Scans nicht
 fn owner(c: Ctx) -> String {
     format!("{}#{}", c.api.base.get_untracked(), c.me.with_untracked(|m| m.user_id))
+}
+
+/// Entwurf, wie er auf dem Gerät liegt; `info` schreibt und liest der Scanner
+#[derive(Default, Deserialize)]
+pub struct Draft {
+    pub info: String,
+    pub keys: Vec<f64>,
+}
+
+pub async fn load_draft(c: Ctx) -> Draft {
+    let v = JsFuture::from(draft_load(&owner(c))).await.ok().and_then(|v| v.as_string());
+    v.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+pub async fn load_page(c: Ctx, key: f64) -> Option<web_sys::Blob> {
+    JsFuture::from(draft_page(&owner(c), key)).await.ok()?.dyn_into().ok()
+}
+
+/// Aufnahme sichern; Ergebnis: ihre Nummer, `None` ohne Gerätespeicher
+pub async fn add_page(c: Ctx, blob: &web_sys::Blob) -> Option<f64> {
+    JsFuture::from(draft_add_page(&owner(c), blob)).await.ok()?.as_f64()
+}
+
+/// Im Hintergrund, Fehler fallen beim Sichern der nächsten Aufnahme auf
+fn quietly(p: js_sys::Promise) {
+    spawn_local(async move {
+        let _ = JsFuture::from(p).await;
+    });
+}
+
+pub fn remove_page(c: Ctx, key: f64) {
+    quietly(draft_remove_page(&owner(c), key));
+}
+
+pub fn save_draft(c: Ctx, info: &str) {
+    quietly(draft_save(&owner(c), info));
+}
+
+pub fn clear_draft(c: Ctx) {
+    quietly(draft_clear(&owner(c)));
+    c.scan_draft.set(0);
+}
+
+/// Seiten des angefangenen Scans zählen, für den Hinweis im Upload-Fenster
+pub fn count_draft(c: Ctx) {
+    spawn_local(async move { c.scan_draft.set(load_draft(c).await.keys.len()) });
 }
 
 fn change(c: Ctx, id: u32, f: impl FnOnce(&mut Kept)) {
@@ -228,6 +327,7 @@ async fn send_due(c: Ctx) {
 /// Liegengebliebenes nachreichen: beim Start, in Abständen und sobald wieder Netz da ist
 pub fn start(c: Ctx) {
     c.kept.set(Vec::new());
+    count_draft(c);
     let tick = move || spawn_local(send_due(c));
     let again = move || {
         c.kept.update(|v| v.iter_mut().for_each(|k| (k.next, k.tries) = (0.0, 0)));
@@ -283,7 +383,24 @@ pub fn KeptScans() -> impl IntoView {
             },
         );
     };
+    let discard_draft = move || {
+        dialog::confirm_then(
+            dialog::confirm("Scan verwerfen?", "Die aufgenommenen Seiten gehen verloren.").ok("Verwerfen").danger(),
+            move || clear_draft(c),
+        );
+    };
     view! {
+        <Show when=move || { c.scan_draft.get() > 0 }>
+            <li class="up-kept up-draft">
+                <span class="ellipsis grow">"Angefangener Scan"</span>
+                <button class="small" on:click=move |_| c.scan.set(true)>"Weiter"</button>
+                <button class="icon danger" title="Verwerfen" aria-label="Verwerfen" on:click=move |_| discard_draft()><Icon name="trash" /></button>
+                <span class="small up-kept-note muted">{move || match c.scan_draft.get() {
+                    1 => "1 Seite auf diesem Gerät gesichert.".to_string(),
+                    n => format!("{n} Seiten auf diesem Gerät gesichert."),
+                }}</span>
+            </li>
+        </Show>
         <For each=move || c.kept.get().into_iter().filter(|k| !k.busy) key=|k| (k.id, k.error.clone()) let:k>
             {
                 let id = k.id;
