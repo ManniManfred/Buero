@@ -41,6 +41,7 @@ mod push;
 mod shares;
 mod sync;
 mod tags;
+mod todo_import;
 mod todos;
 pub use todos::spawn as todos_spawn;
 pub(crate) mod trash;
@@ -136,6 +137,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/todos/{id}", axum::routing::patch(todos::update).delete(todos::delete))
         .route("/api/todos/{id}/history", get(history::todo))
         .route("/api/todos/{id}/move", post(todos::move_to))
+        .route("/api/todo-import", get(todo_import::status).post(todo_import::start).delete(todo_import::cancel))
+        .route("/api/todo-import/run", post(todo_import::run))
         .route("/api/todo-lists", post(todos::create_list))
         .route("/api/todo-lists/{id}", axum::routing::patch(todos::update_list).delete(todos::delete_list))
         .route("/api/todo-lists/{id}/columns", post(todos::create_column))

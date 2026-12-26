@@ -875,7 +875,9 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 .onedrive-help ol { margin: 6px 0; padding-left: 20px; line-height: 1.6; }
 .onedrive-crypt { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .onedrive-password { display: flex; flex-direction: column; gap: 8px; }
-.onedrive-list { flex-shrink: 0; }
+.onedrive-list, .todo-import { flex-shrink: 0; }
+.todo-import { max-height: none; }
+.todo-import .check { display: flex; align-items: center; gap: 8px; }
 .onedrive-code code { font-size: 22px; letter-spacing: .08em; user-select: all; }
 .mail-folders-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .mail-folders { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow: auto; }

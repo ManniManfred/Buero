@@ -1747,6 +1747,61 @@ pub struct TodoListInput {
     pub private: Option<bool>,
 }
 
+/// Import aus Microsoft To Do (`GET /api/todo-import`), je angemeldeter Person
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TodoImport {
+    /// Anwendungs-ID eingetragen (dieselbe wie für die Sicherung nach OneDrive)
+    pub ready: bool,
+    pub business: bool,
+    /// Laufende Anmeldung
+    pub login: Option<OneDriveLogin>,
+    /// Aufgaben werden gerade geholt: aktueller Schritt
+    pub phase: String,
+    pub error: String,
+    /// Geholt und bereit zur Auswahl
+    pub lists: Option<Vec<TodoImportList>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TodoImportList {
+    pub id: String,
+    pub name: String,
+    /// Offene und erledigte Aufgaben, die noch nicht importiert sind
+    pub open: i64,
+    pub done: i64,
+    pub known: i64,
+}
+
+/// Anmeldung beginnen (`POST /api/todo-import`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TodoImportStart {
+    /// Firmen-/Schulkonto statt privatem Microsoft-Konto
+    pub business: bool,
+}
+
+/// Ausgewähltes übernehmen (`POST /api/todo-import/run`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TodoImportInput {
+    pub lists: Vec<String>,
+    /// Auch erledigte Aufgaben
+    #[serde(default)]
+    pub done: bool,
+    /// In private Listen
+    #[serde(default)]
+    pub private: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TodoImportResult {
+    pub todos: i64,
+    /// Neu angelegte Listen
+    pub lists: i64,
+    /// Wiederholung nur annähernd übernommen (steht in der Notiz)
+    pub adjusted: i64,
+    /// Aufgaben mit Anhängen, die in Microsoft To Do bleiben (steht in der Notiz)
+    pub attachments: i64,
+}
+
 /// Spalte anlegen (`POST /api/todo-lists/{id}/columns`) oder ändern (`PATCH /api/todo-columns/{id}`)
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TodoColumnInput {

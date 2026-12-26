@@ -21,6 +21,7 @@ pub enum Pane {
     Sync,
     Offline,
     Push,
+    Todos,
     Shares,
     Mail,
     Camera,
@@ -46,7 +47,7 @@ impl Pane {
             v.push(Pane::Offline);
             v.push(Pane::Push);
         }
-        v.push(Pane::Shares);
+        v.extend([Pane::Todos, Pane::Shares]);
         if admin {
             v.extend([Pane::Mail, Pane::Camera, Pane::Farm, Pane::Mcp, Pane::History, Pane::Backup, Pane::Maintenance]);
         }
@@ -62,6 +63,7 @@ impl Pane {
             Pane::Sync => "Sync-Ordner",
             Pane::Offline => "Offline",
             Pane::Push => "Benachrichtigungen",
+            Pane::Todos => "Aufgaben",
             Pane::Shares => "Freigaben",
             Pane::Mail => "E-Mail",
             Pane::Camera => "Kameras",
@@ -83,6 +85,7 @@ impl Pane {
             Pane::Sync => "folder",
             Pane::Offline => "cloud-download",
             Pane::Push => "bell",
+            Pane::Todos => "todo",
             Pane::Shares => "link",
             Pane::Mail => "email",
             Pane::Camera => "video",
@@ -169,6 +172,7 @@ pub fn Settings() -> impl IntoView {
                             Pane::Sync => view! { <crate::components::drive::DriveSection /> }.into_any(),
                             Pane::Offline => view! { <crate::offline::OfflineSection /> }.into_any(),
                             Pane::Push => view! { <crate::push::PushSection /> }.into_any(),
+                            Pane::Todos => view! { <crate::components::todo_import::TodoImportSection /> }.into_any(),
                             Pane::Shares => view! { <SharesPane /> }.into_any(),
                             Pane::Mail => view! { <crate::components::mail::MailSection /> }.into_any(),
                             Pane::Camera => view! { <crate::components::blink::BlinkSection /> }.into_any(),

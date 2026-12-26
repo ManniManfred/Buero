@@ -68,7 +68,7 @@ const MIN_PASSWORD: usize = 10;
 const MAX_PACK: u64 = 4 * 1024 * 1024 * 1024;
 /// So lange kommen nur Ergänzungen dazu, dann ein neues Komplettarchiv
 const ROUND_DAYS: i64 = 30;
-const ATTEMPTS: u32 = 6;
+pub(crate) const ATTEMPTS: u32 = 6;
 /// Archive ohne Verzeichnis erst nach dieser Zeit löschen: Sie könnten zu einer
 /// noch laufenden Sicherung einer anderen Installation gehören
 const ORPHAN_AGE: i64 = 2 * 86400;
@@ -285,8 +285,8 @@ pub async fn configure(st: &AppState, i: OneDriveSettingsInput) -> Result<()> {
 // ---------------------------------------------------------------------------
 // Anmeldung (OAuth 2.0 Device Authorization Grant)
 
-fn token_url(st: &AppState, s: &Settings, what: &str) -> String {
-    let tenant = if s.business { "organizations" } else { "consumers" };
+pub(crate) fn token_url(st: &AppState, business: bool, what: &str) -> String {
+    let tenant = if business { "organizations" } else { "consumers" };
     format!("{}/{tenant}/oauth2/v2.0/{what}", st.config.onedrive_login_url)
 }
 
@@ -300,7 +300,7 @@ fn scope(s: &Settings) -> &'static str {
     }
 }
 
-async fn post_form(st: &AppState, url: &str, form: &[(&str, &str)]) -> Result<(bool, Value)> {
+pub(crate) async fn post_form(st: &AppState, url: &str, form: &[(&str, &str)]) -> Result<(bool, Value)> {
     let r = st.http.post(url).timeout(Duration::from_secs(60)).form(form).send().await.map_err(net_error)?;
     let ok = r.status().is_success();
     let v = r.json().await.context("Unerwartete Antwort der Microsoft-Anmeldung")?;
@@ -320,24 +320,17 @@ pub async fn connect(st: &AppState) -> Result<OneDriveLogin> {
     if s.client_id.is_empty() {
         bail!("Bitte zuerst die Anwendungs-ID eintragen");
     }
-    let (ok, v) = post_form(st, &token_url(st, &s, "devicecode"), &[("client_id", &s.client_id), ("scope", scope(&s))]).await?;
-    if !ok {
-        bail!("Microsoft lehnt die Anmeldung ab: {}", login_message(&v));
-    }
-    let text = |k: &str| v[k].as_str().map(str::to_string).with_context(|| format!("Antwort der Anmeldung ohne {k}"));
-    let device_code = text("device_code")?;
-    let expires_at = now() + v["expires_in"].as_i64().unwrap_or(900);
-    let login = OneDriveLogin { code: text("user_code")?, url: text("verification_uri")?, expires_at };
+    let device = Device::request(st, &s.client_id, s.business, scope(&s)).await?;
+    let login = device.login.clone();
     let id = LOGIN_ID.fetch_add(1, Ordering::Relaxed);
     live(|l| {
         l.login = Some((id, login.clone()));
         l.login_error.clear();
     });
-    let interval = v["interval"].as_u64().unwrap_or(5).max(1);
     let st = st.clone();
     tokio::spawn(async move {
         let res = tokio::select! {
-            r = wait_for_login(&st, &s, id, &device_code, interval, expires_at) => r,
+            r = wait_for_login(&st, &s, id, device) => r,
             _ = st.restart.cancelled() => Ok(()),
         };
         live(|l| {
@@ -350,47 +343,82 @@ pub async fn connect(st: &AppState) -> Result<OneDriveLogin> {
     Ok(login)
 }
 
-async fn wait_for_login(st: &AppState, s: &Settings, id: u64, device_code: &str, mut interval: u64, expires_at: i64) -> Result<()> {
-    let current = || live(|l| l.login.as_ref().is_some_and(|(i, _)| *i == id));
-    loop {
-        tokio::time::sleep(Duration::from_secs(interval)).await;
-        if !current() {
-            return Ok(());
+async fn wait_for_login(st: &AppState, s: &Settings, id: u64, device: Device) -> Result<()> {
+    let Some(v) = device.wait(st, || live(|l| l.login.as_ref().is_some_and(|(i, _)| *i == id))).await? else { return Ok(()) };
+    let refresh = v["refresh_token"].as_str().context("Microsoft hat keinen dauerhaften Zugang erteilt")?.to_string();
+    update(st, |x| {
+        // Inzwischen andere Anwendung eingetragen: Zugang passt nicht mehr
+        if x.client_id == s.client_id && x.business == s.business {
+            x.refresh_token = refresh;
+            x.last_error.clear();
+            x.error_since = None;
+            x.last_attempt = None;
         }
-        if now() > expires_at {
-            bail!("Der Code ist abgelaufen – bitte erneut verbinden");
+    })
+    .await?;
+    tracing::info!("OneDrive verbunden");
+    Ok(())
+}
+
+/// Eingetragene App-Registrierung: Anwendungs-ID (leer = keine) und ob Firmenkonto
+pub(crate) async fn registration(st: &AppState) -> Result<(String, bool)> {
+    let s = load(st).await?;
+    Ok((s.client_id, s.business))
+}
+
+/// Laufende Anmeldung mit einem Code, der bei Microsoft einzugeben ist
+pub(crate) struct Device {
+    pub login: OneDriveLogin,
+    client_id: String,
+    business: bool,
+    code: String,
+    interval: u64,
+}
+
+impl Device {
+    pub async fn request(st: &AppState, client_id: &str, business: bool, scope: &str) -> Result<Device> {
+        let (ok, v) = post_form(st, &token_url(st, business, "devicecode"), &[("client_id", client_id), ("scope", scope)]).await?;
+        if !ok {
+            bail!("Microsoft lehnt die Anmeldung ab: {}", login_message(&v));
         }
-        let form = [
-            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-            ("client_id", s.client_id.as_str()),
-            ("device_code", device_code),
-        ];
-        // Kurze Netzstörung: beim nächsten Mal weiter
-        let Ok((ok, v)) = post_form(st, &token_url(st, s, "token"), &form).await else { continue };
-        if ok {
-            let refresh = v["refresh_token"].as_str().context("Microsoft hat keinen dauerhaften Zugang erteilt")?.to_string();
+        let text = |k: &str| v[k].as_str().map(str::to_string).with_context(|| format!("Antwort der Anmeldung ohne {k}"));
+        let expires_at = now() + v["expires_in"].as_i64().unwrap_or(900);
+        Ok(Device {
+            login: OneDriveLogin { code: text("user_code")?, url: text("verification_uri")?, expires_at },
+            client_id: client_id.into(),
+            business,
+            code: text("device_code")?,
+            interval: v["interval"].as_u64().unwrap_or(5).max(1),
+        })
+    }
+
+    /// Auf die Bestätigung warten; `None`, sobald `current` nicht mehr gilt
+    pub async fn wait(mut self, st: &AppState, current: impl Fn() -> bool) -> Result<Option<Value>> {
+        loop {
+            tokio::time::sleep(Duration::from_secs(self.interval)).await;
             if !current() {
-                return Ok(());
+                return Ok(None);
             }
-            update(st, |x| {
-                // Inzwischen andere Anwendung eingetragen: Zugang passt nicht mehr
-                if x.client_id == s.client_id && x.business == s.business {
-                    x.refresh_token = refresh;
-                    x.last_error.clear();
-                    x.error_since = None;
-                    x.last_attempt = None;
-                }
-            })
-            .await?;
-            tracing::info!("OneDrive verbunden");
-            return Ok(());
-        }
-        match v["error"].as_str().unwrap_or("") {
-            "authorization_pending" => {}
-            "slow_down" => interval += 5,
-            "authorization_declined" | "access_denied" => bail!("Der Zugriff wurde abgelehnt"),
-            "expired_token" => bail!("Der Code ist abgelaufen – bitte erneut verbinden"),
-            _ => bail!("Anmeldung fehlgeschlagen: {}", login_message(&v)),
+            if now() > self.login.expires_at {
+                bail!("Der Code ist abgelaufen – bitte erneut verbinden");
+            }
+            let form = [
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("client_id", self.client_id.as_str()),
+                ("device_code", self.code.as_str()),
+            ];
+            // Kurze Netzstörung: beim nächsten Mal weiter
+            let Ok((ok, v)) = post_form(st, &token_url(st, self.business, "token"), &form).await else { continue };
+            if ok {
+                return Ok(current().then_some(v));
+            }
+            match v["error"].as_str().unwrap_or("") {
+                "authorization_pending" => {}
+                "slow_down" => self.interval += 5,
+                "authorization_declined" | "access_denied" => bail!("Der Zugriff wurde abgelehnt"),
+                "expired_token" => bail!("Der Code ist abgelaufen – bitte erneut verbinden"),
+                _ => bail!("Anmeldung fehlgeschlagen: {}", login_message(&v)),
+            }
         }
     }
 }
@@ -414,7 +442,7 @@ pub async fn disconnect(st: &AppState) -> Result<()> {
 // Microsoft Graph
 
 /// Ohne Adresse: Upload-Adressen enthalten einen Zugang und gehören nicht in Meldungen
-fn net_error(e: reqwest::Error) -> anyhow::Error {
+pub(crate) fn net_error(e: reqwest::Error) -> anyhow::Error {
     anyhow::Error::from(e.without_url()).context("Microsoft ist nicht erreichbar")
 }
 
@@ -460,7 +488,7 @@ impl Graph {
             ("refresh_token", s.refresh_token.as_str()),
             ("scope", scope(&s)),
         ];
-        let url = token_url(&self.st, &s, "token");
+        let url = token_url(&self.st, s.business, "token");
         let mut n = 0;
         let v = loop {
             match post_form(&self.st, &url, &form).await {
@@ -761,11 +789,11 @@ fn bytes_of(v: Vec<u8>) -> axum::body::Bytes {
     v.into()
 }
 
-fn retryable(s: StatusCode) -> bool {
+pub(crate) fn retryable(s: StatusCode) -> bool {
     s == StatusCode::TOO_MANY_REQUESTS || s == StatusCode::REQUEST_TIMEOUT || (s.is_server_error() && s != StatusCode::INSUFFICIENT_STORAGE)
 }
 
-fn backoff(attempt: u32, r: Option<&Response>) -> Duration {
+pub(crate) fn backoff(attempt: u32, r: Option<&Response>) -> Duration {
     let asked = r.and_then(|r| r.headers().get(header::RETRY_AFTER)?.to_str().ok()?.parse::<u64>().ok());
     Duration::from_secs(asked.unwrap_or(1 << attempt.min(6)).min(300))
 }
@@ -782,7 +810,7 @@ async fn graph_error(r: Response) -> anyhow::Error {
 }
 
 /// `2026-12-24T03:00:00Z` (auch mit Sekundenbruchteilen) → Unix-Zeit
-fn parse_time(s: &str) -> Option<i64> {
+pub(crate) fn parse_time(s: &str) -> Option<i64> {
     let day = crate::util::date_to_ts(s.get(..10)?)?;
     let part = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
     Some(day + part(11..13)? * 3600 + part(14..16)? * 60 + part(17..19)?)

@@ -16,7 +16,10 @@ use crate::util::{format_size, format_ts};
 const REGISTER_URL: &str = "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade";
 const DISMISSED_KEY: &str = "buero.onedrive_dismissed";
 
-fn link(url: String, text: String) -> impl IntoView {
+/// Form einer Anwendungs-ID
+pub const ID_FORM: &str = "00000000-0000-0000-0000-000000000000";
+
+pub fn link(url: String, text: String) -> impl IntoView {
     let u = url.clone();
     view! { <a href=url on:click=move |ev| { ev.prevent_default(); crate::api::open_external(&u); }>{text}</a> }
 }
@@ -27,6 +30,22 @@ fn part<T: Default + PartialEq + Send + Sync + 'static>(
     f: impl Fn(&OneDriveStatus) -> T + Send + Sync + 'static,
 ) -> Memo<T> {
     Memo::new(move |_| status.with(|s| s.as_ref().map(&f).unwrap_or_default()))
+}
+
+/// Anleitung zur App-Registrierung (Sicherung und Aufgaben-Import)
+#[component]
+pub fn RegisterHelp(open: bool) -> impl IntoView {
+    view! {
+        <details class="onedrive-help" open=open>
+            <summary>"Einmalige Vorbereitung bei Microsoft"</summary>
+            <ol class="small">
+                <li>{link(REGISTER_URL.into(), "App-Registrierungen".into())}" öffnen und „Neue Registrierung“ wählen, Name z. B. „Büro“."</li>
+                <li>"Unterstützte Kontotypen: die Auswahl, die persönliche Microsoft-Konten einschließt (für Firmenkonten: Konten in einem beliebigen Verzeichnis)."</li>
+                <li>"Unter „Authentifizierung“ die Einstellung „Öffentliche Clientflows zulassen“ einschalten."</li>
+                <li>"Die „Anwendungs-ID (Client)“ von der Übersicht hier eintragen. Ein Geheimnis braucht Büro nicht."</li>
+            </ol>
+        </details>
+    }
 }
 
 #[component]
@@ -161,18 +180,10 @@ pub fn OneDriveSection() -> impl IntoView {
         let id = RwSignal::new(s.client_id.clone());
         let business = RwSignal::new(s.business);
         view! {
-            <details class="onedrive-help" open=s.client_id.is_empty()>
-                <summary>"Einmalige Vorbereitung bei Microsoft"</summary>
-                <ol class="small">
-                    <li>{link(REGISTER_URL.into(), "App-Registrierungen".into())}" öffnen und „Neue Registrierung“ wählen, Name z. B. „Büro“."</li>
-                    <li>"Unterstützte Kontotypen: die Auswahl, die persönliche Microsoft-Konten einschließt (für Firmenkonten: Konten in einem beliebigen Verzeichnis)."</li>
-                    <li>"Unter „Authentifizierung“ die Einstellung „Öffentliche Clientflows zulassen“ einschalten."</li>
-                    <li>"Die „Anwendungs-ID (Client)“ von der Übersicht hier eintragen. Ein Geheimnis braucht Büro nicht."</li>
-                </ol>
-            </details>
+            <RegisterHelp open=s.client_id.is_empty() />
             <div class="blink-grid">
                 <label>"Anwendungs-ID (Client)"
-                    <input type="text" spellcheck="false" autocomplete="off" placeholder="00000000-0000-0000-0000-000000000000"
+                    <input type="text" spellcheck="false" autocomplete="off" placeholder=ID_FORM
                         prop:value=move || id.get() on:input=move |ev| id.set(event_target_value(&ev)) />
                 </label>
                 <label>"Konto"

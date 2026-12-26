@@ -232,7 +232,7 @@ async fn check_column(c: &mut SqliteConnection, column: i64, list: i64) -> AppRe
 }
 
 /// Stelle vor allen Aufgaben der Liste
-async fn top(c: &mut SqliteConnection, list: i64) -> AppResult<i64> {
+pub(super) async fn top(c: &mut SqliteConnection, list: i64) -> AppResult<i64> {
     Ok(sqlx::query_scalar("SELECT IFNULL(MIN(position), 0) - 1 FROM todos WHERE list_id = ?").bind(list).fetch_one(c).await?)
 }
 
@@ -256,7 +256,7 @@ fn check_repeat(r: &str) -> AppResult<()> {
 }
 
 /// Teilschritte einer Aufgabe, die noch keine hat; leere entfallen
-async fn add_steps(c: &mut SqliteConnection, todo: i64, steps: &[TodoStep]) -> AppResult<()> {
+pub(super) async fn add_steps(c: &mut SqliteConnection, todo: i64, steps: &[TodoStep]) -> AppResult<()> {
     for (n, s) in steps.iter().filter(|s| !s.title.trim().is_empty()).enumerate() {
         sqlx::query("INSERT INTO todo_steps (todo_id, position, title, done) VALUES (?, ?, ?, ?)")
             .bind(todo)
@@ -649,24 +649,30 @@ pub async fn delete(State(st): State<AppState>, Extension(me): Extension<Current
 }
 
 /// Liste anlegen; Antwort ist ihre Nummer
-pub async fn create_list(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Json(i): Json<TodoListInput>) -> AppResult<Json<i64>> {
-    let name = clean_name(i.name.as_deref(), "Name fehlt")?;
-    let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
+/// Liste mit den üblichen Spalten; `private_to`: nur für diese Person
+pub(super) async fn insert_list(c: &mut SqliteConnection, name: &str, color: Option<String>, private_to: Option<i64>) -> AppResult<i64> {
     let id: i64 = sqlx::query_scalar("INSERT INTO todo_lists (name, color, private_to, created_at) VALUES (?, ?, ?, ?) RETURNING id")
         .bind(name)
-        .bind(i.color.filter(|c| !c.is_empty()))
-        .bind(i.private.unwrap_or(false).then_some(me.id))
+        .bind(color)
+        .bind(private_to)
         .bind(now())
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *c)
         .await?;
     for (n, name) in DEFAULT_COLUMNS.iter().enumerate() {
         sqlx::query("INSERT INTO todo_columns (list_id, name, position) VALUES (?, ?, ?)")
             .bind(id)
             .bind(name)
             .bind(n as i64)
-            .execute(&mut *tx)
+            .execute(&mut *c)
             .await?;
     }
+    Ok(id)
+}
+
+pub async fn create_list(State(st): State<AppState>, Extension(me): Extension<CurrentUser>, Json(i): Json<TodoListInput>) -> AppResult<Json<i64>> {
+    let name = clean_name(i.name.as_deref(), "Name fehlt")?;
+    let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let id = insert_list(&mut tx, &name, i.color.filter(|c| !c.is_empty()), i.private.unwrap_or(false).then_some(me.id)).await?;
     tx.commit().await?;
     history::event(&st.pool, Kind::TodoList, &[id], "created", None).await;
     Ok(Json(id))

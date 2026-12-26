@@ -259,6 +259,11 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Mindestens eine Liste bleibt gemeinsam; gemeinsame Listen löschen oder privat machen dürfen nur Verwalter.
   Die **Suche** über den Aufgaben (Taste `/`) findet Wörter in Titel, Notiz, Teilschritten, Liste, Zuständigem und
   Verknüpftem; passen Aufgaben zu einer Dokumentsuche, steht das über deren Treffern. Geladen werden alle offenen und die letzten 500 erledigten Aufgaben.
+  **Import aus Microsoft To Do** (Einstellungen → Aufgaben): Listen auswählen und mit Notizen, Teilschritten,
+  Fälligkeit, Wiederholung und Stern übernehmen, auf Wunsch auch Erledigtes. Es braucht dieselbe App-Registrierung wie die
+  [Sicherung nach OneDrive](#sicherung-nach-onedrive); Büro darf die Aufgaben nur lesen und speichert den Zugang nicht. Schon
+  Importiertes wird übersprungen. Erinnerungszeiten und Wiederholungen, die Büro so nicht kennt (z. B. montags und freitags),
+  stehen in der Notiz; Anhänge und „Mein Tag“ bleiben zurück.
 - **Benutzer** (Einstellungen → Benutzer): Zugänge mit Namen und eigenem Passwort, dazu
   bleibt die **Hauptanmeldung** ohne Namen mit `BUERO_PASSWORD` bestehen. **Verwalter** –
   immer auch die Hauptanmeldung – sehen alles und dürfen außerdem Benutzer, Erscheinungsbild,
@@ -1072,6 +1077,7 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `GET` | `/api/documents/{id}/history` · `/api/todos/{id}/history` · `/api/history?q=&actor=&kind=&before=` | Verlauf eines Dokuments bzw. einer Aufgabe · alles (nur Verwalter; je 100, weiter mit `before` = letzte `id`) |
 | `POST` | `/api/todos/{id}/move` | Karte im Board verschieben: `{ "column_id", "before" }` (vor diese Aufgabe, sonst ans Ende) |
 | `POST` | `/api/todo-lists` · `PATCH/DELETE /api/todo-lists/{id}` · `POST /api/todo-lists/{id}/columns` · `PATCH/DELETE /api/todo-columns/{id}` | Aufgabenlisten (`{ "name", "color", "private" }`) · Board-Spalten |
+| `POST/GET/DELETE` | `/api/todo-import` · `POST /api/todo-import/run` | Import aus Microsoft To Do: anmelden, Stand, abbrechen · Listen übernehmen (`{ "lists", "done", "private" }`) |
 | `GET` | `/api/stats` | Anzahl, Größe, offene Verarbeitung |
 | `GET/POST` | `/api/shares[?document_id=&collection_id=]` · `DELETE /api/shares/{id}` | Freigabelinks |
 | `GET` | `/api/features` · `/api/office/config/{id}` | Aktive Zusatzfunktionen (mit Versionen der Craft-Editoren) · Euro-Office-Editor-Konfiguration |
