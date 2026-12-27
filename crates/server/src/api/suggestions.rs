@@ -8,7 +8,7 @@
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
-use shared::{Suggestion, SuggestionCheck, SuggestionReject, SuggestionRequest};
+use shared::{Suggestion, SuggestionCheck, SuggestionReject, SuggestionRequest, SuggestionScan};
 
 use crate::auth::CurrentUser;
 use crate::error::AppResult;
@@ -59,6 +59,10 @@ pub async fn reject(
 
 pub async fn check(State(st): State<AppState>) -> AppResult<Json<SuggestionCheck>> {
     Ok(Json(crate::suggest::check(&st).await?))
+}
+
+pub async fn scan(State(st): State<AppState>) -> AppResult<Json<SuggestionScan>> {
+    Ok(Json(crate::suggest::scan(&st).await?))
 }
 
 #[cfg(test)]
@@ -117,6 +121,19 @@ mod tests {
         assert_eq!((&v[0]["persons"][0]["id"], &v[0]["contract"]), (&p, &Value::Null));
         let (_, v) = call(&app, "POST", "/api/suggestions", &main, one.clone()).await;
         assert_eq!(v[0]["contract"]["name"], "Geheim");
+        // Bestand durchsuchen und gemeinsam verknüpfen: nur Verwalter
+        assert_eq!(call(&app, "POST", "/api/admin/scan-suggestions", &anna, Value::Null).await.0, StatusCode::FORBIDDEN);
+        let (_, v) = call(&app, "POST", "/api/admin/scan-suggestions", &main, Value::Null).await;
+        assert_eq!((&v["checked"], v["groups"].as_array().unwrap().len()), (&json!(4), 2));
+        let contract = format!("/api/contracts/{}/documents", v["groups"][0]["id"]);
+        assert_eq!(call(&app, "POST", &contract, &anna, one.clone()).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&app, "POST", &contract, &main, json!({ "ids": [ids[0], 9999] })).await.0, StatusCode::NOT_FOUND);
+        let (_, v) = call(&app, "POST", "/api/admin/scan-suggestions", &main, Value::Null).await;
+        assert_eq!(v["groups"][0]["kind"], "contract", "nichts halb verknüpft");
+        assert_eq!(call(&app, "POST", &contract, &main, one.clone()).await.0, StatusCode::NO_CONTENT);
+        let (_, v) = call(&app, "POST", "/api/admin/scan-suggestions", &main, Value::Null).await;
+        assert_eq!((v["groups"].as_array().unwrap().len(), &v["groups"][0]["kind"]), (1, &json!("person")));
+
         let path = format!("/api/documents/{}/suggestion/reject", ids[0]);
         assert_eq!(call(&app, "POST", &path, &anna, json!({ "person_ids": [p] })).await.0, StatusCode::NO_CONTENT);
         assert_eq!(call(&app, "POST", "/api/suggestions", &anna, one).await.1, json!([]));

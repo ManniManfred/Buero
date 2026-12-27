@@ -175,6 +175,15 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft
 /* Auf dem Handy in der Zeile darunter, damit der Name der Sammlung lesbar bleibt */
 .suggestion > .muted { flex: 1 1 200px; }
 
+/* Viele Vorschläge durchsehen */
+.review, .review ul { list-style: none; margin: 0; padding: 0; }
+.review ul { padding-left: 26px; }
+.review-head { display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--border); padding: 4px 0; }
+.review > li:first-child > .review-head { border-top: none; }
+.review-head > button.link { flex: 1; min-width: 0; justify-content: flex-start; color: inherit; }
+.review-head > .muted { flex-shrink: 0; }
+.review li label { display: flex; flex-direction: row; align-items: center; gap: 6px; padding: 3px 0; font-size: 13px; cursor: pointer; min-width: 0; }
+
 /* Landwirtschaft: Schläge und Tiere */
 .chip.farm { --farm: #3f8f3a; border-color: color-mix(in srgb, var(--farm) 45%, transparent); color: var(--farm); }
 @media (prefers-color-scheme: dark) { .chip.farm { --farm: #7cc576; } }

@@ -221,10 +221,13 @@ fn bulk(c: Ctx, mut body: BulkUpdate, msg: &'static str) {
 fn BulkBar() -> impl IntoView {
     let c = ctx();
     let ids = move || c.checked.with(|s| s.iter().copied().collect::<Vec<_>>());
+    let review = RwSignal::new(None);
     view! {
+        <crate::components::suggestion_review::ReviewDialog open=review />
         <Show when=move || c.checked.with(|s| !s.is_empty())>
             <div class="bulkbar">
                 <strong>{move || format!("{} ausgewählt", c.checked.with(|s| s.len()))}</strong>
+                <crate::components::suggestion_review::ReviewButton on_open=move |g| review.set(Some(g)) />
                 <crate::components::colltree::CollectionMenu label="+ Zu Sammlung hinzufügen …" on_pick=move |coll| {
                     bulk(c, BulkUpdate { ids: ids(), add_collections: vec![coll], ..Default::default() }, "Zur Sammlung hinzugefügt");
                 } />

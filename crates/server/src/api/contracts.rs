@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
-use shared::{AssignInput, Contract, ContractInput, ContractRule, TodoDocument, TodoInput};
+use shared::{AssignInput, Contract, ContractDocuments, ContractInput, ContractRule, TodoDocument, TodoInput};
 use sqlx::SqlitePool;
 
 use super::todos;
@@ -493,18 +493,31 @@ pub async fn delete_rule(State(st): State<AppState>, Path((id, rule)): Path<(i64
 }
 
 pub async fn add_document(State(st): State<AppState>, Path((id, doc)): Path<(i64, i64)>) -> AppResult<StatusCode> {
-    exists(&st, id).await?;
-    let found: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM active_documents WHERE id = ?)").bind(doc).fetch_one(&st.pool).await?;
-    if !found {
-        return Err(AppError::not_found());
+    add_all(&st, id, &[doc]).await
+}
+
+pub async fn add_documents(State(st): State<AppState>, Path(id): Path<i64>, Json(d): Json<ContractDocuments>) -> AppResult<StatusCode> {
+    add_all(&st, id, &d.ids).await
+}
+
+/// Alle verknüpfen oder, wenn es eines nicht gibt, keins
+async fn add_all(st: &AppState, id: i64, docs: &[i64]) -> AppResult<StatusCode> {
+    exists(st, id).await?;
+    let mut tx = st.pool.begin().await?;
+    for doc in docs {
+        let found: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM active_documents WHERE id = ?)").bind(doc).fetch_one(&mut *tx).await?;
+        if !found {
+            return Err(AppError::not_found());
+        }
+        sqlx::query("INSERT OR IGNORE INTO contract_documents (contract_id, document_id) VALUES (?, ?)").bind(id).bind(doc).execute(&mut *tx).await?;
+        // Auch an die offene Kündigungsaufgabe
+        sqlx::query("INSERT OR IGNORE INTO todo_documents (todo_id, document_id) SELECT t.id, ? FROM contracts c JOIN todos t ON t.id = c.todo_id WHERE c.id = ? AND t.done_at IS NULL")
+            .bind(doc)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
     }
-    sqlx::query("INSERT OR IGNORE INTO contract_documents (contract_id, document_id) VALUES (?, ?)").bind(id).bind(doc).execute(&st.pool).await?;
-    // Auch an die offene Kündigungsaufgabe
-    sqlx::query("INSERT OR IGNORE INTO todo_documents (todo_id, document_id) SELECT t.id, ? FROM contracts c JOIN todos t ON t.id = c.todo_id WHERE c.id = ? AND t.done_at IS NULL")
-        .bind(doc)
-        .bind(id)
-        .execute(&st.pool)
-        .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

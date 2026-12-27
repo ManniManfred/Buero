@@ -150,6 +150,11 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
     im Text (ab 5 Zeichen, nur bei genau einem Treffer, nur für Verwalter), Personen am vollen
     Namen („Erika Mustermann“ oder „Mustermann, Erika“; ein Vorname allein genügt nicht). Steht
     kein Name im Text, zählt, wem ähnliche Dokumente zugeordnet sind.
+  - **Viele auf einmal**: Im Eingang Dokumente anhaken → „Vorschläge übernehmen“ zeigt die
+    vorgeschlagenen Sammlungen mit ihren Dokumenten; Falsches abwählen, den Rest gemeinsam
+    übernehmen. Einstellungen → Wartung → „Bestand durchsuchen“ (nur Verwalter) macht dasselbe für
+    Verträge und Personen in allen Dokumenten, auch schon einsortierten, aber nur nach
+    Vertragsnummer und vollem Namen im Text.
   - Zuordnen per Drag & Drop (Dokument auf Sammlung ziehen), im Detailbereich
     oder für viele Dokumente gleichzeitig (Mehrfachauswahl).
     Markieren wie im Dateimanager: Klick, Strg+Klick (einzeln dazu/weg),
@@ -1200,6 +1205,7 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `POST` | `/api/documents/bulk` | Mehrere Dokumente: Sammlungen/Tags/Personen hinzufügen/entfernen, in den Papierkorb verschieben |
 | `POST` | `/api/suggestions` · `/api/documents/{id}/suggestion/reject` | Vorschläge zu Dokumenten (`{ "ids": [1, 2] }`): Sammlung (nur im Eingang), Vertrag (nur Verwalter), Personen · ablehnen (`{ "collection_ids": [3], "contract_id": 4, "person_ids": [5] }`); annehmen über `/api/documents/bulk` bzw. `/api/contracts/{id}/documents/{doc}` |
 | `POST` | `/api/admin/check-suggestions` | Trefferquote der Vorschläge an einsortierten Dokumenten prüfen (nur Verwalter) |
+| `POST` | `/api/admin/scan-suggestions` | Alle Dokumente nach Verträgen und Personen durchsuchen → `{ "checked", "groups" }`; ändert nichts (nur Verwalter) |
 | `GET` | `/api/trash` | Dokumente im Papierkorb |
 | `POST` | `/api/trash/restore` · `/api/trash/delete` | Wiederherstellen · endgültig löschen: `{ "ids": [1, 2] }` |
 | `GET/POST` | `/api/collections` · `PATCH/DELETE /api/collections/{id}` | Sammlungen (mit `parent_id`) |
@@ -1224,6 +1230,7 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `POST` | `/api/bank/connections` · `PATCH/DELETE /api/bank/connections/{id}` | Bankzugang anlegen (`{ "blz", "username" }`), ändern, löschen; Banken suchen: `GET /api/bank/banks?q=` |
 | `POST` | `/api/bank/connections/{id}/run` · `…/tan` · `…/cancel` | Umsätze abrufen (`{ "pin", "save_pin", "days" }`) · TAN senden bzw. Freigabe bestätigen (`{ "tan" }`) · abbrechen |
 | `GET/POST` | `/api/contracts` · `PUT/DELETE /api/contracts/{id}` | Verträge samt Dokumenten, Merkmalen und Summen (nur Verwalter) · anlegen, ändern (immer alle Felder), löschen |
+| `POST` | `/api/contracts/{id}/documents` | Mehrere Dokumente verknüpfen: `{ "ids": [1, 2] }` |
 | `PUT/DELETE` | `/api/contracts/{id}/documents/{doc}` · `DELETE /api/contracts/{id}/rules/{rule}` | Dokument verknüpfen, lösen · Merkmal für die Erkennung löschen |
 | `POST` | `/api/bank/transactions/{id}/contract` | Buchung zuordnen: `{ "contract_id", "remember", "same_amount" }` (`null` = keinem Vertrag, `"automatic": true` = der Erkennung überlassen) |
 | `GET/POST` | `/api/persons` · `PUT/DELETE /api/persons/{id}` | Personen · anlegen, ändern (immer alle Felder), löschen (nur Verwalter). `user_id`: gekoppelter Benutzer, `-1` = Hauptanmeldung |

@@ -335,6 +335,38 @@ pub struct SuggestionReject {
     pub person_ids: Vec<i64>,
 }
 
+/// Vorschläge für den ganzen Bestand (`POST /api/admin/scan-suggestions`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SuggestionScan {
+    /// Durchsuchte Dokumente
+    pub checked: i64,
+    /// Verträge, dann Personen, jeweils nach Name
+    pub groups: Vec<SuggestionGroup>,
+}
+
+/// Dokumente, die zu einem Vertrag bzw. einer Person gehören dürften
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SuggestionGroup {
+    /// `contract` oder `person`
+    pub kind: String,
+    pub id: i64,
+    pub name: String,
+    /// Neueste zuerst
+    pub documents: Vec<SuggestionDocument>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SuggestionDocument {
+    pub id: i64,
+    pub title: String,
+}
+
+/// Mehrere Dokumente mit einem Vertrag verknüpfen (`POST /api/contracts/{id}/documents`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ContractDocuments {
+    pub ids: Vec<i64>,
+}
+
 /// Trefferquote der Vorschläge, geprüft an schon einsortierten Dokumenten
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct SuggestionCheck {

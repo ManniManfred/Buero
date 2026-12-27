@@ -18,7 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use shared::{LinkSuggestion, Suggestion, SuggestionCheck, SuggestionCheckRow};
+use shared::{LinkSuggestion, Suggestion, SuggestionCheck, SuggestionCheckRow, SuggestionDocument, SuggestionGroup, SuggestionScan};
 
 use crate::api::contracts::contains_number;
 use crate::autotitle::sender_of;
@@ -358,6 +358,34 @@ pub async fn for_docs(st: &AppState, ids: &[i64], contracts: bool, compare: bool
         }
     }
     Ok(out)
+}
+
+/// Verträge und Personen für den ganzen Bestand, nur nach dem, was im Text steht:
+/// Bestätigt wird hier viel auf einmal, da zählen keine Vermutungen über Ähnliches.
+pub async fn scan(st: &AppState) -> anyhow::Result<SuggestionScan> {
+    let all: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, title FROM active_documents WHERE extract_status = 'done' ORDER BY id DESC").fetch_all(&st.pool).await?;
+    let task = crate::tasks::start("document", "Bestand nach Verträgen und Personen durchsuchen", "", None);
+    let mut groups: HashMap<(&str, i64), SuggestionGroup> = HashMap::new();
+    for (i, chunk) in all.chunks(200).enumerate() {
+        task.phase(format!("{} von {}", i * 200, all.len()));
+        let ids: Vec<i64> = chunk.iter().map(|d| d.0).collect();
+        let mut found: HashMap<i64, Suggestion> = for_docs(st, &ids, true, false).await?.into_iter().map(|s| (s.document_id, s)).collect();
+        for (id, title) in chunk {
+            let Some(s) = found.remove(id) else { continue };
+            let links = s.contract.into_iter().map(|c| ("contract", c)).chain(s.persons.into_iter().map(|p| ("person", p)));
+            for (kind, l) in links {
+                groups
+                    .entry((kind, l.id))
+                    .or_insert_with(|| SuggestionGroup { kind: kind.into(), id: l.id, name: l.name, documents: Vec::new() })
+                    .documents
+                    .push(SuggestionDocument { id: *id, title: title.clone() });
+            }
+        }
+    }
+    let mut groups: Vec<SuggestionGroup> = groups.into_values().collect();
+    groups.sort_by_cached_key(|g| (g.kind.clone(), g.name.to_lowercase(), g.id));
+    Ok(SuggestionScan { checked: all.len() as i64, groups })
 }
 
 /// Trefferquote: Für schon einsortierte Dokumente (zufällige Auswahl) den Vorschlag

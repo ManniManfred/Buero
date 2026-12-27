@@ -393,6 +393,8 @@ fn MaintenancePane() -> impl IntoView {
         </div>
         <hr />
         <crate::components::suggestions::CheckSection />
+        <hr />
+        <crate::components::suggestion_review::ScanSection />
     }
 }
 
