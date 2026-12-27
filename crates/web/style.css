@@ -167,6 +167,14 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft
 .chip.removable:hover { border-color: var(--danger); }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 
+/* Vorschlag zum Einsortieren (Eingang) */
+.suggestion { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; min-width: 0; cursor: default; }
+.suggestion > button.small { padding: 2px 8px; border-style: dashed; border-color: var(--accent); color: var(--accent); min-width: 0; max-width: calc(100% - 32px); flex-shrink: 0; }
+.suggestion > button.small:hover { background: var(--accent-soft); }
+.suggestion > button.icon { flex-shrink: 0; }
+/* Auf dem Handy in der Zeile darunter, damit der Name der Sammlung lesbar bleibt */
+.suggestion > .muted { flex: 1 1 200px; }
+
 /* Landwirtschaft: Schläge und Tiere */
 .chip.farm { --farm: #3f8f3a; border-color: color-mix(in srgb, var(--farm) 45%, transparent); color: var(--farm); }
 @media (prefers-color-scheme: dark) { .chip.farm { --farm: #7cc576; } }

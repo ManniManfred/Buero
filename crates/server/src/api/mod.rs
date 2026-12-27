@@ -43,6 +43,7 @@ mod persons;
 mod projects;
 mod push;
 mod shares;
+mod suggestions;
 mod sync;
 mod tags;
 mod todo_import;
@@ -78,6 +79,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/history", get(history::all))
         .route("/api/admin/reindex", post(reindex))
         .route("/api/admin/reprocess-failed", post(reprocess_failed))
+        .route("/api/admin/check-suggestions", post(suggestions::check))
         .route("/api/admin/backup", get(backup::backup))
         .route("/api/admin/restore", post(backup::restore).layer(DefaultBodyLimit::disable()))
         .route("/api/admin/backup-link", post(auth::backup_link))
@@ -122,6 +124,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/documents", get(documents::list).post(documents::upload))
         .route("/api/documents/bulk", post(documents::bulk))
         .route("/api/documents/same-name", post(documents::same_name))
+        .route("/api/suggestions", post(suggestions::list))
+        .route("/api/documents/{id}/suggestion/reject", post(suggestions::reject))
         .route("/api/documents/new", post(documents::create_blank))
         .route(
             "/api/documents/{id}",

@@ -29,6 +29,7 @@ mod sign;
 mod state;
 mod tasks;
 mod storage;
+mod suggest;
 mod templates;
 mod util;
 mod webapps;

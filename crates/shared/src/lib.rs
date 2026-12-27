@@ -292,6 +292,49 @@ pub struct BulkUpdate {
     pub with_children: bool,
 }
 
+/// Dokumente im Eingang, zu denen Vorschläge gefragt sind (`POST /api/suggestions`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SuggestionRequest {
+    pub ids: Vec<i64>,
+}
+
+/// Vorschlag, wohin ein Dokument im Eingang gehört
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Suggestion {
+    pub document_id: i64,
+    /// Passendste zuerst, mindestens eine
+    pub collection_ids: Vec<i64>,
+    pub tag_ids: Vec<i64>,
+    /// Begründung für die Anzeige
+    pub reason: String,
+}
+
+/// Vorschlag ablehnen (`POST /api/documents/{id}/suggestion/reject`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SuggestionReject {
+    pub collection_ids: Vec<i64>,
+}
+
+/// Trefferquote der Vorschläge, geprüft an schon einsortierten Dokumenten
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SuggestionCheck {
+    /// Geprüfte Dokumente
+    pub checked: i64,
+    /// Davon mit Vorschlag
+    pub suggested: i64,
+    /// Davon lag das Dokument wirklich in allen vorgeschlagenen Sammlungen
+    pub correct: i64,
+    /// Je vorgeschlagener Sammlung, häufigste zuerst
+    pub collections: Vec<SuggestionCheckRow>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SuggestionCheckRow {
+    pub collection_id: i64,
+    pub suggested: i64,
+    pub correct: i64,
+}
+
 /// Vor dem Hochladen: Gibt es in der Zielsammlung schon ein Dokument mit
 /// diesem Namen? (`POST /api/documents/same-name`)
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

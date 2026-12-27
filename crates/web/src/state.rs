@@ -104,6 +104,8 @@ pub struct Ctx {
     pub sort: RwSignal<String>,
 
     pub results: RwSignal<Vec<DocumentSummary>>,
+    /// Vorschläge zum Einsortieren für `results` (nur im Eingang)
+    pub suggestions: RwSignal<Vec<shared::Suggestion>>,
     pub total: RwSignal<u64>,
     pub took_ms: RwSignal<f64>,
     pub fuzzy: RwSignal<bool>,
@@ -210,6 +212,7 @@ impl Ctx {
             unfiled: RwSignal::new(false),
             sort: RwSignal::new(String::new()),
             results: RwSignal::new(Vec::new()),
+            suggestions: RwSignal::new(Vec::new()),
             total: RwSignal::new(0),
             took_ms: RwSignal::new(0.0),
             fuzzy: RwSignal::new(false),

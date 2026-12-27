@@ -136,6 +136,15 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
     „Sammlungen“ ziehen holt sie nach ganz oben.
   - **Tags** (farbig) zusätzlich, ebenfalls beliebig viele pro Dokument.
   - **Eingang**: alle Dokumente, die noch keiner Sammlung zugeordnet sind.
+  - **Vorschläge zum Einsortieren**: Zu Dokumenten im Eingang nennt Büro die Sammlung (und
+    Tags), in der ähnliche Dokumente schon liegen, samt Begründung; ✓ sortiert ein, ✕ lehnt ab
+    (für dieses Dokument dauerhaft). Büro lernt aus jeder Zuordnung, alles auf dem eigenen
+    Server. Ähnlich heißt: gleiche kennzeichnende Wörter, gleicher Absender zählt mehr; die
+    Nummer eines [Vertrags](#verträge) im Text genügt, wenn dessen Dokumente beisammen liegen.
+    Sammlungen je Jahr („Rechnungen / 2025“) überträgt es auf das Jahr des Dokuments, wenn es
+    die Sammlung gibt. Ist das Ergebnis nicht eindeutig oder fehlt der Text, bleibt der Vorschlag aus.
+    Von selbst verschiebt Büro nichts. Wie oft die Vorschläge richtig lägen, zeigt
+    Einstellungen → Wartung → „Trefferquote prüfen“.
   - Zuordnen per Drag & Drop (Dokument auf Sammlung ziehen), im Detailbereich
     oder für viele Dokumente gleichzeitig (Mehrfachauswahl).
     Markieren wie im Dateimanager: Klick, Strg+Klick (einzeln dazu/weg),
@@ -1184,6 +1193,8 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `PUT/DELETE` | `/api/uploads/{id}?offset=N` | Teilstück anhängen (rohe Bytes, `offset` = bisher übertragen) / verwerfen. Abschließen mit `POST /api/documents` oder `…/versions`: Feld `upload_id` (Wert: Kennung, `filename`: Dateiname) statt `file` |
 | `POST` | `/api/documents/{id}/reprocess` | Texterkennung wiederholen |
 | `POST` | `/api/documents/bulk` | Mehrere Dokumente: Sammlungen/Tags/Personen hinzufügen/entfernen, in den Papierkorb verschieben |
+| `POST` | `/api/suggestions` · `/api/documents/{id}/suggestion/reject` | Vorschläge zum Einsortieren für Dokumente im Eingang (`{ "ids": [1, 2] }`) · ablehnen (`{ "collection_ids": [3] }`); annehmen über `/api/documents/bulk` |
+| `POST` | `/api/admin/check-suggestions` | Trefferquote der Vorschläge an einsortierten Dokumenten prüfen (nur Verwalter) |
 | `GET` | `/api/trash` | Dokumente im Papierkorb |
 | `POST` | `/api/trash/restore` · `/api/trash/delete` | Wiederherstellen · endgültig löschen: `{ "ids": [1, 2] }` |
 | `GET/POST` | `/api/collections` · `PATCH/DELETE /api/collections/{id}` | Sammlungen (mit `parent_id`) |

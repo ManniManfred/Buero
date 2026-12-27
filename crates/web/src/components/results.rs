@@ -12,6 +12,7 @@ use crate::util::{format_date, format_size, format_ts, status_label};
 #[component]
 pub fn Results() -> impl IntoView {
     let c = ctx();
+    crate::components::suggestions::watch(c);
     let all_checked = move || {
         let n = c.results.with(|r| r.len());
         n > 0 && c.checked.with(|s| s.len()) >= n
@@ -270,6 +271,7 @@ fn ResultRow(doc: DocumentSummary) -> impl IntoView {
                     <crate::components::farm::FarmRowChips ids=farm />
                     <crate::components::persons::PersonRowChips ids=persons />
                 </div>
+                <crate::components::suggestions::RowSuggestion id=id />
                 {(child_count > 0).then(|| view! { <crate::components::links::ChildToggle id=id count=child_count /> })}
             </div>
         </div>

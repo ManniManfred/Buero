@@ -80,7 +80,7 @@ struct Booking {
 
 /// Steht die Nummer für sich im Text? Leer- und Trennzeichen zählen nicht, denn
 /// Banken brechen den Verwendungszweck mitten im Wort um.
-fn contains_number(text: &str, number: &str) -> bool {
+pub(crate) fn contains_number(text: &str, number: &str) -> bool {
     let clean = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<Vec<char>>();
     let number = clean(number);
     if number.len() < MIN_NUMBER {

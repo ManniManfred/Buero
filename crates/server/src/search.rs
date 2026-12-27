@@ -6,13 +6,14 @@
 //! Der Index enthält nur, was für Suche, Filter und Sortierung gebraucht wird;
 //! die eigentlichen Daten (inkl. Text für Snippets) liegen in SQLite.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Condvar, Mutex};
 
 use anyhow::Result;
 use tantivy::collector::{Count, TopDocs};
 use tantivy::query::{
-    AllQuery, BooleanQuery, BoostQuery, FuzzyTermQuery, Occur, Query, QueryParser, TermQuery,
+    AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, FuzzyTermQuery, Occur, Query, QueryParser, TermQuery,
 };
 use tantivy::schema::{
     Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, Value, FAST, INDEXED, STORED,
@@ -406,6 +407,74 @@ impl SearchIndex {
         } else {
             Some(Box::new(BooleanQuery::new(musts)))
         }
+    }
+
+    /// Dokumente mit ähnlichem Text, die in einer Sammlung liegen, mit Ähnlichkeit
+    /// (1 = wie das Dokument selbst). Ohne Unterdokumente; Mails nur, wenn `mails`.
+    ///
+    /// Verglichen werden die kennzeichnendsten Wörter: im Dokument häufig, sonst
+    /// selten. Leer, wenn der Text zu wenig hergibt oder das Dokument noch nicht im Index ist.
+    pub fn similar(&self, id: i64, title: &str, content: &str, mails: bool, limit: usize) -> Result<Vec<(i64, f32)>> {
+        const TERMS: usize = 50;
+        const MIN_TERMS: usize = 8;
+        let f = &self.f;
+        let searcher = self.reader.searcher();
+        let total = searcher.num_docs() as f32;
+        let mut terms: Vec<(f32, Term)> = Vec::new();
+        let mut content_terms = 0;
+        for (field, text) in [(f.content, content), (f.title, title)] {
+            let mut counts: HashMap<String, u32> = HashMap::new();
+            for w in self.analyze(text) {
+                *counts.entry(w).or_default() += 1;
+            }
+            for (w, n) in counts {
+                let term = Term::from_field_text(field, &w);
+                let df = searcher.doc_freq(&term)? as f32;
+                // Nur in diesem Dokument: verbindet es mit keinem anderen
+                if df < 2.0 || w.chars().count() < 2 {
+                    continue;
+                }
+                content_terms += usize::from(field == f.content);
+                terms.push(((1.0 + (n as f32).ln()) * (1.0 + total / df).ln(), term));
+            }
+        }
+        if content_terms < MIN_TERMS {
+            return Ok(Vec::new());
+        }
+        terms.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        terms.truncate(TERMS);
+        let text: Box<dyn Query> = Box::new(BooleanQuery::new(
+            terms
+                .into_iter()
+                .map(|(_, t)| -> (Occur, Box<dyn Query>) { (Occur::Should, Box::new(TermQuery::new(t, IndexRecordOption::WithFreqs))) })
+                .collect(),
+        ));
+        let is = |field: Field, v: u64| -> Box<dyn Query> {
+            Box::new(TermQuery::new(Term::from_field_u64(field, v), IndexRecordOption::Basic))
+        };
+        // Zum Vergleich: Bewertung des Dokuments selbst
+        let own = BooleanQuery::new(vec![
+            (Occur::Must, text.box_clone()),
+            (Occur::Must, Box::new(ConstScoreQuery::new(is(f.id, id as u64), 0.0))),
+        ]);
+        let Some(&(own, _)) = searcher.search(&own, &TopDocs::with_limit(1))?.first() else { return Ok(Vec::new()) };
+        let mut clauses = vec![
+            (Occur::Must, text),
+            (Occur::MustNot, is(f.id, id as u64)),
+            (Occur::MustNot, is(f.unfiled, 1)),
+            (Occur::MustNot, is(f.child, 1)),
+        ];
+        if !mails {
+            clauses.push((Occur::MustNot, Box::new(TermQuery::new(Term::from_field_text(f.kind, "email"), IndexRecordOption::Basic))));
+        }
+        let mut out = Vec::new();
+        for (score, addr) in searcher.search(&BooleanQuery::new(clauses), &TopDocs::with_limit(limit))? {
+            let doc: TantivyDocument = searcher.doc(addr)?;
+            if let Some(id) = doc.get_first(f.id).and_then(|v| v.as_u64()) {
+                out.push((id as i64, (score / own.max(f32::EPSILON)).min(1.0)));
+            }
+        }
+        Ok(out)
     }
 
     fn is_advanced(text: &str) -> bool {

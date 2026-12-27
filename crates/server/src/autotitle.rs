@@ -38,11 +38,7 @@ pub fn is_scan_name(title: &str) -> bool {
 /// Titel und Datum aus dem Text ermitteln. `today` als `JJJJ-MM-TT` begrenzt
 /// das Jahr plausibler Daten.
 pub fn guess(text: &str, today: &str) -> Guess {
-    let lines: Vec<String> = text
-        .lines()
-        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|l| !l.is_empty())
-        .collect();
+    let lines = clean_lines(text);
     let max_year: i32 = today.get(..4).and_then(|y| y.parse().ok()).unwrap_or(2100) + 1;
     let date = letter_date(&lines, max_year);
     let subject = subject(&lines);
@@ -61,6 +57,18 @@ pub fn guess(text: &str, today: &str) -> Guess {
         (None, None, None) => None,
     };
     Guess { title: title.map(|t| shorten(&t, 120)), date }
+}
+
+/// Absender eines Schreibens, soweit erkennbar
+pub fn sender_of(text: &str) -> Option<String> {
+    sender(&clean_lines(text))
+}
+
+fn clean_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect()
 }
 
 /// Auf höchstens `max` Zeichen kürzen, möglichst an einer Wortgrenze.

@@ -36,6 +36,7 @@ mod settings_search;
 pub mod share;
 pub mod sidebar;
 pub mod splitter;
+pub mod suggestions;
 pub mod tasks;
 pub mod titlebar;
 pub mod todo_import;

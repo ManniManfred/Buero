@@ -391,6 +391,8 @@ fn MaintenancePane() -> impl IntoView {
                 });
             }>"Fehlgeschlagene erneut verarbeiten"</button>
         </div>
+        <hr />
+        <crate::components::suggestions::CheckSection />
     }
 }
 
