@@ -143,8 +143,13 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
     Nummer eines [Vertrags](#verträge) im Text genügt, wenn dessen Dokumente beisammen liegen.
     Sammlungen je Jahr („Rechnungen / 2025“) überträgt es auf das Jahr des Dokuments, wenn es
     die Sammlung gibt. Ist das Ergebnis nicht eindeutig oder fehlt der Text, bleibt der Vorschlag aus.
-    Von selbst verschiebt Büro nichts. Wie oft die Vorschläge richtig lägen, zeigt
+    Von selbst verschiebt Büro nichts. Wie oft die vorgeschlagenen Sammlungen richtig lägen, zeigt
     Einstellungen → Wartung → „Trefferquote prüfen“.
+  - **Vorschläge für Vertrag und Personen**, einzeln anzunehmen oder abzulehnen: im Eingang in der
+    Liste, für alle Dokumente in der Detailansicht. Den Vertrag erkennt Büro an seiner Nummer
+    im Text (ab 5 Zeichen, nur bei genau einem Treffer, nur für Verwalter), Personen am vollen
+    Namen („Erika Mustermann“ oder „Mustermann, Erika“; ein Vorname allein genügt nicht). Steht
+    kein Name im Text, zählt, wem ähnliche Dokumente zugeordnet sind.
   - Zuordnen per Drag & Drop (Dokument auf Sammlung ziehen), im Detailbereich
     oder für viele Dokumente gleichzeitig (Mehrfachauswahl).
     Markieren wie im Dateimanager: Klick, Strg+Klick (einzeln dazu/weg),
@@ -1193,7 +1198,7 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `PUT/DELETE` | `/api/uploads/{id}?offset=N` | Teilstück anhängen (rohe Bytes, `offset` = bisher übertragen) / verwerfen. Abschließen mit `POST /api/documents` oder `…/versions`: Feld `upload_id` (Wert: Kennung, `filename`: Dateiname) statt `file` |
 | `POST` | `/api/documents/{id}/reprocess` | Texterkennung wiederholen |
 | `POST` | `/api/documents/bulk` | Mehrere Dokumente: Sammlungen/Tags/Personen hinzufügen/entfernen, in den Papierkorb verschieben |
-| `POST` | `/api/suggestions` · `/api/documents/{id}/suggestion/reject` | Vorschläge zum Einsortieren für Dokumente im Eingang (`{ "ids": [1, 2] }`) · ablehnen (`{ "collection_ids": [3] }`); annehmen über `/api/documents/bulk` |
+| `POST` | `/api/suggestions` · `/api/documents/{id}/suggestion/reject` | Vorschläge zu Dokumenten (`{ "ids": [1, 2] }`): Sammlung (nur im Eingang), Vertrag (nur Verwalter), Personen · ablehnen (`{ "collection_ids": [3], "contract_id": 4, "person_ids": [5] }`); annehmen über `/api/documents/bulk` bzw. `/api/contracts/{id}/documents/{doc}` |
 | `POST` | `/api/admin/check-suggestions` | Trefferquote der Vorschläge an einsortierten Dokumenten prüfen (nur Verwalter) |
 | `GET` | `/api/trash` | Dokumente im Papierkorb |
 | `POST` | `/api/trash/restore` · `/api/trash/delete` | Wiederherstellen · endgültig löschen: `{ "ids": [1, 2] }` |

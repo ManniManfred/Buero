@@ -292,27 +292,47 @@ pub struct BulkUpdate {
     pub with_children: bool,
 }
 
-/// Dokumente im Eingang, zu denen Vorschläge gefragt sind (`POST /api/suggestions`)
+/// Dokumente, zu denen Vorschläge gefragt sind (`POST /api/suggestions`)
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SuggestionRequest {
     pub ids: Vec<i64>,
 }
 
-/// Vorschlag, wohin ein Dokument im Eingang gehört
+/// Vorschläge zu einem Dokument: Sammlung (nur im Eingang), Vertrag und Personen,
+/// einzeln anzunehmen
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Suggestion {
     pub document_id: i64,
-    /// Passendste zuerst, mindestens eine
+    /// Passendste zuerst; leer = kein Vorschlag
     pub collection_ids: Vec<i64>,
+    /// Tags, die mit der Sammlung vergeben werden
     pub tag_ids: Vec<i64>,
-    /// Begründung für die Anzeige
+    /// Begründung der Sammlung für die Anzeige
+    pub reason: String,
+    /// Nur für Verwalter
+    #[serde(default)]
+    pub contract: Option<LinkSuggestion>,
+    #[serde(default)]
+    pub persons: Vec<LinkSuggestion>,
+}
+
+/// Vorgeschlagener Vertrag bzw. vorgeschlagene Person
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LinkSuggestion {
+    pub id: i64,
+    pub name: String,
     pub reason: String,
 }
 
 /// Vorschlag ablehnen (`POST /api/documents/{id}/suggestion/reject`)
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SuggestionReject {
+    #[serde(default)]
     pub collection_ids: Vec<i64>,
+    #[serde(default)]
+    pub contract_id: Option<i64>,
+    #[serde(default)]
+    pub person_ids: Vec<i64>,
 }
 
 /// Trefferquote der Vorschläge, geprüft an schon einsortierten Dokumenten

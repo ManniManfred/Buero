@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Manfred Roßkamp
 
 //! Vorschläge zum Einsortieren (siehe [`crate::suggest`]). Angenommen werden sie
-//! über `/api/documents/bulk`, wie jede andere Zuordnung.
+//! über `/api/documents/bulk` bzw. `/api/contracts/{id}/documents/{doc}`, wie jede
+//! andere Zuordnung.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -10,7 +11,7 @@ use axum::{Extension, Json};
 use shared::{Suggestion, SuggestionCheck, SuggestionReject, SuggestionRequest};
 
 use crate::auth::CurrentUser;
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 use crate::rights::Rights;
 use crate::state::AppState;
 
@@ -23,25 +24,35 @@ pub async fn list(
     Extension(me): Extension<CurrentUser>,
     Json(mut r): Json<SuggestionRequest>,
 ) -> AppResult<Json<Vec<Suggestion>>> {
-    // Den Eingang sieht nur, wer alles sieht
-    if !rights.is_full() {
-        return Ok(Json(Vec::new()));
-    }
     r.ids.truncate(MAX);
-    Ok(Json(crate::suggest::for_inbox(&st, &r.ids, me.admin).await?))
+    let ids = rights.editable(&st.pool, &r.ids).await?;
+    Ok(Json(crate::suggest::for_docs(&st, &ids, me.admin, rights.is_full()).await?))
 }
 
-pub async fn reject(State(st): State<AppState>, rights: Rights, Path(id): Path<i64>, Json(r): Json<SuggestionReject>) -> AppResult<StatusCode> {
-    if !rights.is_full() {
-        return Err(AppError::not_found());
-    }
+pub async fn reject(
+    State(st): State<AppState>,
+    rights: Rights,
+    Extension(me): Extension<CurrentUser>,
+    Path(id): Path<i64>,
+    Json(r): Json<SuggestionReject>,
+) -> AppResult<StatusCode> {
     rights.doc(&st.pool, id).await?;
-    for c in r.collection_ids {
-        sqlx::query("INSERT OR IGNORE INTO suggestion_rejects (document_id, collection_id) SELECT ?, id FROM collections WHERE id = ?")
-            .bind(id)
-            .bind(c)
-            .execute(&st.pool)
-            .await?;
+    rights.check_edit(&st.pool, &[id]).await?;
+    // Nur, was diesem Benutzer auch vorgeschlagen wird
+    let collections = if rights.is_full() { r.collection_ids } else { Vec::new() };
+    let contracts = r.contract_id.filter(|_| me.admin).into_iter().collect();
+    for (table, col, from, ids) in [
+        ("suggestion_rejects", "collection_id", "collections", collections),
+        ("suggestion_contract_rejects", "contract_id", "contracts", contracts),
+        ("suggestion_person_rejects", "person_id", "persons", r.person_ids),
+    ] {
+        for x in ids {
+            sqlx::query(&format!("INSERT OR IGNORE INTO {table} (document_id, {col}) SELECT ?, id FROM {from} WHERE id = ?"))
+                .bind(id)
+                .bind(x)
+                .execute(&st.pool)
+                .await?;
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -97,8 +108,21 @@ mod tests {
         assert_eq!(call(&app, "POST", &reject, &anna, body.clone()).await.0, StatusCode::NOT_FOUND);
         assert_eq!(call(&app, "POST", "/api/admin/check-suggestions", &anna, Value::Null).await.0, StatusCode::FORBIDDEN);
 
+        // Personen in Dokumenten, die sie bearbeiten darf, aber keine Verträge
+        let (_, p) = call(&app, "POST", "/api/persons", &main, json!({ "name": "Erika Mustermann" })).await;
+        sqlx::query("INSERT INTO contracts (name, number, created_at) VALUES ('Geheim', 'AB-12345', 0)").execute(&st.pool).await.unwrap();
+        sqlx::query("UPDATE documents SET content = content || ' Erika Mustermann AB-12345' WHERE id = ?").bind(ids[0]).execute(&st.pool).await.unwrap();
+        let one = json!({ "ids": [ids[0]] });
+        let (_, v) = call(&app, "POST", "/api/suggestions", &anna, one.clone()).await;
+        assert_eq!((&v[0]["persons"][0]["id"], &v[0]["contract"]), (&p, &Value::Null));
+        let (_, v) = call(&app, "POST", "/api/suggestions", &main, one.clone()).await;
+        assert_eq!(v[0]["contract"]["name"], "Geheim");
+        let path = format!("/api/documents/{}/suggestion/reject", ids[0]);
+        assert_eq!(call(&app, "POST", &path, &anna, json!({ "person_ids": [p] })).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(call(&app, "POST", "/api/suggestions", &anna, one).await.1, json!([]));
+
         assert_eq!(call(&app, "POST", &reject, &main, body).await.0, StatusCode::NO_CONTENT);
-        assert_eq!(call(&app, "POST", "/api/suggestions", &main, ask).await.1, json!([]));
+        assert_eq!(call(&app, "POST", "/api/suggestions", &main, json!({ "ids": [ids[3]] })).await.1, json!([]));
         let (_, v) = call(&app, "POST", "/api/admin/check-suggestions", &main, Value::Null).await;
         assert_eq!((&v["checked"], &v["correct"]), (&json!(3), &json!(3)));
         cleanup_test_state(&st);

@@ -462,6 +462,8 @@ fn DetailBody(
                 </textarea>
             </label>
 
+            {(!ro).then(|| view! { <crate::components::suggestions::DetailSuggestions id=id detail=detail /> })}
+
             <div class="field-label">"Sammlungen"</div>
             // `inert`: weder klickbar noch per Tastatur erreichbar
             <div inert=ro><CollectionPicker id=id detail=detail /></div>

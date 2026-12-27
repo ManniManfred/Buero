@@ -529,6 +529,13 @@ fn Documents(contracts: Contracts, item: Memo<Contract>, id: i64) -> impl IntoVi
 pub fn ContractSection(doc: i64, title: String) -> impl IntoView {
     let c = ctx();
     let contracts = Contracts::new();
+    // Über einen Vorschlag verknüpft
+    Effect::new(move |prev: Option<()>| {
+        c.detail_refresh.track();
+        if prev.is_some() {
+            contracts.load();
+        }
+    });
     let split = move |linked: bool| {
         contracts.list.with(|l| {
             let has = |x: &&Contract| x.documents.iter().any(|d| d.id == doc) == linked;
@@ -553,7 +560,10 @@ pub fn ContractSection(doc: i64, title: String) -> impl IntoView {
                     let data = ContractInput { name: title.clone(), months: 1, ..Default::default() };
                     contracts.editing.set(Some(Edit { data, doc: Some(doc), ..Default::default() }));
                 } else if let Ok(id) = v.parse::<i64>() {
-                    spawn_local(contracts.send("PUT", format!("/api/contracts/{id}/documents/{doc}")));
+                    spawn_local(async move {
+                        contracts.send("PUT", format!("/api/contracts/{id}/documents/{doc}")).await;
+                        c.detail_refresh.update(|n| *n += 1);
+                    });
                 }
                 // Auswahl zurücksetzen, sonst löst derselbe Eintrag nicht noch einmal aus
                 event_target::<web_sys::HtmlSelectElement>(&ev).set_value("");
