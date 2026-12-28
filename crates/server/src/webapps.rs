@@ -11,7 +11,8 @@
 //!   GitHub-Release. Fehlt eine Anwendung noch ganz, lädt der Server sie gleich nach dem
 //!   Start, sonst sucht er alle `BUERO_WEBAPP_UPDATES` Stunden (Standard 6)
 //!   danach, prüft die SHA-256-Prüfsumme, die GitHub zur Datei angibt, packt aus,
-//!   legt `.gz`-Fassungen an und schaltet erst danach um.
+//!   legt `.gz`-Fassungen an und schaltet erst danach um. Die kleineren `.br`-Fassungen
+//!   entstehen anschließend im Hintergrund.
 //!
 //! Verwendet wird die höchste vorhandene Version, außer `BUERO_WEBAPP_PIN` legt eine
 //! fest (`wordcraft=0.21.0`) oder schaltet eine Anwendung ab (`deckcraft=off`). Von den
@@ -25,6 +26,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
 use std::time::Duration;
 
@@ -143,6 +145,8 @@ pub struct WebApps {
     status: RwLock<HashMap<&'static str, Status>>,
     /// Nur eine Prüfung zugleich
     checking: tokio::sync::Mutex<()>,
+    /// Nur ein Komprimieren zugleich
+    compressing: AtomicBool,
 }
 
 impl WebApps {
@@ -159,6 +163,7 @@ impl WebApps {
             interval: config.webapp_updates,
             status: RwLock::new(HashMap::new()),
             checking: tokio::sync::Mutex::new(()),
+            compressing: AtomicBool::new(false),
         };
         // Reste abgebrochener Downloads
         if let Ok(rd) = std::fs::read_dir(&this.store) {
@@ -331,7 +336,8 @@ impl WebApps {
                 let _ = remove(&tmp2);
                 unpack(&file2, archive, inner, &tmp2)?;
                 anyhow::ensure!(tmp2.join("index.html").is_file(), "Archiv enthält keine index.html");
-                precompress(&tmp2);
+                // Schlägt es fehl, komprimiert der Server bei jeder Anfrage
+                let _ = precompress(&tmp2, Codec::Gzip);
                 std::fs::write(tmp2.join(MARKER), &v)?;
                 Ok(())
             })
@@ -557,12 +563,61 @@ fn unpack(file: &Path, archive: Archive, inner: Option<&str>, dest: &Path) -> an
 /// Endungen, für die eine `.gz`-Fassung angelegt wird
 const COMPRESS: &[&str] = &["wasm", "js", "mjs", "html", "css", "json", "svg", "dat", "dll", "pdb", "ttf", "otf"];
 
-/// `.gz`-Fassungen neben die Dateien legen (ServeDir liefert sie dann aus, statt bei
-/// jeder Anfrage neu zu komprimieren – die WordCraft-wasm hat über 100 MB)
-fn precompress(dir: &Path) {
+/// Verfahren der vorkomprimierten Fassungen
+#[derive(Clone, Copy)]
+enum Codec {
+    Gzip,
+    /// Mit Qualität (0–11)
+    Brotli(i32),
+}
+
+impl Codec {
+    fn suffix(self) -> &'static str {
+        match self {
+            Codec::Gzip => ".gz",
+            Codec::Brotli(_) => ".br",
+        }
+    }
+}
+
+/// Brotli für nachgeladene Editoren: 11 wäre noch kleiner, bräuchte für die über 100 MB
+/// der WordCraft-wasm aber mehrere Minuten
+const BROTLI_APPS: Codec = Codec::Brotli(9);
+
+fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
+    let mut s = p.to_path_buf().into_os_string();
+    s.push(suffix);
+    s.into()
+}
+
+fn compress_file(src: &Path, dest: &Path, codec: Codec) -> std::io::Result<()> {
+    let mut input = std::fs::File::open(src)?;
+    let out = std::io::BufWriter::new(std::fs::File::create(dest)?);
+    match codec {
+        Codec::Gzip => {
+            let mut enc = flate2::write::GzEncoder::new(out, flate2::Compression::new(6));
+            std::io::copy(&mut input, &mut enc)?;
+            enc.finish()?.flush()
+        }
+        Codec::Brotli(quality) => {
+            // Fenster 2^24: das größte, das Browser verstehen
+            let mut enc = brotli::CompressorWriter::new(out, 1 << 16, quality as u32, 24);
+            std::io::copy(&mut input, &mut enc)?;
+            enc.flush()?;
+            enc.into_inner().flush()
+        }
+    }
+}
+
+/// Vorkomprimierte Fassungen neben die Dateien legen, soweit sie fehlen (ServeDir liefert sie
+/// dann aus, statt bei jeder Anfrage neu und nur flüchtig zu komprimieren – die WordCraft-wasm
+/// hat über 100 MB). Ergebnis: Zahl der neuen Dateien
+fn precompress(dir: &Path, codec: Codec) -> std::io::Result<usize> {
+    let mut count = 0;
+    let mut first_error = None;
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(d) = dirs.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+        for e in std::fs::read_dir(&d)?.flatten() {
             let p = e.path();
             let Ok(meta) = e.metadata() else { continue };
             if meta.is_dir() {
@@ -570,25 +625,59 @@ fn precompress(dir: &Path) {
                 continue;
             }
             let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
-            let mut gz = p.clone().into_os_string();
-            gz.push(".gz");
-            let gz = PathBuf::from(gz);
-            if meta.len() < 1024 || !COMPRESS.contains(&ext.as_str()) || gz.exists() {
+            let dest = with_suffix(&p, codec.suffix());
+            if meta.len() < 1024 || !COMPRESS.contains(&ext.as_str()) || dest.exists() {
                 continue;
             }
-            let res = (|| -> std::io::Result<()> {
-                let mut input = std::fs::File::open(&p)?;
-                let out = std::fs::File::create(&gz)?;
-                let mut enc = flate2::write::GzEncoder::new(std::io::BufWriter::new(out), flate2::Compression::new(6));
-                std::io::copy(&mut input, &mut enc)?;
-                enc.finish()?.flush()
-            })();
-            if let Err(e) = res {
-                tracing::warn!("{}: Komprimieren fehlgeschlagen: {e}", p.display());
-                let _ = std::fs::remove_file(&gz);
+            // Erst fertig umbenennen: Der Ordner wird womöglich schon ausgeliefert
+            let tmp = with_suffix(&dest, ".tmp");
+            match compress_file(&p, &tmp, codec).and_then(|()| std::fs::rename(&tmp, &dest)) {
+                Ok(()) => count += 1,
+                Err(e) => {
+                    tracing::warn!("{}: Komprimieren fehlgeschlagen: {e}", p.display());
+                    let _ = std::fs::remove_file(&tmp);
+                    first_error.get_or_insert(e);
+                }
             }
         }
     }
+    first_error.map_or(Ok(count), Err)
+}
+
+/// `buero-server precompress <Ordner>`: Weboberfläche beim Bauen des Docker-Images gründlich
+/// komprimieren (`.br` und `.gz`)
+pub fn precompress_web(dir: &Path) -> anyhow::Result<()> {
+    let br = precompress(dir, Codec::Brotli(11))?;
+    let gz = precompress(dir, Codec::Gzip)?;
+    anyhow::ensure!(br > 0, "nichts zu komprimieren in {}", dir.display());
+    println!("{}: {br} × Brotli, {gz} × Gzip", dir.display());
+    Ok(())
+}
+
+/// `.br`-Fassungen der verwendeten nachgeladenen Anwendungen im Hintergrund anlegen. Eigener
+/// Thread statt `spawn_blocking`: Darauf würde der Server beim Beenden warten.
+fn compress_in_background(st: &AppState) {
+    if st.webapps.compressing.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let st = st.clone();
+    std::thread::spawn(move || {
+        for a in APPS {
+            let Some(cur) = st.webapps.current(a.id).filter(|c| !c.bundled) else { continue };
+            let start = std::time::Instant::now();
+            match precompress(&cur.dir, BROTLI_APPS) {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(
+                    "{} {}: {n} Dateien mit Brotli komprimiert ({} s)",
+                    shared::craft_name(a.id),
+                    cur.version,
+                    start.elapsed().as_secs()
+                ),
+                Err(e) => tracing::warn!("{}: Komprimieren unvollständig: {e}", shared::craft_name(a.id)),
+            }
+        }
+        st.webapps.compressing.store(false, Ordering::SeqCst);
+    });
 }
 
 /// Regelmäßig nach neuen Versionen suchen (sofern nicht abgeschaltet)
@@ -606,6 +695,7 @@ pub fn spawn(st: AppState) {
                 _ = stop.cancelled() => return,
             }
             st.webapps.check_all(&st.http).await;
+            compress_in_background(&st);
             wait = if st.webapps.incomplete() { RETRY.min(interval) } else { interval };
         }
     });
@@ -622,6 +712,7 @@ pub async fn list(State(st): State<AppState>) -> Json<Vec<WebAppInfo>> {
 /// `POST /api/webapps/check`: jetzt nach neuen Versionen suchen (und nachladen)
 pub async fn check_now(State(st): State<AppState>) -> Json<Vec<WebAppInfo>> {
     st.webapps.check_all(&st.http).await;
+    compress_in_background(&st);
     Json(st.webapps.infos())
 }
 
@@ -789,6 +880,27 @@ mod tests {
     }
 
     #[test]
+    fn precompressing() {
+        let dir = std::env::temp_dir().join(format!("buero-br-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let text = "Büro ".repeat(2000);
+        std::fs::write(dir.join("sub/a.js"), &text).unwrap();
+        std::fs::write(dir.join("klein.js"), "x").unwrap();
+        std::fs::write(dir.join("bild.png"), &text).unwrap();
+        assert_eq!(precompress(&dir, BROTLI_APPS).unwrap(), 1);
+        assert_eq!(precompress(&dir, Codec::Gzip).unwrap(), 1);
+        // Vorhandenes bleibt, `.br` und `.gz` werden nicht nochmals komprimiert
+        assert_eq!(precompress(&dir, BROTLI_APPS).unwrap(), 0);
+        let mut out = String::new();
+        brotli::Decompressor::new(std::fs::File::open(dir.join("sub/a.js.br")).unwrap(), 4096)
+            .read_to_string(&mut out)
+            .unwrap();
+        assert_eq!(out, text);
+        assert_eq!(std::fs::read_dir(dir.join("sub")).unwrap().count(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn asset_names() {
         assert!(craft_asset("wordcraft", "wordcraft-web-0.22.0.zip"));
         assert!(!craft_asset("wordcraft", "wordcraft-0.22.0-linux-x86_64.tar.gz"));
@@ -827,7 +939,7 @@ mod tests {
         }
         let dest = dir.join("out");
         unpack(&file, Archive::Zip, None, &dest).unwrap();
-        precompress(&dest);
+        precompress(&dest, Codec::Gzip).unwrap();
         assert!(dest.join("index.html").is_file());
         assert!(dest.join("snippets/x/inline0.js").is_file());
         assert!(dest.join("app.wasm.gz").is_file());

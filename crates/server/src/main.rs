@@ -48,6 +48,12 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "precompress") {
+        let dir = args.next().ok_or_else(|| anyhow::anyhow!("Aufruf: buero-server precompress <Ordner>"))?;
+        return webapps::precompress_web(std::path::Path::new(&dir));
+    }
+
     let config = config::Config::from_env();
     tokio::fs::create_dir_all(&config.data_dir).await?;
     if config.password.is_none() {

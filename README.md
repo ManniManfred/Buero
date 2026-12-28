@@ -885,12 +885,12 @@ Document Server. Ihre Web-Versionen lädt der Server selbst nach
   gleichnamigen Dokuments dort).
 - **Offline**: Der Service Worker speichert einen Editor beim ersten Öffnen
   (mit Verbindung) und startet ihn danach auch offline; vorgeladen wird nichts
-  (WordCraft allein sind rund 45 MB Download). Ohne Verbindung wird
+  (WordCraft allein sind rund 31 MB Download). Ohne Verbindung wird
   „Speichern“ vorgemerkt und hochgeladen, sobald der Server wieder erreichbar ist.
 - **Desktop-Client**: Der Editor läuft über die Vermittlungsseite
   `/craft-host/` des Servers (die Host-Anbindung der Craft-Apps verlangt
   denselben Ursprung).
-- **Größe**: Die WordCraft-wasm hat über 100 MB (komprimiert rund 45 MB); das
+- **Größe**: Die WordCraft-wasm hat über 100 MB (komprimiert rund 31 MB); das
   erste Öffnen dauert entsprechend. Danach kommt sie aus dem Browser-Cache.
 - Die Editoren sind noch vor Version 1.0 – bei wichtigen Dateien hilft die
   Versionsliste, falls etwas nicht stimmt.
@@ -913,6 +913,8 @@ bleibt liegen, ältere werden gelöscht.
 - Craft-Editoren werden unter `/webapps/<app>/<version>/` ausgeliefert: Nach
   einem Update laden Browser und Service Worker die neue Version, eine alte im
   Cache stört nicht.
+- Nach dem Laden komprimiert der Server die Dateien im Hintergrund gründlich mit Brotli
+  (einmal je Version, etwa ein bis zwei Minuten Rechenzeit); bis dahin liefert er Gzip aus.
 - Klappt etwas mit einer neuen Version nicht: `BUERO_WEBAPP_PIN=wordcraft=0.21.0`
   hält eine Version fest (wird bei Bedarf geladen), `wordcraft=off` schaltet
   einen Editor ab. `BUERO_WEBAPP_UPDATES=off` schaltet das Nachladen ganz ab.

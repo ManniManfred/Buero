@@ -39,7 +39,8 @@ ENV BUERO_VERSION=${BUERO_VERSION}
 # crates/web/licenses.html ist eingecheckt (von Hand aktualisiert, siehe README)
 RUN touch crates/shared/src/lib.rs crates/server/src/main.rs crates/web/src/main.rs \
  && cd crates/web && trunk build --release \
- && cd /src && cargo build --release -p buero-server
+ && cd /src && cargo build --release -p buero-server \
+ && target/release/buero-server precompress crates/web/dist
 
 # ---------------------------------------------------------------------------
 # Klänge für die Wiedergabe in der Noten-Ansicht (MuseScore-Dateien): aus dem

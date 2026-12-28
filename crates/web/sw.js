@@ -6,7 +6,7 @@
 // Caches:
 // - APP: Dateien der Oberfläche (index.html, WebAssembly, Ansichten). Online immer
 //   frisch vom Server, offline aus dem Cache. Sind Dokumente offline gespeichert,
-//   lädt `precache` alle Dateien der Oberfläche vor (Liste vom Server).
+//   lädt `precache` die Dateien der Oberfläche vor (Liste vom Server; `lazy` erst beim Öffnen).
 // - API: zuletzt geladene Stammdaten (Sammlungen, Tags, Anmeldestatus, …).
 // - DOCS: offline gespeicherte Dokumente samt Verzeichnis INDEX. Befüllt wird er von
 //   der Oberfläche (src/offline.rs), hier wird nur gelesen.
@@ -147,6 +147,8 @@ self.addEventListener("fetch", (e) => {
   if (p.startsWith("/webapps/")) return e.respondWith(cacheFirst(req, WEBAPPS, p));
   // Vermittlungsseite der Craft-Editoren (eigene index.html, nicht die der Oberfläche)
   if (p.startsWith("/craft-host/")) return e.respondWith(networkFirst(req, APP, p.endsWith("/") ? p + "index.html" : p, false));
+  // Eigene Seite, darf die gespeicherte Startseite nicht ersetzen
+  if (p === "/licenses.html") return e.respondWith(networkFirst(req, APP, p, false));
   // Oberfläche (auch Freigabeseiten /s/…: dieselbe index.html)
   if (req.mode === "navigate") return e.respondWith(networkFirst(req, APP, "/", false));
   e.respondWith(networkFirst(req, APP, p, false));
@@ -431,6 +433,11 @@ async function precache() {
   for (const f of files) {
     next[f.path] = stamp(f);
     const key = keyOf(f.path);
+    // Selten Gebrauchtes (Lizenzliste, …) kommt erst beim Öffnen in den Cache; Veraltetes weg
+    if (f.lazy) {
+      if (old[f.path] !== stamp(f)) await cache.delete(key);
+      continue;
+    }
     if (old[f.path] !== stamp(f) || !(await cache.match(key))) todo.push(key);
   }
   let failed = 0;
@@ -458,7 +465,7 @@ async function precache() {
 }
 
 // Alte Versionen der Craft-Editoren entfernen (vorgeladen werden sie nicht: das wären bis zu
-// 45 MB Download und über 100 MB Speicher je Editor – gespeichert wird er beim ersten Öffnen)
+// 31 MB Download und über 100 MB Speicher je Editor – gespeichert wird er beim ersten Öffnen)
 async function cleanupWebapps() {
   const r = await fetch("/api/public/webapp-versions", { cache: "no-store" });
   if (!r.ok) throw new Error(`Versionen der Editoren: Fehler ${r.status}`);

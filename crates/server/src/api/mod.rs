@@ -295,6 +295,15 @@ struct WebFile {
     path: String,
     size: u64,
     mtime: u64,
+    /// Nicht vorladen, erst beim ersten Öffnen speichern
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    lazy: bool,
+}
+
+/// Dateien, die der Service Worker nicht vorlädt: die Lizenzliste und die Ersatzdateien von
+/// pdf.js für Browser ohne WebAssembly (dort liefe auch die Oberfläche nicht)
+fn is_lazy(path: &str) -> bool {
+    path == "licenses.html" || path.ends_with("_nowasm_fallback.js")
 }
 
 /// Alle Dateien der Weboberfläche (ohne vorkomprimierte `.br`/`.gz`-Fassungen): Der
@@ -326,7 +335,7 @@ async fn web_files(State(st): State<AppState>) -> axum::response::Response {
                     .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map_or(0, |d| d.as_secs());
-                out.push(WebFile { path: rel, size: meta.len(), mtime });
+                out.push(WebFile { lazy: is_lazy(&rel), path: rel, size: meta.len(), mtime });
             }
         }
         out.sort_by(|a, b| a.path.cmp(&b.path));
