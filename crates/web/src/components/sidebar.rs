@@ -332,6 +332,8 @@ pub fn Sidebar() -> impl IntoView {
                 </For>
             </div>
 
+            <crate::components::persons::PersonSidebar />
+
             <crate::components::farm::FarmSidebar />
 
             <div class="section-head"><span>"Dateiart"</span></div>

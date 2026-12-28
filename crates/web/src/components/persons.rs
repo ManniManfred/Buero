@@ -101,6 +101,34 @@ pub async fn couple(c: Ctx, user: i64, name: String) {
 // ---------------------------------------------------------------------------
 // Dokumente: Filter, Liste, Mehrfachauswahl, Detailansicht
 
+/// Abschnitt „Personen“ der Seitenleiste: Klick filtert die Dokumentliste
+#[component]
+pub fn PersonSidebar() -> impl IntoView {
+    let c = ctx();
+    view! {
+        <Show when=move || c.persons.with(|v| !v.is_empty())>
+            <div class="section-head"><span>"Personen"</span></div>
+            <div class="tag-cloud">
+                <For each=move || c.persons.get() key=|p| (p.id, p.data.name.clone(), p.document_count) let:p>
+                    <PersonFilterChip id=p.id name=p.data.name count=p.document_count />
+                </For>
+            </div>
+        </Show>
+    }
+}
+
+#[component]
+fn PersonFilterChip(id: i64, name: String, count: i64) -> impl IntoView {
+    let c = ctx();
+    let active = move || c.person_filter.with(|f| f.contains(&id));
+    view! {
+        <span class="chip tag" class:active=active title="Nach dieser Person filtern"
+            on:click=move |_| c.person_filter.update(|f| if f.contains(&id) { f.retain(|x| *x != id) } else { f.push(id) })>
+            <Icon name="users" class="sm" />{name}<span class="count">{count}</span>
+        </span>
+    }
+}
+
 /// Filter-Chips über der Liste
 #[component]
 pub fn PersonFilterChips() -> impl IntoView {

@@ -83,7 +83,7 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   - Phrasen `"kaution 1500"`, Ausschluss `-kfz`, `OR`, Feldsuche `title:`, `tags:`, `filename:`, `content:` (und `farm:` für Schläge und Tiere, `person:` für Personen)
   - Treffer-Ausschnitte mit Hervorhebung
   - Durchsucht Titel, Dateiname, Notiz, Tags, Personen, Schläge und Tiere, Sammlungsnamen und Inhalt (unterschiedlich gewichtet)
-  - Kombinierbar mit Filtern (Sammlung, Tags, Dateiart, „Eingang“) und Sortierung
+  - Kombinierbar mit Filtern (Sammlung, Tags, Personen, Dateiart, „Eingang“) und Sortierung
 - **Offline im Browser**: Einzelne Dokumente („Offline speichern“ in der
   Detailansicht) oder ganze Sammlungen samt Untersammlungen (✎ → „Offline
   verfügbar machen“) werden im Browser gespeichert. Ohne Verbindung startet die
@@ -709,7 +709,7 @@ Der Bereich „Personen“ (`#/personen`) führt Personen mit Geburtsdatum, E-Ma
 Zuordnen lassen sich, jeweils auch mehreren Personen:
 
 - **Dokumente** in der Detailansicht oder mehrere auf einmal über die Auswahl in der Liste. Ein Klick auf
-  den Namen in der Liste filtert danach, und die Suche findet Dokumente auch über den Namen (`person:schmidt`).
+  den Namen in der Seitenleiste oder in der Liste filtert danach (mehrere: nur Dokumente, die allen zugeordnet sind), und die Suche findet Dokumente auch über den Namen (`person:schmidt`).
 - **Verträge** beim Vertrag oder bei der Person.
 - **Bankkonten** unter Konten (Konto wählen) oder bei der Person.
 
