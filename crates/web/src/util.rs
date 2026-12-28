@@ -32,6 +32,14 @@ pub fn format_date(d: &str) -> String {
     if p.len() == 3 { format!("{}.{}.{}", p[2], p[1], p[0]) } else { d.to_string() }
 }
 
+/// `2026-03-04T09:30` → `04.03.2026, 09:30`
+pub fn format_minute(d: &str) -> String {
+    match d.split_once('T') {
+        Some((day, time)) => format!("{}, {time}", format_date(day)),
+        None => d.to_string(),
+    }
+}
+
 pub fn status_label(s: &str) -> &'static str {
     match s {
         "pending" => "wartet auf Verarbeitung",

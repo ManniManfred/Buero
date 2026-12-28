@@ -40,6 +40,7 @@ struct Task {
     title: String,
     note: String,
     due: Option<String>,
+    remind: Option<String>,
     repeat: Option<String>,
     starred: bool,
     steps: Vec<TodoStep>,
@@ -175,12 +176,15 @@ pub async fn run(State(st): State<AppState>, Extension(me): Extension<CurrentUse
         let mut position = top(&mut tx, list).await?;
         for t in tasks {
             let todo: i64 = sqlx::query_scalar(
-                "INSERT INTO todos (list_id, title, note, due, repeat, starred, position, created_at, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                "INSERT INTO todos (list_id, title, note, due, remind, reminded, repeat, starred, position, created_at, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
             )
             .bind(list)
             .bind(&t.title)
             .bind(&t.note)
             .bind(&t.due)
+            .bind(&t.remind)
+            // Vergangenes hat Microsoft schon gemeldet
+            .bind(t.remind.as_ref().is_some_and(|r| *r <= super::todos::minute(now())))
             .bind(&t.repeat)
             .bind(t.starred)
             .bind(position)
@@ -347,7 +351,7 @@ fn parse_task(t: &Value) -> Option<Task> {
         done["dateTime"].as_str().and_then(onedrive::parse_time).unwrap_or_else(now)
     });
     let mut due = local(&t["dueDateTime"]).map(|d| d.0);
-    let (mut repeat, mut adjusted) = (None, false);
+    let (mut repeat, mut remind, mut adjusted) = (None, None, false);
     if done_at.is_none() {
         if t["recurrence"].is_object() {
             let (r, exact) = parse_recurrence(&t["recurrence"]);
@@ -361,7 +365,7 @@ fn parse_task(t: &Value) -> Option<Task> {
             }
         }
         if let (Some(true), Some((day, time))) = (t["isReminderOn"].as_bool(), local(&t["reminderDateTime"])) {
-            note.push(format!("Erinnerung in Microsoft To Do: {}, {} Uhr", german(&day), &time[..5]));
+            remind = Some(format!("{day}T{}", &time[..5]));
         }
     }
     let attachments = t["hasAttachments"].as_bool() == Some(true);
@@ -374,6 +378,7 @@ fn parse_task(t: &Value) -> Option<Task> {
         title: if title.is_empty() { "Ohne Titel".into() } else { title.into() },
         note: note.join("\n\n"),
         due,
+        remind,
         repeat,
         starred: t["importance"].as_str() == Some("high"),
         steps: t["checklistItems"]
@@ -604,9 +609,9 @@ mod tests {
         assert_eq!((t.due.as_deref(), t.repeat.as_deref(), t.starred), (Some("2026-03-04"), Some("1w"), true));
         assert_eq!(
             t.note,
-            "Hallo & mehr\n\nWiederholung in Microsoft To Do: jede Woche am Montag und Freitag\n\n\
-             Erinnerung in Microsoft To Do: 04.03.2026, 09:30 Uhr\n\nAnhänge liegen noch in Microsoft To Do"
+            "Hallo & mehr\n\nWiederholung in Microsoft To Do: jede Woche am Montag und Freitag\n\nAnhänge liegen noch in Microsoft To Do"
         );
+        assert_eq!(t.remind.as_deref(), Some("2026-03-04T09:30"));
         assert_eq!(all.todos[2].steps, [TodoStep { title: "Schritt".into(), done: true }]);
 
         // Erneut: nur noch das Erledigte, diesmal privat; gelöschte Aufgaben kommen wieder

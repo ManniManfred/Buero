@@ -102,7 +102,7 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   HTTPS (oder `localhost`); im Desktop-Client gibt es dafür den Sync-Ordner.
 - **Benachrichtigungen (Push)**: Büro meldet sich auf Handy und PC, auch wenn es
   nicht geöffnet ist – bei neuen Blink-Aufnahmen, neuen Dokumenten,
-  Aufgaben (wenn dir jemand eine zuweist, und morgens um 7 Uhr deutscher Zeit, was neu fällig ist)
+  Aufgaben (Erinnerungen, wenn dir jemand eine zuweist, und morgens um 7 Uhr deutscher Zeit, was neu fällig ist)
   und fehlgeschlagener Sicherung nach OneDrive (beim ersten Fehler, dann einmal am
   Tag). Antippen öffnet das Dokument. Einschalten je Gerät unter Einstellungen →
   Benachrichtigungen, dort auch Auswahl der Anlässe und „Test senden“. Neue
@@ -277,7 +277,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   „Erledigt“ ist immer die letzte Spalte. **Wiederkehrende Aufgaben** (täglich, werktags,
   wöchentlich … jährlich): Abhaken legt die nächste an, samt Teilschritten und
   Verknüpfungen; Versäumtes wird übersprungen. Wer versehentlich abhakt und die Aufgabe
-  wieder öffnet, nimmt die neue damit zurück. Aufgaben lassen sich – freiwillig – mit
+  wieder öffnet, nimmt die neue damit zurück. Eine **Erinnerung** mit Datum und Uhrzeit (deutsche Zeit) kommt als
+  Push-Nachricht an den Zuständigen, ohne Zuständigen an alle, die die Aufgabe sehen; nötig sind eingeschaltete
+  Benachrichtigungen auf dem Gerät. Bei wiederkehrenden Aufgaben wandert sie mit. Aufgaben lassen sich – freiwillig – mit
   beliebig vielen **Dokumenten, Schlägen und Tieren verknüpfen**; umgekehrt zeigen die
   Detailansicht eines Dokuments und das Formular eines Schlags bzw. Tiers ihre Aufgaben
   und legen dort neue an. Dokumente im Papierkorb sind solange ausgeblendet, bei
@@ -293,9 +295,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Die **Suche** über den Aufgaben (Taste `/`) findet Wörter in Titel, Notiz, Teilschritten, Liste, Zuständigem und
   Verknüpftem; passen Aufgaben zu einer Dokumentsuche, steht das über deren Treffern. Geladen werden alle offenen und die letzten 500 erledigten Aufgaben.
   **Import aus Microsoft To Do** (Einstellungen → Aufgaben): Listen auswählen und mit Notizen, Teilschritten,
-  Fälligkeit, Wiederholung und Stern übernehmen, auf Wunsch auch Erledigtes. Es braucht dieselbe App-Registrierung wie die
+  Fälligkeit, Erinnerung, Wiederholung und Stern übernehmen, auf Wunsch auch Erledigtes. Es braucht dieselbe App-Registrierung wie die
   [Sicherung nach OneDrive](#sicherung-nach-onedrive); Büro darf die Aufgaben nur lesen und speichert den Zugang nicht. Schon
-  Importiertes wird übersprungen. Erinnerungszeiten und Wiederholungen, die Büro so nicht kennt (z. B. montags und freitags),
+  Importiertes wird übersprungen. Wiederholungen, die Büro so nicht kennt (z. B. montags und freitags),
   stehen in der Notiz; Anhänge und „Mein Tag“ bleiben zurück.
   **Aufgaben aus einem Foto** (Kamera-Symbol über den Aufgaben, `#/aufgaben/alle/foto`): Zettel aufnehmen oder Bild wählen,
   Vorschläge prüfen und anlegen; jede Zeile wird eine Aufgabe. Das Foto verlässt den Server nicht und wird nicht gespeichert:
@@ -1211,7 +1213,7 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `GET/POST` | `/api/collections` · `PATCH/DELETE /api/collections/{id}` | Sammlungen (mit `parent_id`) |
 | `GET` | `/api/sync?since=` | Alle Dokumente und Sammlungen in Kurzform für den Sync-Ordner → `{ "state", "unchanged", "collections", "documents" }`; mit `since` = letzter `state` nur dann Listen, wenn sich etwas geändert hat |
 | `GET/POST` | `/api/tags` · `PATCH/DELETE /api/tags/{id}` | Tags |
-| `GET/POST` | `/api/todos` · `PATCH/DELETE /api/todos/{id}` | Aufgaben samt Listen · anlegen, ändern, löschen. `repeat`: Anzahl und Einheit `d`, `w`, `m`, `y`, z. B. `2w`; `1t` = werktags; leer = keine. `assignee_id`: Benutzer, `-1` = Hauptanmeldung, `0` = niemand |
+| `GET/POST` | `/api/todos` · `PATCH/DELETE /api/todos/{id}` | Aufgaben samt Listen · anlegen, ändern, löschen. `remind`: Erinnerung `JJJJ-MM-TTTHH:MM` in deutscher Zeit, leer = keine. `repeat`: Anzahl und Einheit `d`, `w`, `m`, `y`, z. B. `2w`; `1t` = werktags; leer = keine. `assignee_id`: Benutzer, `-1` = Hauptanmeldung, `0` = niemand |
 | `GET` | `/api/documents/{id}/history` · `/api/todos/{id}/history` · `/api/history?q=&actor=&kind=&before=` | Verlauf eines Dokuments bzw. einer Aufgabe · alles (nur Verwalter; je 100, weiter mit `before` = letzte `id`) |
 | `POST` | `/api/todos/{id}/move` | Karte im Board verschieben: `{ "column_id", "before" }` (vor diese Aufgabe, sonst ans Ende) |
 | `POST` | `/api/todo-lists` · `PATCH/DELETE /api/todo-lists/{id}` · `POST /api/todo-lists/{id}/columns` · `PATCH/DELETE /api/todo-columns/{id}` | Aufgabenlisten (`{ "name", "color", "private", "group" }`) · Board-Spalten |

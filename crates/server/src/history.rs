@@ -157,6 +157,7 @@ impl Kind {
                 "SELECT id, 'title', NULL, title FROM todos WHERE id IN ids \
                  UNION ALL SELECT id, 'note', NULL, note FROM todos WHERE id IN ids AND note <> '' \
                  UNION ALL SELECT id, 'due', NULL, due FROM todos WHERE id IN ids AND due IS NOT NULL \
+                 UNION ALL SELECT id, 'remind', NULL, remind FROM todos WHERE id IN ids AND remind IS NOT NULL \
                  UNION ALL SELECT id, 'repeat', NULL, repeat FROM todos WHERE id IN ids AND repeat IS NOT NULL \
                  UNION ALL SELECT id, 'starred', NULL, '' FROM todos WHERE id IN ids AND starred \
                  UNION ALL SELECT id, 'done', NULL, '' FROM todos WHERE id IN ids AND done_at IS NOT NULL \

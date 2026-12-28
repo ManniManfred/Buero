@@ -76,6 +76,7 @@ fn text(c: &Change) -> String {
         "end" => ("Ende", false),
         "pause" => ("Pause", false),
         "project" => ("Projekt", false),
+        "remind" => ("Erinnerung", false),
         "repeat" => ("Wiederholung", false),
         "list" => ("Liste", false),
         "group" => ("Gruppe", false),
@@ -105,6 +106,7 @@ fn text(c: &Change) -> String {
     };
     let value = |v: &String| match c.field.as_str() {
         "date" | "due" | "birth_date" => format_date(v),
+        "remind" => crate::util::format_minute(v),
         "repeat" => repeat_label(v),
         _ => format!("„{v}“"),
     };
@@ -279,6 +281,7 @@ mod tests {
             ("todo", "done", None, Some(""), "Erledigt"),
             ("todo", "done", Some(""), None, "Wieder geöffnet"),
             ("todo", "repeat", None, Some("3w"), "Wiederholung: Alle 3 Wochen"),
+            ("todo", "remind", None, Some("2026-03-04T09:30"), "Erinnerung: 04.03.2026, 09:30"),
             ("user", "collection", Some("A (nur lesen)"), Some("A (bearbeiten)"), "Sammlung: „A (nur lesen)“ → „A (bearbeiten)“"),
         ] {
             assert_eq!(text(&change(kind, field, old, new)), want);

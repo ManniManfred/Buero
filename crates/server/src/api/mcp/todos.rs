@@ -46,6 +46,7 @@ pub(super) fn tool_defs(perm: Perm) -> Vec<Value> {
         "title": { "type": "string" },
         "list_id": { "type": "integer", "description": "Aufgabenliste (siehe lists in list_todos), sonst die erste" },
         "due": { "type": "string", "description": "Fällig am, YYYY-MM-DD" },
+        "remind": { "type": "string", "description": "Erinnerung per Push-Nachricht, YYYY-MM-DDTHH:MM (deutsche Zeit)" },
         "repeat": { "type": "string", "description": "Wiederholung: Anzahl und Einheit d, w, m oder y, z. B. 2w; 1t = werktags. \
             Ohne due ab heute" },
         "note": { "type": "string" },
@@ -123,6 +124,7 @@ async fn to_json(st: &AppState, lock: &Access, all: &Todos, list: &[&Todo], perm
                 "list": all.lists.iter().find(|l| l.id == t.list_id).map(|l| &l.name),
                 "status": all.lists.iter().flat_map(|l| &l.columns).find(|c| c.id == t.column_id && !t.is_done()).map_or("Erledigt", |c| &c.name),
                 "due": t.due,
+                "remind": t.remind,
                 "repeat": t.repeat,
                 "starred": t.starred,
                 "done": t.is_done(),
@@ -199,6 +201,7 @@ async fn create(st: &AppState, lock: &Access, args: &Value, perm: Perm) -> Resul
         title: string(args, "title"),
         list_id: int(args, "list_id"),
         due: text("due"),
+        remind: text("remind"),
         repeat: text("repeat"),
         note: string(args, "note"),
         starred: args.get("starred").and_then(Value::as_bool).unwrap_or(false),

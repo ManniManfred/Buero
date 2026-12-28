@@ -1675,6 +1675,9 @@ pub struct Todo {
     pub note: String,
     /// Fällig am `YYYY-MM-DD`
     pub due: Option<String>,
+    /// Erinnerung `YYYY-MM-DDTHH:MM` in deutscher Zeit
+    #[serde(default)]
+    pub remind: Option<String>,
     pub starred: bool,
     /// Wiederholung, siehe [`parse_repeat`]
     #[serde(default)]
@@ -1787,6 +1790,9 @@ pub struct TodoInput {
     pub column_id: Option<i64>,
     #[serde(default)]
     pub due: Option<String>,
+    /// Erinnerung `YYYY-MM-DDTHH:MM` in deutscher Zeit
+    #[serde(default)]
+    pub remind: Option<String>,
     #[serde(default)]
     pub starred: bool,
     #[serde(default)]
@@ -1813,6 +1819,9 @@ pub struct TodoUpdate {
     /// Leer = kein Datum (beendet auch die Wiederholung)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<String>,
+    /// Erinnerung `YYYY-MM-DDTHH:MM` in deutscher Zeit; leer = keine
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remind: Option<String>,
     /// Wiederholung, siehe [`parse_repeat`]; leer = keine. Ohne Datum wird die Aufgabe heute fällig.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<String>,

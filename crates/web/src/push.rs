@@ -139,6 +139,11 @@ fn saved() -> Option<PushEvents> {
     crate::api::load(KEY_PUSH).and_then(|s| serde_json::from_str(&s).ok())
 }
 
+/// Meldet sich dieses Gerät wegen Aufgaben?
+pub fn todos_on() -> bool {
+    supported() && push_permission() == "granted" && saved().is_some_and(|e| e.todos)
+}
+
 fn js_error(e: JsValue) -> String {
     js_sys::Reflect::get(&e, &"message".into())
         .ok()
@@ -309,7 +314,7 @@ fn PushSettings() -> impl IntoView {
         <h4>"Benachrichtigen bei"</h4>
         {event("Neue Kamera-Aufnahme (Blink)", |e| e.blink, |e, v| e.blink = v)}
         {event("Neue Dokumente (Upload von anderen Geräten, E-Mail, Freigaben, KI-Zugang, …)", |e| e.documents, |e, v| e.documents = v)}
-        {event("Aufgaben: mir zugewiesen, und morgens um 7 Uhr, was fällig ist", |e| e.todos, |e, v| e.todos = v)}
+        {event("Aufgaben: Erinnerungen, mir zugewiesen, und morgens um 7 Uhr, was fällig ist", |e| e.todos, |e, v| e.todos = v)}
         {c.is_admin().then(|| event("Sicherung nach OneDrive fehlgeschlagen", |e| e.backup, |e, v| e.backup = v))}
         <div class="button-row">
             <button disabled=move || busy.get() || endpoint.with(Option::is_none) on:click=test>

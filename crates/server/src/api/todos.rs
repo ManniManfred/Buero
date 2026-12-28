@@ -46,6 +46,7 @@ struct Row {
     title: String,
     note: String,
     due: Option<String>,
+    remind: Option<String>,
     repeat: Option<String>,
     starred: bool,
     assignee_id: Option<i64>,
@@ -77,7 +78,7 @@ pub(super) async fn load(pool: &SqlitePool, rights: &Rights, user: i64) -> AppRe
         }
     }
 
-    let cols = format!("id, list_id, column_id, title, note, due, repeat, starred, {ASSIGNEE} AS assignee_id, created_at, done_at");
+    let cols = format!("id, list_id, column_id, title, note, due, remind, repeat, starred, {ASSIGNEE} AS assignee_id, created_at, done_at");
     let mut rows: Vec<Row> = sqlx::query_as(&format!("SELECT {cols} FROM todos WHERE done_at IS NULL AND {IN_VISIBLE} ORDER BY list_id, position, id DESC"))
         .bind(user)
         .fetch_all(&mut *tx)
@@ -134,6 +135,7 @@ pub(super) async fn load(pool: &SqlitePool, rights: &Rights, user: i64) -> AppRe
             title: r.title,
             note: r.note,
             due: r.due,
+            remind: r.remind,
             repeat: r.repeat,
             starred: r.starred,
             assignee_id: r.assignee_id,
@@ -163,6 +165,30 @@ fn clean_date(d: Option<&str>) -> AppResult<Option<String>> {
         Some(d) if valid_date(d) => Ok(Some(d.to_string())),
         Some(_) => Err(AppError::bad_request("Ungültiges Datum (erwartet JJJJ-MM-TT)")),
     }
+}
+
+/// Zeitpunkt einer Erinnerung; leer = keine
+fn clean_remind(r: Option<&str>) -> AppResult<Option<String>> {
+    let Some(r) = r.map(str::trim).filter(|r| !r.is_empty()) else { return Ok(None) };
+    let valid = r.split_once('T').is_some_and(|(day, time)| {
+        let time = time.as_bytes();
+        let digit = |n: usize| time[n].is_ascii_digit();
+        // Auch den 30. Februar ablehnen: Hin- und zurückgerechnet ergäbe er einen anderen Tag
+        date_to_ts(day).is_some_and(|t| fmt_date(t) == day) && time.len() == 5 && time[2] == b':' && [0, 1, 3, 4].into_iter().all(digit) && &time[..2] < b"24".as_slice() && time[3] < b'6'
+    });
+    valid.then(|| Some(r.to_string())).ok_or_else(|| AppError::bad_request("Ungültige Erinnerung (erwartet JJJJ-MM-TTTHH:MM)"))
+}
+
+/// Zeitpunkt in der Form einer Erinnerung
+pub(super) fn minute(ts: i64) -> String {
+    let (day, time) = local_date_time(ts);
+    format!("{day}T{}", &time[..5])
+}
+
+/// Erinnerung der nächsten Aufgabe: gleiche Uhrzeit, gleicher Abstand zur Fälligkeit
+fn shift_remind(remind: &str, due: &str, next: &str) -> Option<String> {
+    let (day, time) = remind.split_once('T')?;
+    Some(format!("{}T{time}", fmt_date(date_to_ts(day)? - date_to_ts(due)? + date_to_ts(next)?)))
 }
 
 /// Liste einer Aufgabe, die `me` sehen darf
@@ -316,20 +342,23 @@ fn next_due(due: &str, day: i64, repeat: &str, today: &str) -> Option<String> {
 
 /// Eben abgehakt: Kehrt die Aufgabe wieder, entsteht die nächste. Die Wiederholung geht auf sie über.
 async fn succeed(c: &mut SqliteConnection, id: i64) -> AppResult<()> {
-    let row: Option<(String, Option<i64>, String)> =
-        sqlx::query_as("SELECT due, repeat_day, repeat FROM todos WHERE id = ? AND due IS NOT NULL AND repeat IS NOT NULL")
+    let row: Option<(String, Option<i64>, String, Option<String>)> =
+        sqlx::query_as("SELECT due, repeat_day, repeat, remind FROM todos WHERE id = ? AND due IS NOT NULL AND repeat IS NOT NULL")
             .bind(id)
             .fetch_optional(&mut *c)
             .await?;
-    let Some((due, day, repeat)) = row else { return Ok(()) };
+    let Some((due, day, repeat, remind)) = row else { return Ok(()) };
     let day = day.or_else(|| due[8..].parse().ok()).unwrap_or(1);
     let today = local_date_time(now()).0;
     let Some(next) = next_due(&due, day, &repeat, &today) else { return Ok(()) };
+    let remind = remind.and_then(|r| shift_remind(&r, &due, &next));
     let new: i64 = sqlx::query_scalar(
-        "INSERT INTO todos (list_id, title, note, due, repeat, repeat_day, starred, assignee_id, for_main, position, created_at) \
-         SELECT list_id, title, note, ?, repeat, ?, starred, assignee_id, for_main, position, ? FROM todos WHERE id = ? RETURNING id",
+        "INSERT INTO todos (list_id, title, note, due, remind, reminded, repeat, repeat_day, starred, assignee_id, for_main, position, created_at) \
+         SELECT list_id, title, note, ?, ?, ?, repeat, ?, starred, assignee_id, for_main, position, ? FROM todos WHERE id = ? RETURNING id",
     )
     .bind(next)
+    .bind(&remind)
+    .bind(remind.as_ref().is_some_and(|r| *r <= minute(now())))
     .bind(day)
     .bind(now())
     .bind(id)
@@ -386,16 +415,19 @@ async fn notify_assigned(st: &AppState, me: &CurrentUser, id: i64, user: i64) {
 /// Ab dieser Stunde (deutsche Zeit) werden fällige Aufgaben gemeldet
 const REMIND_HOUR: i64 = 7;
 
-/// Hintergrundaufgabe: morgens an fällige Aufgaben erinnern
+/// Hintergrundaufgabe: morgens fällige Aufgaben melden und zur gewünschten Zeit an einzelne erinnern
 pub fn spawn(st: AppState) {
     tokio::spawn(async move {
         loop {
             if let Err(e) = remind(&st, now()).await {
                 tracing::warn!("Fällige Aufgaben nicht gemeldet: {e:#}");
             }
+            if let Err(e) = remind_single(&st, now()).await {
+                tracing::warn!("Erinnerungen an Aufgaben nicht verschickt: {e:#}");
+            }
             tokio::select! {
                 _ = st.restart.cancelled() => break,
-                _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+                _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => {}
             }
         }
     });
@@ -432,6 +464,35 @@ async fn remind(st: &AppState, now: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Erinnerungen, deren Zeit gekommen ist: an den Zuständigen, sonst an alle, die die Aufgabe sehen.
+/// War der Server aus, kommen sie danach.
+async fn remind_single(st: &AppState, now: i64) -> anyhow::Result<()> {
+    type Due = (i64, String, Option<String>, bool, bool, Option<i64>, Option<i64>);
+    // Schon vor dem Versand vermerken, siehe [`remind`]; Erledigtes gleich mit, damit es nach dem Wiederöffnen still bleibt
+    let list: Vec<Due> = sqlx::query_as(
+        "UPDATE todos SET reminded = 1 WHERE remind IS NOT NULL AND NOT reminded AND remind <= ? \
+         RETURNING id, title, due, done_at IS NOT NULL, for_main, assignee_id, (SELECT private_to FROM todo_lists WHERE id = list_id)",
+    )
+    .bind(minute(now))
+    .fetch_all(&st.pool)
+    .await?;
+    for (id, title, due, done, for_main, assignee, private) in list {
+        if done {
+            continue;
+        }
+        let users: Vec<i64> = match if for_main { Some(0) } else { assignee.or(private) } {
+            Some(user) => vec![user],
+            None => sqlx::query_scalar("SELECT DISTINCT IFNULL(user_id, 0) FROM push_devices WHERE todos").fetch_all(&st.pool).await?,
+        };
+        let due = due.map(|d| format!("\nFällig am {}.{}.{}", &d[8..], &d[5..7], &d[..4])).unwrap_or_default();
+        let msg = Message::new("Erinnerung", &format!("{}{due}", push::shorten(&title, 300)), format!("/#/aufgaben/alle/aufgabe/{id}"), &format!("aufgabe-{id}"));
+        for user in users {
+            push::notify(st, push::Kind::Todos(user), msg.clone()).await;
+        }
+    }
+    Ok(())
+}
+
 fn due_message(due: &[(i64, String, String)], today: &str) -> Message {
     let mut lines: Vec<String> =
         due.iter().take(4).map(|(_, title, d)| format!("{}{}", push::shorten(title, 80), if d.as_str() < today { " (überfällig)" } else { "" })).collect();
@@ -462,6 +523,7 @@ pub async fn create(State(st): State<AppState>, rights: Rights, Extension(me): E
     let repeat = i.repeat.as_deref().map(str::trim).filter(|r| !r.is_empty());
     check_repeat(repeat.unwrap_or(""))?;
     let due = clean_date(i.due.as_deref())?.or_else(|| repeat.map(|_| local_date_time(now()).0));
+    let remind = clean_remind(i.remind.as_deref())?;
     let my_day = clean_date(i.my_day.as_deref())?;
     let assignee = i.assignee_id.unwrap_or(0);
     check_assignee(&st, assignee).await?;
@@ -476,14 +538,16 @@ pub async fn create(State(st): State<AppState>, rights: Rights, Extension(me): E
     }
     let position = top(&mut tx, list).await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO todos (list_id, column_id, title, note, due, repeat, starred, assignee_id, for_main, position, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        "INSERT INTO todos (list_id, column_id, title, note, due, remind, reminded, repeat, starred, assignee_id, for_main, position, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
     )
     .bind(list)
     .bind(i.column_id)
     .bind(title)
     .bind(&i.note)
     .bind(due)
+    .bind(&remind)
+    .bind(remind.as_ref().is_some_and(|r| *r <= minute(now())))
     .bind(repeat)
     .bind(i.starred)
     .bind(Some(assignee).filter(|a| *a > 0))
@@ -529,6 +593,10 @@ pub async fn update(
             .bind(id)
             .execute(&mut *tx)
             .await?;
+    }
+    if let Some(r) = &u.remind {
+        let r = clean_remind(Some(r))?;
+        sqlx::query("UPDATE todos SET remind = ?1, reminded = IFNULL(?1 <= ?2, 0) WHERE id = ?3").bind(r).bind(minute(now())).bind(id).execute(&mut *tx).await?;
     }
     if let Some(r) = u.repeat.as_deref().map(str::trim) {
         check_repeat(r)?;
@@ -1177,6 +1245,77 @@ mod tests {
         let row = |id, t: &str, d: &str| (id, t.to_string(), d.to_string());
         let m = due_message(&[row(1, "A", "2026-03-04"), row(2, "B", "2026-03-01")], "2026-03-04");
         assert_eq!((m.title.as_str(), m.body.as_str()), ("2 Aufgaben fällig", "A\nB (überfällig)"));
+        cleanup_test_state(&st);
+    }
+
+    #[tokio::test]
+    async fn single_reminders() {
+        use crate::push::tests::{browser, fake, wait_for};
+        let (st, _rx) = test_state().await;
+        let (base, seen) = fake().await;
+        sqlx::query("INSERT INTO users (id, name, password_hash, active, created_at) VALUES (1, 'Anna', '', 1, 1)").execute(&st.pool).await.unwrap();
+        let anna = browser(&st, format!("{base}/anna"), "", true).await;
+        browser(&st, format!("{base}/haupt"), "", true).await;
+        sqlx::query("UPDATE push_devices SET user_id = 1 WHERE endpoint LIKE '%/anna'").execute(&st.pool).await.unwrap();
+        let paths = || {
+            let mut v: Vec<String> = seen.lock().unwrap().drain(..).map(|s| s.0).collect();
+            v.sort();
+            v
+        };
+        for bad in ["2099-03-04", "2099-03-04T24:00", "2099-03-04T09:60", "2099-02-30T09:00", "2099-03-04T9:00", "2099-03-04 09:00", "2099-03-04T0é:0"] {
+            assert!(clean_remind(Some(bad)).is_err(), "{bad}");
+        }
+        let at = |r: &str| TodoUpdate { remind: Some(r.into()), ..Default::default() };
+        // 8 Uhr UTC = 9 Uhr im Winter
+        let nine = date_to_ts("2099-03-04").unwrap() + 8 * 3600;
+        let id = add(&st, "Zaun").await;
+        change(&st, id, TodoUpdate { due: Some("2099-03-05".into()), repeat: Some("1w".into()), ..at("2099-03-04T09:00") }).await.unwrap();
+        assert_eq!(one(&st, id).await.remind.as_deref(), Some("2099-03-04T09:00"));
+        remind_single(&st, nine - 60).await.unwrap();
+        wait_for(&seen, 0).await;
+        remind_single(&st, nine).await.unwrap();
+        remind_single(&st, nine + 60).await.unwrap();
+        wait_for(&seen, 2).await;
+        let body = seen.lock().unwrap().iter().find(|s| s.0 == "/anna").unwrap().2.clone();
+        let m = anna.open(&body);
+        assert_eq!((m["title"].as_str(), m["body"].as_str()), (Some("Erinnerung"), Some("Zaun\nFällig am 05.03.2099")));
+        assert_eq!(m["url"], format!("/#/aufgaben/alle/aufgabe/{id}"));
+        assert_eq!(paths(), ["/anna", "/haupt"]);
+
+        // Neu gestellt, nur an die Zuständige
+        change(&st, id, TodoUpdate { assignee_id: Some(1), ..at("2099-03-04T10:00") }).await.unwrap();
+        wait_for(&seen, 1).await;
+        paths();
+        remind_single(&st, nine + 3600).await.unwrap();
+        wait_for(&seen, 1).await;
+        assert_eq!(paths(), ["/anna"]);
+
+        // Die nächste erinnert wieder einen Tag vorher
+        change(&st, id, TodoUpdate { done: Some(true), ..Default::default() }).await.unwrap();
+        let next = all(&st).await.todos.into_iter().find(|t| t.id != id).unwrap();
+        assert_eq!((next.due.as_deref(), next.remind.as_deref()), (Some("2099-03-12"), Some("2099-03-11T10:00")));
+        assert_eq!(shift_remind("2026-02-28T07:30", "2026-03-01", "2026-04-01").as_deref(), Some("2026-03-31T07:30"));
+        // Erledigtes schweigt, auch nach dem Wiederöffnen; Vergangenes meldet sich nicht sofort
+        change(&st, next.id, TodoUpdate { repeat: Some(String::new()), done: Some(true), ..Default::default() }).await.unwrap();
+        remind_single(&st, nine + 8 * 86400).await.unwrap();
+        change(&st, next.id, TodoUpdate { done: Some(false), ..Default::default() }).await.unwrap();
+        change(&st, id, at("2020-01-01T08:00")).await.unwrap();
+        change(&st, id, TodoUpdate { done: Some(false), ..Default::default() }).await.unwrap();
+        remind_single(&st, nine + 9 * 86400).await.unwrap();
+        wait_for(&seen, 0).await;
+        change(&st, id, at("")).await.unwrap();
+        assert!(one(&st, id).await.remind.is_none());
+
+        // Private Liste: nur an die Besitzerin
+        let mut c = st.pool.acquire().await.unwrap();
+        let list = insert_list(&mut c, "Meins", None, Some(1)).await.unwrap();
+        drop(c);
+        let new = TodoInput { title: "Geheim".into(), list_id: Some(list), remind: Some("2099-05-01T09:00".into()), ..Default::default() };
+        let owner = CurrentUser { id: 1, name: "Anna".into(), admin: false, scoped: false };
+        let _ = create(State(st.clone()), Rights::full(), Extension(owner), Json(new)).await.unwrap();
+        remind_single(&st, date_to_ts("2099-05-02").unwrap()).await.unwrap();
+        wait_for(&seen, 1).await;
+        assert_eq!(paths(), ["/anna"]);
         cleanup_test_state(&st);
     }
 

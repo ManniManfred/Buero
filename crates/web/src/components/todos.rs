@@ -38,6 +38,12 @@ fn day(days: i32) -> String {
     format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
 }
 
+/// Zeitpunkt wie im Feld für Erinnerungen: in so vielen Minuten
+fn minute(minutes: f64) -> String {
+    let d = js_sys::Date::new(&(js_sys::Date::now() + minutes * 60_000.0).into());
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}", d.get_full_year(), d.get_month() + 1, d.get_date(), d.get_hours(), d.get_minutes())
+}
+
 /// Nummer des angemeldeten Benutzers (0 = Hauptanmeldung)
 fn me(c: Ctx) -> i64 {
     c.me.with_untracked(|m| m.user_id)
@@ -689,6 +695,9 @@ fn Meta(t: Todo, #[prop(optional)] list: Option<String>) -> impl IntoView {
             {due.map(|(d, late)| view! {
                 <span class="todo-date" class:late=late title="Fällig"><Icon name="calendar" class="sm" />{due_label(&d, &today(), &day(1))}</span>
             })}
+            {t.remind.clone().filter(|r| !t.is_done() && *r > minute(0.0)).map(|r| { let (d, time) = r.split_once('T').unwrap_or((&r, "")); view! {
+                <span class="muted" title="Erinnerung"><Icon name="bell" class="sm" />{format!("{}, {time}", due_label(d, &today(), &day(1)))}</span>
+            } })}
             {t.repeat.as_deref().map(|r| { let l = repeat_label(r); view! {
                 <span class="muted" role="img" title=l.clone() aria-label=l><Icon name="rotate" class="sm" /></span>
             } })}
@@ -1006,12 +1015,14 @@ fn TodoForm(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
         }
     };
     on_cleanup(flush.clone());
-    let (draft_title, draft_note) = (draft.clone(), draft);
-    let (flush_title, flush_note) = (flush.clone(), flush);
+    let (draft_title, draft_note, draft_remind) = (draft.clone(), draft.clone(), draft);
+    let (flush_title, flush_note, flush_remind) = (flush.clone(), flush.clone(), flush);
 
     let title = Memo::new(move |_| get().title);
     let note = Memo::new(move |_| get().note);
     let due = Memo::new(move |_| get().due.unwrap_or_default());
+    let remind = Memo::new(move |_| get().remind.unwrap_or_default());
+    let set_remind = move |r: String| set(TodoUpdate { remind: Some(r), ..Default::default() });
     let repeat = Memo::new(move |_| get().repeat.unwrap_or_default());
     let done = Memo::new(move |_| get().is_done());
     let starred = Memo::new(move |_| get().starred);
@@ -1113,6 +1124,30 @@ fn TodoForm(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
                 set(TodoUpdate { my_day: Some(day), ..Default::default() });
             }><Icon name="sun" class="sm" />"Mein Tag"</button>
         </div>
+
+        <Show when=move || !done.get()>
+            <div class="field-label">"Erinnerung"</div>
+            <div class="button-row todo-quick todo-remind">
+                // Erst beim Verlassen speichern: Beim Tippen ist schon mancher Zwischenstand ein gültiger Zeitpunkt
+                <input type="datetime-local" aria-label="Erinnern am" max="9999-12-31T23:59" prop:value=move || remind.get()
+                    on:input={ let draft = draft_remind.clone(); move |ev| draft.lock().unwrap().remind = Some(event_target_value(&ev)) }
+                    on:blur={ let flush = flush_remind.clone(); move |_| flush() } />
+                <button type="button" on:click=move |_| set_remind(minute(60.0))>"In 1 Stunde"</button>
+                <button type="button" on:click=move |_| set_remind(format!("{}T08:00", day(1)))>"Morgen 8 Uhr"</button>
+                <Show when=move || !remind.with(String::is_empty)>
+                    <button type="button" on:click=move |_| set_remind(String::new())>"Keine"</button>
+                </Show>
+            </div>
+            {move || remind.with(|r| if r.is_empty() {
+                None
+            } else if *r <= minute(0.0) {
+                Some("Dieser Zeitpunkt ist vorbei.")
+            } else if !crate::push::todos_on() {
+                Some("Dieses Gerät meldet sich nicht: Benachrichtigungen für Aufgaben sind hier aus (Einstellungen → Benachrichtigungen).")
+            } else {
+                None
+            }).map(|t| view! { <p class="muted small todo-remind-hint">{t}</p> })}
+        </Show>
 
         <div class="field-label">"Teilschritte"</div>
         <Steps id=id todo=todo />
