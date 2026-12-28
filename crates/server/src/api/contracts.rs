@@ -80,13 +80,21 @@ struct Booking {
 
 /// Steht die Nummer für sich im Text? Leer- und Trennzeichen zählen nicht, denn
 /// Banken brechen den Verwendungszweck mitten im Wort um.
-pub(crate) fn contains_number(text: &str, number: &str) -> bool {
-    let clean = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<Vec<char>>();
-    let number = clean(number);
+fn contains_number(text: &str, number: &str) -> bool {
+    has_number(&lower_chars(text), number)
+}
+
+/// Text für [`has_number`]
+pub(crate) fn lower_chars(text: &str) -> Vec<char> {
+    text.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// Wie [`contains_number`], um in einem Text viele Nummern zu suchen
+pub(crate) fn has_number(text: &[char], number: &str) -> bool {
+    let number: Vec<char> = number.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     if number.len() < MIN_NUMBER {
         return false;
     }
-    let text: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
     // Teil eines längeren Worts bzw. einer längeren Zahl?
     let joined = |a: char, b: char| (a.is_ascii_digit() && b.is_ascii_digit()) || (a.is_alphabetic() && b.is_alphabetic());
     (0..text.len()).any(|start| {

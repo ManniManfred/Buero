@@ -186,7 +186,7 @@ pub(super) async fn check_overlap(conn: &mut SqliteConnection, id: Option<i64>, 
     Err(AppError::bad_request(format!("Überschneidet sich mit {}, {} – {end}", german(&date), format_clock(start))))
 }
 
-fn german(date: &str) -> String {
+pub(super) fn german(date: &str) -> String {
     let p: Vec<&str> = date.split('-').collect();
     if let [y, m, d] = p[..] { format!("{d}.{m}.{y}") } else { date.to_string() }
 }

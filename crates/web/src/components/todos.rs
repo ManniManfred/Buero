@@ -84,16 +84,44 @@ async fn post<B: Serialize>(c: Ctx, path: &str, body: &B) -> Option<i64> {
     }
 }
 
-fn change(c: Ctx, id: i64, u: TodoUpdate) {
+type Step = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>>;
+
+thread_local! {
+    /// Offene Änderungen und ob sie gerade gesendet werden
+    static QUEUE: std::cell::RefCell<(std::collections::VecDeque<Step>, bool)> = Default::default();
+}
+
+/// Änderungen nacheinander senden: Verlässt man ein Feld mit einem Klick auf einen Knopf, sind es
+/// zwei zugleich, und die spätere muss gelten. Neu geladen wird nach der letzten.
+fn in_order(c: Ctx, step: Step) {
+    let busy = QUEUE.with_borrow_mut(|q| {
+        q.0.push_back(step);
+        std::mem::replace(&mut q.1, true)
+    });
+    if busy {
+        return;
+    }
     spawn_local(async move {
-        call(c, "PATCH", &format!("/api/todos/{id}"), Some(&u)).await;
+        loop {
+            while let Some(step) = QUEUE.with_borrow_mut(|q| q.0.pop_front()) {
+                if let Err(e) = step.await {
+                    c.notify(e, true);
+                }
+            }
+            c.load_todos().await;
+            if QUEUE.with_borrow_mut(|q| { q.1 = !q.0.is_empty(); !q.1 }) {
+                return;
+            }
+        }
     });
 }
 
+fn change(c: Ctx, id: i64, u: TodoUpdate) {
+    in_order(c, Box::pin(async move { c.api.send_empty("PATCH", &format!("/api/todos/{id}"), Some(&u)).await }));
+}
+
 fn move_to(c: Ctx, id: i64, m: TodoMove) {
-    spawn_local(async move {
-        call(c, "POST", &format!("/api/todos/{id}/move"), Some(&m)).await;
-    });
+    in_order(c, Box::pin(async move { c.api.send_empty("POST", &format!("/api/todos/{id}/move"), Some(&m)).await }));
 }
 
 /// Liste mit der zuletzt gewählten Darstellung öffnen
@@ -762,6 +790,12 @@ pub fn repeat_label(r: &str) -> String {
     }
 }
 
+/// Steht im Feld etwas Unvollständiges?
+fn bad_input(ev: &web_sys::Event) -> bool {
+    let get = |v: &wasm_bindgen::JsValue, key: &str| js_sys::Reflect::get(v, &key.into()).unwrap_or_default();
+    ev.target().is_some_and(|t| get(&get(&t, "validity"), "badInput").is_truthy())
+}
+
 fn due_label(d: &str, today: &str, tomorrow: &str) -> String {
     match d {
         _ if d == today => "Heute".into(),
@@ -1022,6 +1056,9 @@ fn TodoForm(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
     let note = Memo::new(move |_| get().note);
     let due = Memo::new(move |_| get().due.unwrap_or_default());
     let remind = Memo::new(move |_| get().remind.unwrap_or_default());
+    // Nur Tag oder nur Uhrzeit ausgefüllt
+    let half = RwSignal::new(false);
+    Effect::new(move |_| { remind.track(); half.set(false); });
     let set_remind = move |r: String| set(TodoUpdate { remind: Some(r), ..Default::default() });
     let repeat = Memo::new(move |_| get().repeat.unwrap_or_default());
     let done = Memo::new(move |_| get().is_done());
@@ -1130,15 +1167,20 @@ fn TodoForm(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
             <div class="button-row todo-quick todo-remind">
                 // Erst beim Verlassen speichern: Beim Tippen ist schon mancher Zwischenstand ein gültiger Zeitpunkt
                 <input type="datetime-local" aria-label="Erinnern am" max="9999-12-31T23:59" prop:value=move || remind.get()
-                    on:input={ let draft = draft_remind.clone(); move |ev| draft.lock().unwrap().remind = Some(event_target_value(&ev)) }
-                    on:blur={ let flush = flush_remind.clone(); move |_| flush() } />
+                    on:input={ let draft = draft_remind.clone(); move |ev| {
+                        // Unvollständiges liefert der Browser als leer; das ist kein „Keine“
+                        draft.lock().unwrap().remind = (!bad_input(&ev)).then(|| event_target_value(&ev));
+                    } }
+                    on:blur={ let flush = flush_remind.clone(); move |ev| { half.set(bad_input(&ev)); flush(); } } />
                 <button type="button" on:click=move |_| set_remind(minute(60.0))>"In 1 Stunde"</button>
                 <button type="button" on:click=move |_| set_remind(format!("{}T08:00", day(1)))>"Morgen 8 Uhr"</button>
                 <Show when=move || !remind.with(String::is_empty)>
                     <button type="button" on:click=move |_| set_remind(String::new())>"Keine"</button>
                 </Show>
             </div>
-            {move || remind.with(|r| if r.is_empty() {
+            {move || remind.with(|r| if half.get() {
+                Some("Noch nicht gespeichert: Bitte Datum und Uhrzeit ausfüllen.")
+            } else if r.is_empty() {
                 None
             } else if *r <= minute(0.0) {
                 Some("Dieser Zeitpunkt ist vorbei.")

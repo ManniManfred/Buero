@@ -16,7 +16,7 @@ use serde::Deserialize;
 use shared::{format_clock, WorkKey, WorkKeyInput, WorkKeyNew, WorkTimeInput};
 
 use super::blink::new_token;
-use super::work_times::{check_overlap, finish, local_now, running_of, save};
+use super::work_times::{check_overlap, finish, german, local_now, running_of, save};
 use crate::auth::{active_user, hash_token, CurrentUser};
 use crate::error::{AppError, AppResult};
 use crate::history::{self, Kind};
@@ -162,7 +162,9 @@ async fn arrive(st: &AppState, user: i64, key: &Key) -> AppResult<String> {
         // Auch eine von Hand gestartete Zeit beendet dann das Gehen
         sqlx::query(SEEN).bind(key.id).bind(w.id).execute(&mut *tx).await?;
         tx.commit().await?;
-        return Ok(format!("Läuft schon seit {}", format_clock(w.data.start)));
+        // Gestern nicht abgemeldet? Dann soll es auffallen
+        let day = if w.data.date == local_now().0 { String::new() } else { format!("{}, ", german(&w.data.date)) };
+        return Ok(format!("Läuft schon seit {day}{}", format_clock(w.data.start)));
     }
     let left: Option<(i64, String, i64)> =
         sqlx::query_as("SELECT id, date, start_min FROM work_times WHERE user_id = ? AND key_id = ? AND left_at >= ? ORDER BY left_at DESC LIMIT 1")
@@ -303,6 +305,13 @@ mod tests {
         assert!(v[0]["last_used"].is_i64() && !v.to_string().contains("bwork_"));
         let one = format!("/api/work-keys/{}", v[0]["id"]);
         assert_eq!(call(&app, "DELETE", &one, &main, Value::Null).await.0, StatusCode::NOT_FOUND);
+
+        // Gestern nicht gegangen: Die Meldung nennt den Tag
+        set("DELETE FROM work_times").await.unwrap();
+        call(&app, "POST", "/api/work-times/start", &anna, Value::Null).await;
+        set("UPDATE work_times SET date = '2026-03-04', start_min = 480").await.unwrap();
+        assert_eq!(send("kommen?wlan=mumag").await.1, "Läuft schon seit 04.03.2026, 08:00");
+        assert_eq!(send("gehen").await.0, BAD);
 
         // Gesperrt, gelöscht
         let user = format!("/api/users/{}", u["id"]);

@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 use shared::{LinkSuggestion, Suggestion, SuggestionCheck, SuggestionCheckRow, SuggestionDocument, SuggestionGroup, SuggestionScan};
 
-use crate::api::contracts::contains_number;
+use crate::api::contracts::{has_number, lower_chars};
 use crate::autotitle::sender_of;
 use crate::state::AppState;
 use crate::{db, util};
@@ -154,7 +154,11 @@ impl Shelf {
 
     /// Der einzige Vertrag, dessen Nummer im Text steht
     fn contract(&self, doc: &Doc) -> Option<&Contract> {
-        let mut found = self.contracts.iter().filter(|c| contains_number(&doc.head, &c.number));
+        if self.contracts.is_empty() {
+            return None;
+        }
+        let text = lower_chars(&doc.head);
+        let mut found = self.contracts.iter().filter(|c| has_number(&text, &c.number));
         found.next().filter(|_| found.next().is_none())
     }
 
@@ -246,7 +250,7 @@ struct Place {
 }
 
 /// Passende Sammlungen
-async fn place(st: &AppState, shelf: &Shelf, doc: &Doc, near: &[Voter], rejected: &[i64]) -> anyhow::Result<Option<Place>> {
+async fn place(st: &AppState, shelf: &Shelf, doc: &Doc, contract: Option<&Contract>, near: &[Voter], rejected: &[i64]) -> anyhow::Result<Option<Place>> {
     let picked = |votes: &Votes, min: f32| -> Vec<i64> {
         votes.iter().filter(|(c, w, _)| *w >= min && !rejected.contains(c)).map(|v| v.0).collect()
     };
@@ -254,7 +258,7 @@ async fn place(st: &AppState, shelf: &Shelf, doc: &Doc, near: &[Voter], rejected
         share(voters, |v| v.tags.iter().copied().collect()).iter().filter(|(_, w, n)| *w >= MIN_TAG_SHARE && *n >= 2).map(|v| v.0).collect()
     };
 
-    if let Some(contract) = shelf.contract(doc) {
+    if let Some(contract) = contract {
         let ids: Vec<i64> = sqlx::query_scalar("SELECT document_id FROM contract_documents WHERE contract_id = ? AND document_id <> ?")
             .bind(contract.id)
             .bind(doc.id)
@@ -342,12 +346,13 @@ pub async fn for_docs(st: &AppState, ids: &[i64], contracts: bool, compare: bool
     for doc in docs(st, &ids).await? {
         let near = if compare { neighbours(st, &doc).await? } else { Vec::new() };
         let mut s = Suggestion { document_id: doc.id, ..Default::default() };
+        let contract = shelf.contract(&doc);
         if open[&doc.id] {
-            if let Some(p) = place(st, &shelf, &doc, &near, of(&rejected, doc.id)).await? {
+            if let Some(p) = place(st, &shelf, &doc, contract, &near, of(&rejected, doc.id)).await? {
                 (s.collection_ids, s.tag_ids, s.reason) = (p.collections, p.tags, p.reason);
             }
         }
-        s.contract = shelf.contract(&doc).filter(|c| !of(&no_contract, doc.id).contains(&c.id)).map(|c| LinkSuggestion {
+        s.contract = contract.filter(|c| !of(&no_contract, doc.id).contains(&c.id)).map(|c| LinkSuggestion {
             id: c.id,
             name: c.name.clone(),
             reason: format!("Nummer {} steht im Text", c.number),
@@ -408,7 +413,7 @@ pub async fn check(st: &AppState) -> anyhow::Result<SuggestionCheck> {
         for doc in docs(st, chunk).await? {
             out.checked += 1;
             let near = neighbours(st, &doc).await?;
-            let Some(p) = place(st, &shelf, &doc, &near, &[]).await? else { continue };
+            let Some(p) = place(st, &shelf, &doc, shelf.contract(&doc), &near, &[]).await? else { continue };
             let is = |c: &i64| actual.get(&doc.id).is_some_and(|a| a.contains(c));
             out.suggested += 1;
             out.correct += i64::from(p.collections.iter().all(is));
