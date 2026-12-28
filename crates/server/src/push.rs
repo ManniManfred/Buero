@@ -13,6 +13,7 @@
 //! dazukommt und die Texterkennung fertig ist (dann stimmt auch der Titel von
 //! Scans), und mehrere in einer Nachricht.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -85,12 +86,14 @@ struct Device {
     blink: bool,
     backup: bool,
     documents: bool,
+    /// Neue Dokumente nur aus diesen Sammlungen (JSON-Liste, 0 = Eingang); `None` = überall
+    documents_in: Option<String>,
     todos: bool,
     /// 0 = Hauptanmeldung
     user_id: i64,
 }
 
-const DEVICE_COLUMNS: &str = "id, endpoint, p256dh, auth, session_hash, blink, backup, documents, todos, IFNULL(user_id, 0) AS user_id";
+const DEVICE_COLUMNS: &str = "id, endpoint, p256dh, auth, session_hash, blink, backup, documents, documents_in, todos, IFNULL(user_id, 0) AS user_id";
 
 async fn devices(st: &AppState) -> sqlx::Result<Vec<Device>> {
     sqlx::query_as(&format!("SELECT {DEVICE_COLUMNS} FROM push_devices")).fetch_all(&st.pool).await
@@ -177,7 +180,7 @@ async fn flush(st: &AppState, quiet: Duration) -> Result<()> {
     }
     let ids = serde_json::to_string(&batch.docs.iter().map(|d| d.id).collect::<Vec<_>>())?;
     // Anhänge gehören zu ihrer Mail und werden nicht einzeln gemeldet
-    let titles: std::collections::HashMap<i64, String> = sqlx::query_as::<_, (i64, String)>(
+    let titles: HashMap<i64, String> = sqlx::query_as::<_, (i64, String)>(
         "SELECT id, title FROM active_documents WHERE parent_id IS NULL AND id IN (SELECT value FROM json_each(?))",
     )
     .bind(&ids)
@@ -186,13 +189,16 @@ async fn flush(st: &AppState, quiet: Duration) -> Result<()> {
     .into_iter()
     .collect();
     let all: Vec<i64> = titles.keys().copied().collect();
+    let places = places(st, &ids).await?;
     for d in devices.into_iter().filter(|d| d.documents) {
         let seen = visible(st, d.user_id, &all).await?;
+        let only: Option<Vec<i64>> = d.documents_in.as_deref().map(serde_json::from_str).transpose()?;
         let docs: Vec<(i64, &str)> = batch
             .docs
             .iter()
             .filter(|n| n.by.is_none() || n.by.as_deref() != Some(d.session_hash.as_str()))
             .filter(|n| seen.contains(&n.id))
+            .filter(|n| only.as_ref().is_none_or(|only| in_places(&places, n.id, only)))
             .filter_map(|n| titles.get(&n.id).map(|t| (n.id, t.as_str())))
             .collect();
         if let Some(m) = documents_message(&docs) {
@@ -200,6 +206,29 @@ async fn flush(st: &AppState, quiet: Duration) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Sammlungen der Dokumente (JSON-Liste von IDs) samt Vorfahren
+async fn places(st: &AppState, ids: &str) -> Result<HashMap<i64, HashSet<i64>>> {
+    let tree = crate::db::collection_tree(&st.pool).await?;
+    let rows: Vec<(i64, i64)> =
+        sqlx::query_as("SELECT document_id, collection_id FROM document_collections WHERE document_id IN (SELECT value FROM json_each(?))")
+            .bind(ids)
+            .fetch_all(&st.pool)
+            .await?;
+    let mut out: HashMap<i64, HashSet<i64>> = HashMap::new();
+    for (doc, coll) in rows {
+        out.entry(doc).or_default().extend(crate::db::with_ancestors(&tree, &[coll]));
+    }
+    Ok(out)
+}
+
+/// Liegt das Dokument in einer der Sammlungen `only` (0 = ohne Sammlung)?
+fn in_places(places: &HashMap<i64, HashSet<i64>>, doc: i64, only: &[i64]) -> bool {
+    match places.get(&doc) {
+        Some(p) => only.iter().any(|c| p.contains(c)),
+        None => only.contains(&0),
+    }
 }
 
 fn documents_message(docs: &[(i64, &str)]) -> Option<Message> {
@@ -628,6 +657,45 @@ pub(crate) mod tests {
         let (path, _, body) = seen.lock().unwrap()[0].clone();
         assert_eq!(path, "/handy");
         assert_eq!(phone.open(&body)["body"], "Rechnung");
+        cleanup_test_state(&st);
+    }
+
+    /// Nur die auf dem Gerät gewählten Sammlungen samt Untersammlungen
+    #[tokio::test]
+    async fn chosen_collections() {
+        let (st, _rx) = test_state().await;
+        let (base, seen) = fake().await;
+        for sql in [
+            "INSERT INTO collections (id, name, parent_id, created_at) VALUES (1, 'Finanzen', NULL, 0), (2, 'Rechnungen', 1, 0), (3, 'Fotos', NULL, 0)",
+            "INSERT INTO documents (id, title, original_filename, mime, size, sha256, created_at, updated_at, extract_status) VALUES \
+             (1, 'Strom', 's', 'x', 1, 'a', 0, 0, 'done'), (2, 'Urlaub', 'u', 'x', 1, 'b', 0, 0, 'done'), (3, 'Scan', 'c', 'x', 1, 'c', 0, 0, 'done')",
+            "INSERT INTO document_collections (document_id, collection_id) VALUES (1, 2), (2, 3)",
+        ] {
+            sqlx::query(sql).execute(&st.pool).await.unwrap();
+        }
+        let mut browsers = HashMap::new();
+        for (name, only) in [("alle", None), ("finanzen", Some("[1]")), ("eingang", Some("[0]")), ("fotos", Some("[3,0]")), ("nichts", Some("[]")), ("weg", Some("[99]"))] {
+            let b = browser(&st, format!("{base}/g-{name}"), name, true).await;
+            sqlx::query("UPDATE push_devices SET documents_in = ? WHERE session_hash = ?").bind(only).bind(name).execute(&st.pool).await.unwrap();
+            browsers.insert(format!("/g-{name}"), b);
+        }
+        for id in 1..=3 {
+            st.push.add(id, None);
+        }
+        flush(&st, Duration::ZERO).await.unwrap();
+        wait_for(&seen, 4).await;
+        let mut got: Vec<(String, String)> = seen
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(|(path, _, body)| {
+                let m = browsers.remove(&path).unwrap().open(&body);
+                (path, m["body"].as_str().unwrap().to_string())
+            })
+            .collect();
+        got.sort();
+        let want = [("/g-alle", "Strom\nUrlaub\nScan"), ("/g-eingang", "Scan"), ("/g-finanzen", "Strom"), ("/g-fotos", "Urlaub\nScan")];
+        assert_eq!(got, want.map(|(p, b)| (p.to_string(), b.to_string())));
         cleanup_test_state(&st);
     }
 

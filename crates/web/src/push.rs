@@ -9,12 +9,16 @@
 //! nach „Überall abmelden“, einer Wiederherstellung des Servers oder wenn der
 //! Browser seine Adresse gewechselt hat, stimmt sie so wieder.
 
+use std::collections::HashSet;
+
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use shared::{PushDeviceInput, PushEndpoint, PushEvents, PushStatus};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
+use crate::components::colltree::{ancestors, tree_rows, TreeRow};
+use crate::icons::Icon;
 use crate::state::{ctx, Ctx};
 
 const KEY_PUSH: &str = "buero.push";
@@ -314,6 +318,9 @@ fn PushSettings() -> impl IntoView {
         <h4>"Benachrichtigen bei"</h4>
         {event("Neue Kamera-Aufnahme (Blink)", |e| e.blink, |e, v| e.blink = v)}
         {event("Neue Dokumente (Upload von anderen Geräten, E-Mail, Freigaben, KI-Zugang, …)", |e| e.documents, |e, v| e.documents = v)}
+        <Show when=move || on.get() && events.with(|e| e.documents)>
+            <DocumentScope events=events busy=busy on_change=move |()| apply(false) />
+        </Show>
         {event("Aufgaben: Erinnerungen, mir zugewiesen, und morgens um 7 Uhr, was fällig ist", |e| e.todos, |e, v| e.todos = v)}
         {c.is_admin().then(|| event("Sicherung nach OneDrive fehlgeschlagen", |e| e.backup, |e, v| e.backup = v))}
         <div class="button-row">
@@ -334,5 +341,110 @@ fn PushSettings() -> impl IntoView {
             </ul>
             <p class="muted small">"Abmelden beendet auch die Benachrichtigungen. Ein verlorenes Gerät beendet „Überall abmelden“ unter Allgemein."</p>
         })}
+    }
+}
+
+/// Aus welchen Sammlungen neue Dokumente gemeldet werden. Eine gewählte
+/// Sammlung schließt ihre Untersammlungen ein.
+#[component]
+fn DocumentScope(events: RwSignal<PushEvents>, busy: RwSignal<bool>, #[prop(into)] on_change: Callback<()>) -> impl IntoView {
+    let c = ctx();
+    let chosen = Memo::new(move |_| events.with(|e| e.documents_in.clone()));
+    let all = move || chosen.with(Option::is_none);
+    // Aufgeklappt: anfangs die Vorfahren der gewählten Sammlungen, damit die Auswahl sichtbar ist
+    let expanded = RwSignal::new(
+        c.collections.with_untracked(|cs| ancestors(cs, chosen.get_untracked().unwrap_or_default())),
+    );
+    let filter = RwSignal::new(String::new());
+    let set = move |v: Option<Vec<i64>>| {
+        events.update(|e| e.documents_in = v);
+        on_change.run(());
+    };
+    let toggle = move |id: i64, on: bool| {
+        let mut v = chosen.get_untracked().unwrap_or_default();
+        // Inzwischen gelöschte Sammlungen fallen dabei heraus
+        c.collections.with_untracked(|cs| {
+            if !cs.is_empty() {
+                v.retain(|x| *x == 0 || cs.iter().any(|k| k.id == *x));
+            }
+        });
+        v.retain(|x| *x != id);
+        if on {
+            v.push(id);
+        }
+        set(Some(v));
+    };
+    view! {
+        <div class="push-scope">
+            <label class="token-perm">
+                <input type="radio" name="push-scope" disabled=move || busy.get() prop:checked=all on:change=move |_| set(None) />
+                {if c.is_scoped() { "Aus allen Sammlungen" } else { "Aus allen Sammlungen und dem Eingang" }}
+            </label>
+            <label class="token-perm">
+                <input type="radio" name="push-scope" disabled=move || busy.get() prop:checked=move || !all()
+                    on:change=move |_| set(Some(Vec::new())) />
+                "Nur aus ausgewählten Sammlungen (samt Untersammlungen):"
+            </label>
+            <Show when=move || !all()>
+                <div class="token-scope-tools">
+                    <input type="search" placeholder="Sammlung suchen …" aria-label="Sammlung suchen" prop:value=move || filter.get()
+                        on:input=move |ev| filter.set(event_target_value(&ev)) />
+                </div>
+                <div class="token-scope-tree">
+                    {(!c.is_scoped()).then(|| view! {
+                        <div class="token-scope-node">
+                            <span class="twisty"></span>
+                            <label class="token-perm">
+                                <input type="checkbox" disabled=move || busy.get()
+                                    prop:checked=move || chosen.with(|s| s.as_ref().is_some_and(|s| s.contains(&0)))
+                                    on:change=move |ev| toggle(0, event_target_checked(&ev)) />
+                                "Eingang (ohne Sammlung)"
+                            </label>
+                        </div>
+                    })}
+                    {move || {
+                        let s: HashSet<i64> = chosen.get().unwrap_or_default().into_iter().collect();
+                        c.collections.with(|cs| {
+                            let rows = expanded.with(|e| filter.with(|f| tree_rows(cs, e, f)));
+                            if rows.is_empty() {
+                                let text = if cs.is_empty() { "Noch keine Sammlungen" } else { "Keine passende Sammlung" };
+                                return view! { <p class="muted small">{text}</p> }.into_any();
+                            }
+                            let above = ancestors(cs, s.iter().copied());
+                            rows.into_iter().map(|TreeRow { col, depth, has_children, open, can_toggle }| {
+                                let id = col.id;
+                                let inherited = ancestors(cs, [id]).iter().any(|a| s.contains(a));
+                                let checked = inherited || s.contains(&id);
+                                let hidden_chosen = has_children && !open && above.contains(&id);
+                                view! {
+                                    <div class="token-scope-node" style=format!("padding-left: {}px", depth * 18)>
+                                        <button type="button" class="icon twisty" disabled=!can_toggle
+                                            style:visibility=if has_children { "visible" } else { "hidden" }
+                                            aria-label=if open { "Zuklappen" } else { "Aufklappen" }
+                                            on:click=move |_| expanded.update(|e| if !e.remove(&id) { e.insert(id); })>
+                                            <Icon name=if open { "chevron-down" } else { "chevron-right" } class="sm" />
+                                        </button>
+                                        <label class="token-perm" class:muted=inherited
+                                            title=if inherited { "Über die übergeordnete Sammlung ausgewählt" } else { "" }>
+                                            <input type="checkbox" prop:checked=checked disabled=move || inherited || busy.get()
+                                                on:change=move |ev| toggle(id, event_target_checked(&ev)) />
+                                            {col.name}
+                                            {hidden_chosen.then(|| view! { <span class="muted" title="Enthält ausgewählte Untersammlungen">" •"</span> })}
+                                        </label>
+                                    </div>
+                                }
+                            }).collect_view().into_any()
+                        })
+                    }}
+                </div>
+                <p class="muted small">
+                    {move || if chosen.with(|s| s.as_ref().is_some_and(Vec::is_empty)) {
+                        "Noch nichts ausgewählt – neue Dokumente werden nicht gemeldet."
+                    } else {
+                        "Es zählt, wo ein Dokument beim Eintreffen liegt; späteres Einsortieren meldet nichts."
+                    }}
+                </p>
+            </Show>
+        </div>
     }
 }
