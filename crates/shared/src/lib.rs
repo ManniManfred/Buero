@@ -745,7 +745,7 @@ pub struct WebAppInfo {
     pub name: String,
     /// Verwendete Version, `None` = nicht vorhanden oder abgeschaltet
     pub version: Option<String>,
-    /// Die verwendete Version kommt aus dem Docker-Image (nicht nachgeladen)
+    /// Die verwendete Version ist von Hand abgelegt (nicht nachgeladen)
     pub bundled: bool,
     /// Neueste Version laut GitHub bei der letzten Prüfung
     pub latest: Option<String>,

@@ -42,23 +42,6 @@ RUN touch crates/shared/src/lib.rs crates/server/src/main.rs crates/web/src/main
  && cd /src && cargo build --release -p buero-server
 
 # ---------------------------------------------------------------------------
-# Web-Anwendungen aus ihrem jeweils neuesten GitHub-Release (Prüfsumme laut GitHub):
-# - Tupfer Designer (Bearbeiten von .tupfer-Projekten): aus dem Paket für Nextcloud
-#   (Web-Version im Ordner editor/). Feste Version z. B. mit
-#     --build-arg TUPFER_URL=https://github.com/ManniManfred/Tupfer/releases/download/v1.37.0/Tupfer-Designer-Nextcloud.tar.gz
-# - Craft-Editoren für Word-, Excel- und PowerPoint-Dateien; weglassen mit --build-arg CRAFT_APPS=""
-#   (der Server lädt sie dann selbst ins Datenverzeichnis, sofern BUERO_WEBAPP_UPDATES nicht aus ist).
-# Neuere Versionen lädt der Server im Betrieb selbst nach (README, „Editoren aktuell halten“).
-FROM ${RUNTIME_IMAGE} AS webapps
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl jq unzip gzip \
- && rm -rf /var/lib/apt/lists/*
-ARG TUPFER_URL=
-ARG CRAFT_APPS="wordcraft gridcraft deckcraft"
-COPY docker/webapps.sh /usr/local/bin/webapps.sh
-RUN sh /usr/local/bin/webapps.sh
-
-# ---------------------------------------------------------------------------
 # Klänge für die Wiedergabe in der Noten-Ansicht (MuseScore-Dateien): aus dem
 # Nextcloud-Paket des NotenLesers (Ordner sounds/, ca. 23 MB). Die Ansicht selbst
 # ist Teil der Weboberfläche (crates/web/notenleser/). Andere Version z. B. mit
@@ -90,8 +73,8 @@ COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod 755 /usr/local/bin/docker-entrypoint.sh
 COPY --from=builder /src/target/release/buero-server /usr/local/bin/buero-server
 COPY --from=builder /src/crates/web/dist /app/web
-COPY --from=webapps /tupfer /app/tupfer
-COPY --from=webapps /craft /app/craft
+# Craft-Editoren und Tupfer Designer lädt der Server selbst nach /data/webapps (README, „Editoren aktuell halten“);
+# eigene Fassungen lassen sich unter /app/craft/<app> bzw. /app/tupfer einhängen
 COPY --from=notenleser /notenleser-sounds /app/notenleser-sounds
 # Installationsdateien des Desktop-Clients (vom Release-Workflow abgelegt, lokal meist leer)
 COPY desktop-dist/ /app/desktop/

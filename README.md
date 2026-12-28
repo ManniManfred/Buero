@@ -422,11 +422,11 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
 - **Bearbeiten mit WordCraft, GridCraft und DeckCraft**: Word-, Excel- und
   PowerPoint-Dateien ohne eigenen Document Server direkt im Browser bearbeiten –
   ergänzend zu Euro-Office und auch offline. „Speichern“ legt eine neue Version
-  an. Liegen dem Docker-Image bei, neuere Versionen lädt der Server selbst nach
+  an. Der Server lädt die Editoren selbst und hält sie aktuell
   (siehe [Craft-Editoren](#craft-editoren-wordcraft-gridcraft-deckcraft)).
 - **Bearbeiten mit dem Tupfer Designer**: tiptoi-Projekte (`.tupfer`) direkt im
-  Browser bearbeiten ([Tupfer](https://github.com/ManniManfred/Tupfer), liegt dem
-  Docker-Image bei). „Speichern“ im Designer legt eine neue Version an; hat
+  Browser bearbeiten ([Tupfer](https://github.com/ManniManfred/Tupfer), lädt
+  der Server selbst). „Speichern“ im Designer legt eine neue Version an; hat
   inzwischen jemand anderes gespeichert, fragt der Designer nach.
 - **Noten lesen** (MuseScore, `.mscz`/`.mscx`): „Noten lesen“ in der
   Detailansicht oder bei einer Sammlung öffnet die Noten im Vollbild, gesetzt
@@ -594,9 +594,9 @@ Minuten und ca. 2–4 GB RAM).
 | `BUERO_DESKTOP_DIR` | `/app/desktop` (Docker) | Eigene Installationsdateien des Desktop-Clients (statt GitHub), werden unter `/desktop/` angeboten |
 | `BUERO_DESKTOP_REPO` | `ManniManfred/Buero` | GitHub-Repository, dessen Release zur Server-Version die Desktop-Installer liefert; `off` = aus |
 | `BUERO_NOTENLESER_SOUNDS_DIR` | `/app/notenleser-sounds` (Docker) | Klänge für die Wiedergabe in der Noten-Ansicht, werden unter `/notenleser/sounds/` ausgeliefert. Fehlen sie, klingt die Wiedergabe synthetisch |
-| `BUERO_TUPFER_DIR` | `/app/tupfer` (Docker) | Mitgelieferte Web-Version des Tupfer Designers (mit `VERSION`), wird unter `/tupfer/` ausgeliefert, sofern keine neuere nachgeladen ist |
-| `BUERO_CRAFT_DIR` | `/app/craft` (Docker) | Mitgelieferte Web-Versionen von WordCraft, GridCraft und DeckCraft (`<app>/` mit `VERSION`) |
-| `BUERO_WEBAPP_UPDATES` | `6` | Alle so viele Stunden nach neuen Releases der Editoren (Craft, Tupfer) suchen und sie nachladen; `off` = aus |
+| `BUERO_TUPFER_DIR` | `/app/tupfer` (Docker, leer) | Eigene Web-Version des Tupfer Designers (mit `VERSION`), wird unter `/tupfer/` ausgeliefert, sofern keine neuere nachgeladen ist |
+| `BUERO_CRAFT_DIR` | `/app/craft` (Docker, leer) | Eigene Web-Versionen von WordCraft, GridCraft und DeckCraft (`<app>/` mit `VERSION`) |
+| `BUERO_WEBAPP_UPDATES` | `6` | Alle so viele Stunden nach neuen Releases der Editoren (Craft, Tupfer) suchen und sie nachladen; `off` = aus (dann fehlen die Editoren, sofern sie nicht selbst abgelegt sind) |
 | `BUERO_WEBAPP_PIN` | – | Feste Versionen bzw. abgeschaltete Editoren, z. B. `wordcraft=0.21.0,deckcraft=off` |
 | `BUERO_WEATHER_URL` | `https://api.brightsky.dev` | Wettervorhersage der Betriebs-Übersicht (z. B. eigene Bright-Sky-Instanz) |
 | `BUERO_GEOCODER_URL` | `https://nominatim.openstreetmap.org` | Ortssuche für die Wettervorhersage (Nominatim) |
@@ -856,18 +856,14 @@ Schnittstelle für den Helfer (Schlüssel `bhelp_…` im `Authorization`-Header)
 
 ### Tupfer Designer
 
-Das Docker-Image holt beim Bauen die Web-Version des
+Der Server holt sich die Web-Version des
 [Tupfer Designers](https://github.com/ManniManfred/Tupfer) aus dessen neuestem
 Release und liefert sie unter `/tupfer/` aus. Bei `.tupfer`-Dokumenten erscheint
 dann im Detailbereich „Bearbeiten“. Der Designer lädt und speichert selbst über
-die API von Büro (auch im Desktop-Client). Eine feste Version lässt sich beim
-Bauen wählen:
+die API von Büro (auch im Desktop-Client). Eine feste Version
+legt `BUERO_WEBAPP_PIN=tupfer=1.37.0` fest.
 
-```bash
-docker build --build-arg TUPFER_URL=https://github.com/ManniManfred/Tupfer/releases/download/v1.37.0/Tupfer-Designer-Nextcloud.tar.gz .
-```
-
-Ohne Docker: die Web-Version (`dotnet publish Tupfer.Designer.Browser`, Ordner
+Ohne Nachladen: die Web-Version (`dotnet publish Tupfer.Designer.Browser`, Ordner
 `wwwroot`) nach `./tupfer` legen oder `BUERO_TUPFER_DIR` setzen. Neuere Releases
 lädt der Server selbst nach, siehe [Editoren aktuell halten](#editoren-aktuell-halten).
 
@@ -877,8 +873,8 @@ lädt der Server selbst nach, siehe [Editoren aktuell halten](#editoren-aktuell-
 `.odt`, `.rtf`), [GridCraft](https://github.com/storytold/gridcraft) (Excel:
 `.xlsx`, `.xlsm`) und [DeckCraft](https://github.com/storytold/deckcraft)
 (PowerPoint: `.pptx`, `.ppt`) laufen als WebAssembly ganz im Browser – ohne
-Document Server. Das Docker-Image bringt ihre Web-Versionen mit
-(`--build-arg CRAFT_APPS=""` lässt sie weg). Im Detailbereich heißt der Knopf
+Document Server. Ihre Web-Versionen lädt der Server selbst nach
+(siehe [Editoren aktuell halten](#editoren-aktuell-halten)). Im Detailbereich heißt der Knopf
 „Bearbeiten“, ist auch Euro-Office eingerichtet, „WordCraft“ usw. neben dessen
 „Bearbeiten“.
 
@@ -903,13 +899,17 @@ Document Server. Das Docker-Image bringt ihre Web-Versionen mit
 
 Die Craft-Editoren und der Tupfer Designer erscheinen oft neu. Damit nicht
 jedes Mal ein neues Docker-Image nötig ist, sucht der Server alle
-`BUERO_WEBAPP_UPDATES` Stunden (Standard 6, erstmals kurz nach dem Start) nach
+`BUERO_WEBAPP_UPDATES` Stunden (Standard 6, erstmals gleich nach dem Start) nach
 dem neuesten Release auf GitHub (keine Vorabversionen), prüft die
 SHA-256-Prüfsumme der Datei, packt sie nach `<Datenverzeichnis>/webapps/<app>/<version>/`
 aus und schaltet erst dann um. Verwendet wird immer die höchste vorhandene
-Version – aus dem Image oder nachgeladen. Die vorige nachgeladene Version
+Version, nachgeladen oder selbst abgelegt. Die vorige nachgeladene Version
 bleibt liegen, ältere werden gelöscht.
 
+- Das Docker-Image enthält die Editoren nicht: Nach der Installation stehen sie bereit, sobald
+  sie geladen sind (zusammen einige hundert MB unter `/data/webapps`). Klappt das nicht, versucht
+  es der Server alle 10 Minuten erneut. `/data` muss dafür dauerhaft gespeichert sein, und der
+  Server braucht Zugriff auf `github.com`.
 - Craft-Editoren werden unter `/webapps/<app>/<version>/` ausgeliefert: Nach
   einem Update laden Browser und Service Worker die neue Version, eine alte im
   Cache stört nicht.

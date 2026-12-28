@@ -156,16 +156,17 @@ pub fn WebAppsSection() -> impl IntoView {
     view! {
         <h3>"Editoren"</h3>
         <p class="muted small">
-            "WordCraft, GridCraft, DeckCraft und der Tupfer Designer kommen aus dem Docker-Image; neuere Versionen lädt der Server selbst von GitHub nach (BUERO_WEBAPP_UPDATES, feste Versionen mit BUERO_WEBAPP_PIN)."
+            "WordCraft, GridCraft, DeckCraft und der Tupfer Designer lädt der Server selbst von GitHub und hält sie aktuell (BUERO_WEBAPP_UPDATES, feste Versionen mit BUERO_WEBAPP_PIN)."
         </p>
         <table class="small webapps">
             <tbody>
                 {move || list.get().into_iter().map(|a| {
                     let version = match (&a.version, &a.pinned) {
                         (None, Some(p)) if p == "off" => "abgeschaltet".to_string(),
+                        (None, _) if a.auto_update => "noch nicht geladen".to_string(),
                         (None, _) => "nicht vorhanden".to_string(),
                         (Some(v), Some(p)) if p != "off" => format!("{v} (fest)"),
-                        (Some(v), _) if a.bundled => format!("{v} (aus dem Image)"),
+                        (Some(v), _) if a.bundled => format!("{v} (mitgeliefert)"),
                         (Some(v), _) => format!("{v} (nachgeladen)"),
                     };
                     let state = match (&a.error, &a.latest, a.checked_at) {

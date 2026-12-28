@@ -5,10 +5,11 @@
 //! (WordCraft, GridCraft, DeckCraft) und der Tupfer Designer.
 //!
 //! Jede Anwendung gibt es in bis zu zwei Fassungen:
-//! - **mitgeliefert** (Docker-Image): `BUERO_CRAFT_DIR/<app>/` bzw. `BUERO_TUPFER_DIR`,
+//! - **mitgeliefert** (von Hand abgelegt, nicht im Docker-Image): `BUERO_CRAFT_DIR/<app>/` bzw. `BUERO_TUPFER_DIR`,
 //!   Version in der Datei `VERSION` (fehlt sie, gilt `0`);
 //! - **nachgeladen**: `<Datenverzeichnis>/webapps/<app>/<version>/` aus dem neuesten
-//!   GitHub-Release. Der Server sucht alle `BUERO_WEBAPP_UPDATES` Stunden (Standard 6)
+//!   GitHub-Release. Fehlt eine Anwendung noch ganz, lädt der Server sie gleich nach dem
+//!   Start, sonst sucht er alle `BUERO_WEBAPP_UPDATES` Stunden (Standard 6)
 //!   danach, prüft die SHA-256-Prüfsumme, die GitHub zur Datei angibt, packt aus,
 //!   legt `.gz`-Fassungen an und schaltet erst danach um.
 //!
@@ -48,8 +49,10 @@ const MAX_DOWNLOAD: u64 = 1024 * 1024 * 1024;
 const MAX_UNPACKED: u64 = 4 * 1024 * 1024 * 1024;
 /// Datei im Versionsordner, die ihn als vollständig ausgepackt kennzeichnet
 const MARKER: &str = ".buero-version";
-/// Erste Prüfung nach dem Start
+/// Erste Prüfung nach dem Start, wenn alle Anwendungen da sind (sonst sofort)
 const FIRST_CHECK: Duration = Duration::from_secs(30);
+/// Nächster Versuch, solange eine fehlt. GitHub erlaubt 60 Anfragen je Stunde, jede Prüfung braucht vier.
+const RETRY: Duration = Duration::from_secs(600);
 
 /// Archivformat der Release-Datei
 #[derive(Clone, Copy)]
@@ -234,6 +237,11 @@ impl WebApps {
             .filter(|a| a.craft)
             .filter_map(|a| self.current(a.id).map(|c| (a.id.to_string(), c.version)))
             .collect()
+    }
+
+    /// Fehlt eine Anwendung, die nachgeladen werden soll?
+    pub fn incomplete(&self) -> bool {
+        self.interval.is_some() && APPS.iter().any(|a| self.pin(a.id) != Some("off") && self.current(a.id).is_none())
     }
 
     pub fn infos(&self) -> Vec<WebAppInfo> {
@@ -591,14 +599,14 @@ pub fn spawn(st: AppState) {
     };
     let stop = st.restart.clone();
     tokio::spawn(async move {
-        let mut wait = FIRST_CHECK;
+        let mut wait = if st.webapps.incomplete() { Duration::ZERO } else { FIRST_CHECK };
         loop {
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {}
                 _ = stop.cancelled() => return,
             }
             st.webapps.check_all(&st.http).await;
-            wait = interval;
+            wait = if st.webapps.incomplete() { RETRY.min(interval) } else { interval };
         }
     });
 }
@@ -619,8 +627,12 @@ pub async fn check_now(State(st): State<AppState>) -> Json<Vec<WebAppInfo>> {
 
 /// `GET /api/public/webapp-versions`: aktuelle Versionen der Craft-Editoren (`[{app, version}]`).
 /// Der Service Worker entfernt damit alte Versionen aus seinem Cache; ohne Anmeldung lesbar,
-/// damit das auch vor dem Anmelden klappt (wie `/api/public/web-files`).
+/// damit das auch vor dem Anmelden klappt (wie `/api/public/web-files`). Solange noch eine
+/// Anwendung geladen wird, 503: Sonst löschte er offline gespeicherte Editoren.
 pub async fn versions(State(st): State<AppState>) -> Response {
+    if st.webapps.incomplete() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let list: Vec<serde_json::Value> = st
         .webapps
         .craft_versions()
@@ -750,6 +762,30 @@ mod tests {
         let same = [inst("0.22.0", false), inst("0.22.0", true)];
         assert!(choose(&same, None).unwrap().bundled);
         assert_eq!(choose(&[], None), None);
+    }
+
+    #[tokio::test]
+    async fn missing_apps() {
+        let (st, _rx) = crate::state::test_state().await;
+        let mut config = st.config.clone();
+        config.craft_dir = config.data_dir.join("craft");
+        config.tupfer_dir = config.data_dir.join("tupfer");
+        config.webapp_updates = Some(FIRST_CHECK);
+        config.webapp_pins = [("tupfer".to_string(), "off".to_string())].into();
+        assert!(WebApps::new(&config).incomplete());
+        for app in ["wordcraft", "gridcraft", "deckcraft"] {
+            let dir = config.data_dir.join("webapps").join(app).join("1.0.0");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), "x").unwrap();
+            std::fs::write(dir.join(MARKER), "1.0.0").unwrap();
+        }
+        // Abgeschaltetes fehlt nicht; ohne Nachladen gibt es nichts zu erwarten
+        assert!(!WebApps::new(&config).incomplete());
+        config.webapp_pins.clear();
+        assert!(WebApps::new(&config).incomplete());
+        config.webapp_updates = None;
+        assert!(!WebApps::new(&config).incomplete());
+        crate::state::cleanup_test_state(&st);
     }
 
     #[test]
