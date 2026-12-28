@@ -49,7 +49,7 @@ const ENTRIES: &[Entry] = &[
     e(Pane::Sync, "Sync-Ordner für einzelne Sammlungen", "Ordner Abgleich Synchronisieren"),
     e(Pane::Offline, "Offline", "ohne Internet Verbindung Speicher Speicherplatz abgleichen Cache löschen"),
     e(Pane::Push, "Benachrichtigungen auf diesem Gerät", "Push Meldung Hinweis Handy App einschalten iPhone Test senden angemeldete Geräte"),
-    e(Pane::Push, "Benachrichtigen bei", "Push Anlass Aufnahme neue Dokumente Sicherung Alarm Bewegung Aufgaben fällig zugewiesen Erinnerung"),
+    e(Pane::Push, "Benachrichtigen bei", "Push Anlass Aufnahme neue Dokumente Sammlungen Eingang Sicherung Alarm Bewegung Aufgaben fällig zugewiesen Erinnerung"),
     e(Pane::Todos, "Aus Microsoft To Do importieren", "Aufgaben Import übernehmen Todo Outlook Wunderlist Listen umziehen"),
     e(Pane::Shares, "Freigaben", "teilen Link Links verwalten öffentlich"),
     e(Pane::Mail, "E-Mails abrufen", "Mail IMAP Postfach Konto Ordner Posteingang Anhänge Port"),

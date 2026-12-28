@@ -2042,7 +2042,7 @@ pub struct FarmFeeds {
 }
 
 /// Anlässe für Push-Benachrichtigungen (je Gerät)
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PushEvents {
     /// Neue Blink-Aufnahme
     pub blink: bool,
@@ -2050,6 +2050,10 @@ pub struct PushEvents {
     pub backup: bool,
     /// Neue Dokumente
     pub documents: bool,
+    /// Neue Dokumente nur aus diesen Sammlungen (samt Untersammlungen), 0 = Eingang
+    /// (ohne Sammlung); `None` = überall
+    #[serde(default)]
+    pub documents_in: Option<Vec<i64>>,
     /// Aufgabe zugewiesen, morgens fällige Aufgaben (fehlt bei älteren Anmeldungen)
     #[serde(default = "yes")]
     pub todos: bool,
@@ -2057,7 +2061,7 @@ pub struct PushEvents {
 
 impl Default for PushEvents {
     fn default() -> Self {
-        PushEvents { blink: true, backup: true, documents: true, todos: true }
+        PushEvents { blink: true, backup: true, documents: true, documents_in: None, todos: true }
     }
 }
 

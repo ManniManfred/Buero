@@ -43,10 +43,10 @@ pub async fn register(
         return Err(AppError::bad_request("Ungültige Anmeldung für Benachrichtigungen"));
     }
     sqlx::query(
-        "INSERT INTO push_devices (endpoint, p256dh, auth, name, session_hash, blink, backup, documents, todos, created_at, user_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0)) ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, \
+        "INSERT INTO push_devices (endpoint, p256dh, auth, name, session_hash, blink, backup, documents, documents_in, todos, created_at, user_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0)) ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, \
          name = excluded.name, session_hash = excluded.session_hash, blink = excluded.blink, backup = excluded.backup, documents = excluded.documents, \
-         todos = excluded.todos, user_id = excluded.user_id",
+         documents_in = excluded.documents_in, todos = excluded.todos, user_id = excluded.user_id",
     )
     .bind(&i.endpoint)
     .bind(&i.p256dh)
@@ -56,6 +56,7 @@ pub async fn register(
     .bind(i.events.blink)
     .bind(i.events.backup)
     .bind(i.events.documents)
+    .bind(i.events.documents_in.map(|v| serde_json::json!(v).to_string()))
     .bind(i.events.todos)
     .bind(now())
     .bind(me.id)
@@ -125,9 +126,10 @@ mod tests {
         register(State(st.clone()), me(), headers.clone(), Json(i.clone())).await.unwrap();
         // Noch einmal: dasselbe Gerät mit neuen Einstellungen
         i.events.documents = false;
+        i.events.documents_in = Some(vec![0, 3]);
         register(State(st.clone()), me(), headers.clone(), Json(i.clone())).await.unwrap();
-        let rows: Vec<(bool, bool)> = sqlx::query_as("SELECT blink, documents FROM push_devices").fetch_all(&st.pool).await.unwrap();
-        assert_eq!(rows, vec![(true, false)]);
+        let rows: Vec<(bool, bool, Option<String>)> = sqlx::query_as("SELECT blink, documents, documents_in FROM push_devices").fetch_all(&st.pool).await.unwrap();
+        assert_eq!(rows, vec![(true, false, Some("[0,3]".into()))]);
 
         for bad in [
             PushDeviceInput { endpoint: "http://push.example.com/abc".into(), ..i.clone() },

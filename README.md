@@ -107,7 +107,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Tag). Antippen öffnet das Dokument. Einschalten je Gerät unter Einstellungen →
   Benachrichtigungen, dort auch Auswahl der Anlässe und „Test senden“. Neue
   Dokumente werden nach der Texterkennung gemeldet, mehrere in einer Nachricht;
-  das Gerät, das sie hochgeladen hat, bekommt keine. Benutzer bekommen nur gemeldet, was
+  das Gerät, das sie hochgeladen hat, bekommt keine. Je Gerät lässt sich wählen, aus
+  welchen Sammlungen (samt Untersammlungen, dazu der Eingang) neue Dokumente gemeldet
+  werden; es zählt, wo sie beim Eintreffen liegen. Benutzer bekommen nur gemeldet, was
   sie sehen dürfen, Sicherungsfehler nur Verwalter. Braucht HTTPS; auf **iPhone
   und iPad** (ab iOS 16.4) muss Büro vorher über „Teilen → Zum Home-Bildschirm“
   installiert sein. Im Desktop-Client gibt es keine Benachrichtigungen.
