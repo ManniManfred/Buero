@@ -208,6 +208,12 @@ pub fn Sidebar() -> impl IntoView {
                         <span class="label"><Icon name="signature" />"Verträge"</span>
                     </div>
                 </Show>
+                <Show when=move || c.is_admin() && c.features.with(|f| f.power)>
+                    <div class="nav-item" class:active=move || c.dashboard.get() && c.area.with(|a| a == "strom") on:click=move |_| c.open_area("strom")
+                        title="Stromverbrauch und Kosten">
+                        <span class="label"><Icon name="plug" />"Strom"</span>
+                    </div>
+                </Show>
                 <Show when=move || c.is_admin() || c.persons.with(|v| !v.is_empty())>
                     <div class="nav-item" class:active=move || c.dashboard.get() && c.area.with(|a| a == "personen") on:click=move |_| c.open_area("personen")
                         title="Personen mit ihren Dokumenten, Verträgen und Konten">

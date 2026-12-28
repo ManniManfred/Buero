@@ -59,8 +59,8 @@ pub struct ShareTarget {
 /// localStorage: Zeitpunkt des HI-Tier-Fehlers, dessen Hinweis weggeklickt wurde
 pub const HIT_DISMISSED_KEY: &str = "buero.hit_dismissed";
 
-/// Weitere Bereiche, siehe `Ctx::area` („konten“ und „vertraege“ nur für Verwalter)
-pub const AREAS: [&str; 4] = ["konten", "vertraege", "personen", "arbeitszeit"];
+/// Weitere Bereiche, siehe `Ctx::area` („konten“, „vertraege“ und „strom“ nur für Verwalter)
+pub const AREAS: [&str; 5] = ["konten", "vertraege", "strom", "personen", "arbeitszeit"];
 
 /// Reiter im Bereich „Betrieb“ (Teil der Adresse `#/betrieb/<reiter>`)
 pub const FARM_TABS: [&str; 3] = ["schlaege", "tiere", "austausch"];

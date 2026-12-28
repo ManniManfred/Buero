@@ -55,6 +55,8 @@ const ENTRIES: &[Entry] = &[
     e(Pane::Mail, "E-Mails abrufen", "Mail IMAP Postfach Konto Ordner Posteingang Anhänge Port"),
     e(Pane::Bank, "Bankkonten", "Bank Konto Volksbank Sparkasse FinTS HBCI Umsätze Kontostand PIN TAN Buchungen Online-Banking"),
     e(Pane::Bank, "Produkt-ID", "FinTS Registrierung Deutsche Kreditwirtschaft"),
+    e(Pane::Power, "Strom (Shelly)", "Stromverbrauch Energie Zähler Steckdose Cloud Schlüssel verbinden trennen kWh Solar Balkonkraftwerk"),
+    e(Pane::Power, "Strompreis", "Kosten Cent kWh Tarif"),
     e(Pane::Camera, "Kameras (Blink)", "Video Überwachung Bewegung"),
     e(Pane::Camera, "Kamera-Helfer", "blinki Raspberry Pi Schlüssel verbinden trennen"),
     e(Pane::Camera, "Aufnahme", "Video Länge Dauer Sekunden Sammlung ablegen Standard-Kamera"),

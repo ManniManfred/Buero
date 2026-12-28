@@ -19,7 +19,6 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use shared::{BankChallenge, BankRun};
 use sqlx::SqlitePool;
-use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
 use crate::state::AppState;
@@ -64,18 +63,7 @@ pub async fn update_secrets(st: &AppState, f: impl FnOnce(&mut Secrets)) -> Resu
     let _guard = SECRETS_LOCK.lock().await;
     let mut s = secrets(st).await?;
     f(&mut s);
-    let path = st.config.data_dir.join(SECRETS_FILE);
-    let tmp = path.with_extension("json.tmp");
-    let _ = tokio::fs::remove_file(&tmp).await;
-    let mut o = tokio::fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    o.mode(0o600);
-    let mut file = o.open(&tmp).await?;
-    file.write_all(&serde_json::to_vec_pretty(&s)?).await?;
-    file.sync_all().await?;
-    drop(file);
-    tokio::fs::rename(&tmp, &path).await?;
+    crate::util::write_private(&st.config.data_dir.join(SECRETS_FILE), &serde_json::to_vec_pretty(&s)?).await?;
     Ok(())
 }
 

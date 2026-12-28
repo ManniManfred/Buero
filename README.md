@@ -184,6 +184,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   oder Betrag. Nur lesend, nur für Verwalter, siehe [Bankkonten](#bankkonten-fints).
 - **Verträge** mit Partner, Nummer, Betrag, Laufzeit, Kündigungstag und Dokumenten;
   Buchungen der Bankkonten ordnet Büro ihnen selbst zu, siehe [Verträge](#verträge).
+- **Stromverbrauch** von Shelly-Geräten je Stunde, Tag, Monat und Jahr mit Kosten und
+  Anteil der einzelnen Verbraucher, siehe [Stromverbrauch](#stromverbrauch-shelly).
 - **Personen**: Dokumente, Verträge und Bankkonten einer oder mehreren Personen zuordnen und
   Dokumente danach filtern; auf Wunsch gekoppelt mit einem Benutzer, siehe [Personen](#personen).
 - **Arbeitszeit** erfassen: kommen und gehen per Knopf oder nachtragen, auf Wunsch je Projekt,
@@ -758,6 +760,34 @@ curl -X POST -H "Authorization: Bearer bwork_…" "https://buero.example.com/api
 - Kommt das Handy innerhalb von 10 Minuten wieder, läuft die Zeit weiter, als wäre es nie weg gewesen.
 - Sonderzeichen und Leerzeichen im WLAN-Namen müssen in der Adresse kodiert sein (`%20`).
 
+### Stromverbrauch (Shelly)
+
+Büro liest die Stromzähler von Shelly-Geräten aus der **Shelly-Cloud** und wertet sie im Bereich
+„Strom“ aus (nur für Verwalter). Das klappt auch, wenn Büro nicht im Heimnetz läuft; in der
+Shelly-App muss dafür bei den Geräten die Cloud eingeschaltet sein. Geschaltet wird nichts.
+
+**Einrichten** (Einstellungen → Strom):
+
+1. Server-Adresse und Schlüssel eintragen. Beides steht in der Shelly-App in den
+   Benutzereinstellungen unter „Authorization cloud key“. Mit einem neuen Shelly-Passwort
+   ändert sich der Schlüssel.
+2. Strompreis eintragen, wenn Büro Kosten anzeigen soll. Er gilt auch für frühere Zeiträume.
+3. Rolle der Geräte prüfen: **Verbraucher** (Vorgabe), **Zähler fürs ganze Haus** (z. B. Shelly
+   3EM; er allein bestimmt dann den Gesamtverbrauch), **Erzeugung** (z. B. Balkonkraftwerk) oder
+   **Nicht mitzählen**.
+
+Büro liest alle fünf Minuten. Weil die Geräte selbst fortlaufend zählen, geht bei einem Ausfall
+von Büro oder WLAN kein Verbrauch verloren; er wird gleichmäßig auf die Stunden der Lücke verteilt.
+Verbrauch aus der Zeit vor dem Verbinden übernimmt Büro nicht. Setzt ein Gerät seinen Zähler
+zurück (ältere Geräte bei Stromausfall), fehlt nur, was seit dem letzten Abruf davor noch anfiel.
+
+Erkannt werden alle Geräte mit eigener Messung: Steckdosen, Relais und Dimmer mit PM, EM, 3EM, Pro und
+Mini PM, von der ersten Generation bis heute. Der 3EM der ersten Generation erscheint mit drei
+Messkanälen, die alle dieselbe Rolle brauchen.
+
+Der Schlüssel erlaubt bei Shelly auch das Schalten. Er liegt unverschlüsselt in
+`/data/shelly.json` (nur für den Server lesbar) und gehört nicht zum Backup, die Messwerte schon.
+
 ### Blink-Kameras
 
 Büro kann die Live-Ansicht einer Blink-Kamera auf Zuruf aufnehmen und das Video
@@ -1241,6 +1271,9 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `GET` | `/api/bank` · `/api/bank/transactions?account=&contract=&q=&offset=&limit=` | Bankzugänge, Konten und laufende Abrufe · Umsätze (Beträge in Cent; nur Verwalter) |
 | `POST` | `/api/bank/connections` · `PATCH/DELETE /api/bank/connections/{id}` | Bankzugang anlegen (`{ "blz", "username" }`), ändern, löschen; Banken suchen: `GET /api/bank/banks?q=` |
 | `POST` | `/api/bank/connections/{id}/run` · `…/tan` · `…/cancel` | Umsätze abrufen (`{ "pin", "save_pin", "days" }`) · TAN senden bzw. Freigabe bestätigen (`{ "tan" }`) · abbrechen |
+| `GET/PATCH` | `/api/shelly` · `POST /api/shelly/fetch` | Stromzähler mit Leistung und Stand (nur Verwalter) · Strompreis ändern (`{ "price" }` in Hundertstel Cent je kWh) · jetzt abrufen |
+| `PUT/DELETE` | `/api/shelly/connection` · `PATCH/DELETE /api/shelly/meters/{id}` | Shelly-Cloud verbinden (`{ "server", "auth_key" }`), trennen · Messkanal ändern (`{ "name", "kind" }`, `kind`: `consumer`, `main`, `production`, `ignored`), samt Messwerten löschen |
+| `GET` | `/api/shelly/stats?period=&meter=` | Verbrauch in Wh für `JJJJ-MM-TT`, `JJJJ-MM` oder `JJJJ`, auf Wunsch nur ein Messkanal |
 | `GET/POST` | `/api/contracts` · `PUT/DELETE /api/contracts/{id}` | Verträge samt Dokumenten, Merkmalen und Summen (nur Verwalter) · anlegen, ändern (immer alle Felder), löschen |
 | `POST` | `/api/contracts/{id}/documents` | Mehrere Dokumente verknüpfen: `{ "ids": [1, 2] }` |
 | `PUT/DELETE` | `/api/contracts/{id}/documents/{doc}` · `DELETE /api/contracts/{id}/rules/{rule}` | Dokument verknüpfen, lösen · Merkmal für die Erkennung löschen |

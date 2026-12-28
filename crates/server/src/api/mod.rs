@@ -43,6 +43,7 @@ mod persons;
 mod projects;
 mod push;
 mod shares;
+mod shelly;
 mod suggestions;
 mod sync;
 mod tags;
@@ -102,6 +103,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/bank/connections/{id}/tan", post(bank::tan))
         .route("/api/bank/connections/{id}/cancel", post(bank::cancel))
         .route("/api/bank/transactions/{id}/contract", post(contracts::assign_booking))
+        .route("/api/shelly", get(shelly::status).patch(shelly::update))
+        .route("/api/shelly/connection", axum::routing::put(shelly::connect).delete(shelly::disconnect))
+        .route("/api/shelly/fetch", post(shelly::fetch))
+        .route("/api/shelly/stats", get(shelly::stats))
+        .route("/api/shelly/meters/{id}", axum::routing::patch(shelly::update_meter).delete(shelly::delete_meter))
         .route("/api/contracts", get(contracts::list).post(contracts::create))
         .route("/api/contracts/{id}", axum::routing::put(contracts::update).delete(contracts::delete))
         .route("/api/contracts/{id}/history", get(history::contract))

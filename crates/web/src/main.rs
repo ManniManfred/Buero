@@ -407,6 +407,8 @@ fn Main() -> impl IntoView {
                         view! { <crate::components::bank::BankView /> }.into_any()
                     } else if c.is_admin() && c.area.with(|a| a == "vertraege") {
                         view! { <crate::components::contracts::ContractsView /> }.into_any()
+                    } else if c.is_admin() && c.area.with(|a| a == "strom") {
+                        view! { <crate::components::shelly::PowerView /> }.into_any()
                     } else if c.area.with(|a| a == "personen") {
                         view! { <crate::components::persons::PersonsView /> }.into_any()
                     } else if c.area.with(|a| a == "arbeitszeit") {

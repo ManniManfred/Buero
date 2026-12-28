@@ -19,16 +19,16 @@ use crate::util::format_date;
 const PROJECT_KEY: &str = "buero.work_project";
 
 const DAY: i64 = 1440;
-const MONTHS: [&str; 12] = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+pub(super) const MONTHS: [&str; 12] = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
 const WEEKDAYS: [&str; 7] = ["Do", "Fr", "Sa", "So", "Mo", "Di", "Mi"];
 
 /// Tage seit dem 1.1.1970 (ein Donnerstag)
-fn day_number(date: &str) -> i64 {
+pub(super) fn day_number(date: &str) -> i64 {
     // Ein Datum ohne Uhrzeit gilt als UTC
     (js_sys::Date::parse(date) / 86_400_000.0) as i64
 }
 
-fn day_label(date: &str) -> String {
+pub(super) fn day_label(date: &str) -> String {
     format!("{}, {}", WEEKDAYS[day_number(date).rem_euclid(7) as usize], format_date(date))
 }
 
@@ -43,13 +43,13 @@ fn elapsed(d: &WorkTimeInput) -> i64 {
 }
 
 /// `2026-12` um einen Monat verschieben
-fn shift_month(month: &str, by: i64) -> String {
+pub(super) fn shift_month(month: &str, by: i64) -> String {
     let (y, m) = month.split_once('-').and_then(|(y, m)| Some((y.parse::<i64>().ok()?, m.parse::<i64>().ok()?))).unwrap_or((1970, 1));
     let n = y * 12 + m - 1 + by;
     format!("{:04}-{:02}", n.div_euclid(12), n.rem_euclid(12) + 1)
 }
 
-fn month_label(month: &str) -> String {
+pub(super) fn month_label(month: &str) -> String {
     let (y, m) = month.split_once('-').unwrap_or_default();
     format!("{} {y}", m.parse::<usize>().ok().and_then(|m| MONTHS.get(m.wrapping_sub(1))).unwrap_or(&""))
 }

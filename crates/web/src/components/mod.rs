@@ -34,6 +34,7 @@ pub mod scan_store;
 pub mod settings;
 mod settings_search;
 pub mod share;
+pub mod shelly;
 pub mod sidebar;
 pub mod splitter;
 pub mod suggestion_review;

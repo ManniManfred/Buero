@@ -728,6 +728,9 @@ pub struct Features {
     /// Mindestens ein Bankzugang ist eingerichtet (Einstellungen → Bankkonten)
     #[serde(default)]
     pub bank: bool,
+    /// Shelly ist verbunden oder es gibt Messwerte (Einstellungen → Strom)
+    #[serde(default)]
+    pub power: bool,
     /// Verfügbare Craft-Editoren (`wordcraft`, `gridcraft`, `deckcraft`) mit ihrer aktuellen
     /// Version; ausgeliefert unter `/webapps/<app>/<version>/`
     #[serde(default)]
@@ -2320,6 +2323,108 @@ pub fn parse_amount(s: &str) -> Option<i64> {
     Some(whole.parse::<i64>().ok()? * 100 + format!("{frac:0<2}").parse::<i64>().ok()?)
 }
 
+/// Rolle eines Messkanals: einzelner Verbraucher
+pub const METER_CONSUMER: &str = "consumer";
+/// Zähler für das ganze Haus: Er allein bestimmt den Gesamtverbrauch, die Verbraucher sind darin enthalten
+pub const METER_MAIN: &str = "main";
+/// Erzeugung, z. B. ein Balkonkraftwerk
+pub const METER_PRODUCTION: &str = "production";
+/// Zählt nirgends mit
+pub const METER_IGNORED: &str = "ignored";
+
+/// Shelly-Anbindung mit allen Messkanälen (nur Verwalter; der Schlüssel wird nie ausgeliefert)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ShellyStatus {
+    /// Adresse der Shelly-Cloud, leer = nicht verbunden
+    pub server: String,
+    /// Strompreis je kWh in Hundertstel Cent, 0 = nicht angegeben
+    pub price: i64,
+    pub last_success: Option<i64>,
+    pub last_error: Option<String>,
+    pub meters: Vec<ShellyMeter>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ShellyMeter {
+    pub id: i64,
+    /// Eigener Name, sonst der aus der Shelly-App, sonst Modell und Kennung
+    pub name: String,
+    /// Nur der eigene Name
+    pub own_name: String,
+    pub device: String,
+    pub channel: String,
+    pub model: String,
+    /// Eine der `METER_…`-Rollen
+    pub kind: String,
+    pub online: bool,
+    /// Watt beim letzten Abruf
+    pub power: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ShellyConnect {
+    pub server: String,
+    pub auth_key: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ShellySettingsInput {
+    pub price: i64,
+}
+
+/// Nur Angegebenes ändern
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShellyMeterInput {
+    pub name: Option<String>,
+    pub kind: Option<String>,
+}
+
+/// Energie eines Tages, Monats oder Jahres, alles in Wh
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ShellyStats {
+    pub used: f64,
+    /// Ins Netz eingespeist (nur Zähler fürs ganze Haus)
+    pub returned: f64,
+    pub produced: f64,
+    /// `used` stammt vom Zähler fürs ganze Haus statt aus der Summe der Verbraucher
+    pub main: bool,
+    /// Verbrauch im Zeitraum davor, beim laufenden Zeitraum nur bis zur gleichen Stelle
+    pub previous: Option<f64>,
+    /// Tage mit Messwerten
+    pub days: i64,
+    /// Lückenlos: Stunden (0–23), Tage oder Monate (ab 1)
+    pub buckets: Vec<ShellyBucket>,
+    /// Summe je Messkanal, größte zuerst
+    pub meters: Vec<ShellyMeterSum>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ShellyBucket {
+    pub index: i64,
+    pub used: f64,
+    pub returned: f64,
+    pub produced: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ShellyMeterSum {
+    pub id: i64,
+    pub name: String,
+    pub kind: String,
+    pub wh: f64,
+}
+
+/// `1234567.0` Wh → `1.234,57 kWh`
+pub fn format_kwh(wh: f64) -> String {
+    format!("{} kWh", format_amount((wh / 10.0).round() as i64))
+}
+
+/// Kosten in Cent; `price` je kWh in Hundertstel Cent
+pub fn energy_cost(wh: f64, price: i64) -> i64 {
+    (wh / 1000.0 * price as f64 / 100.0).round() as i64
+}
+
 /// Vertrag mit Dokumenten und zugeordneten Buchungen (nur Verwalter)
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Contract {
@@ -2562,6 +2667,14 @@ mod bank_tests {
         for (s, v) in [("12,50", Some(1250)), ("-12,5", Some(1250)), ("1.234,56 €", Some(123456)), ("80", Some(8000)), ("a", None), (",5", None), ("1,234", None)] {
             assert_eq!(super::parse_amount(s), v, "{s}");
         }
+    }
+
+    #[test]
+    fn energy() {
+        assert_eq!(super::format_kwh(1234567.0), "1.234,57 kWh");
+        assert_eq!(super::format_kwh(4.0), "0,00 kWh");
+        // 10 kWh zu 32,45 ct
+        assert_eq!(super::energy_cost(10_000.0, 3245), 325);
     }
 
     #[test]

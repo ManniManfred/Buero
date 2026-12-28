@@ -1295,6 +1295,34 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 .bank-persons { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; }
 
 /* Arbeitszeit */
+/* Strom */
+.power-filter { margin: 0; }
+.power-chart { display: flex; gap: 8px; }
+.power-chart .vbars { flex: 1; min-width: 0; position: relative; height: 200px; padding-top: 8px; margin: 0; }
+/* Hilfslinien oben und in der Mitte, die untere ist der Rand der Balken */
+.power-chart .vbars::before { content: ""; position: absolute; inset: 8px 0 18px; border-top: 1px solid var(--border); background: linear-gradient(var(--border), var(--border)) 0 50% / 100% 1px no-repeat; pointer-events: none; }
+.power-chart .vbar-col { position: relative; padding: 0; border: none; border-radius: 0; background: none; gap: 0; justify-content: flex-start; }
+.power-chart .vbar-col:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.power-chart .vbar-label { height: 14px; line-height: 14px; white-space: nowrap; }
+.power-axis { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; height: 200px; padding-bottom: 10px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.power-table { overflow-x: auto; }
+.power-table .num-table { max-width: 640px; }
+.power-table th { padding: 3px 12px 3px 0; text-align: left; font-weight: 500; color: var(--muted); }
+.power-table th.num { text-align: right; }
+.hbar.power-rest { background: var(--series-other); }
+.power-area .hbar-row.active { background: var(--accent-soft); }
+.power-connect { display: flex; flex-direction: column; gap: 10px; }
+.power-price, .power-filter .button-row { align-items: center; }
+.power-price input { width: 90px; }
+.power-area .stat-tiles { grid-template-columns: repeat(auto-fill, minmax(min(185px, 100%), 1fr)); }
+@media (max-width: 600px) {
+  .power-area .stat-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* Platz für die Balken; die Kosten stehen in der Tabelle und nach Antippen in den Kacheln */
+  .power-area .hbars { grid-template-columns: minmax(0, 42%) minmax(24px, 1fr) auto; }
+  .power-cost { display: none; }
+}
+.power-meter { flex-wrap: wrap; }
+.power-meter .grow { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
 .work-area .dashboard-head { gap: 8px; }
 .work-clock { display: flex; align-items: center; gap: 12px; }
 .work-clock .grow > * { display: block; }

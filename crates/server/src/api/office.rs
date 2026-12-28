@@ -41,6 +41,7 @@ pub async fn features(State(st): State<AppState>) -> Json<Features> {
         notenleser_sounds: st.config.notenleser_sounds_dir.join("0.wav").is_file(),
         farm: super::farm::enabled(&st).await,
         bank: super::bank::configured(&st).await,
+        power: super::shelly::configured(&st).await,
         webapps: st.webapps.craft_versions(),
     })
 }

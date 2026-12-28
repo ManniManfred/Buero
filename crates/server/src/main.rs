@@ -25,6 +25,7 @@ mod push;
 mod rights;
 mod search;
 mod security;
+mod shelly;
 mod sign;
 mod state;
 mod tasks;
@@ -121,6 +122,7 @@ async fn run(config: &config::Config) -> anyhow::Result<bool> {
     let worker = worker::spawn(state.clone(), rx);
     mail::spawn(state.clone());
     bank::spawn(state.clone());
+    shelly::spawn(state.clone());
     api::farm_hit_spawn(state.clone());
     onedrive::spawn(state.clone());
     push::spawn(state.clone());
