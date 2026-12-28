@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Manfred Roßkamp
 
-//! Verlauf: wer wann was geändert hat – je Dokument und Aufgabe zum Aufklappen,
+//! Verlauf: wer wann was geändert hat – je Dokument, Aufgabe und Vertrag zum Aufklappen,
 //! alles zusammen unter Einstellungen → Verlauf (nur Verwalter).
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use shared::{Change, ChangeList};
 
+use crate::components::bank::money;
+use crate::components::contracts::interval;
 use crate::components::todos::repeat_label;
 use crate::state::ctx;
 use crate::util::{format_date, format_ts};
 
-const KINDS: [(&str, &str); 9] = [
+const KINDS: [(&str, &str); 11] = [
     ("document", "Dokumente"),
     ("collection", "Sammlungen"),
     ("tag", "Tags"),
@@ -22,6 +24,8 @@ const KINDS: [(&str, &str); 9] = [
     ("user", "Benutzer"),
     ("work_time", "Arbeitszeiten"),
     ("project", "Projekte"),
+    ("contract", "Verträge"),
+    ("bank", "Bankzugänge"),
 ];
 
 fn kind_label(kind: &str) -> &'static str {
@@ -36,6 +40,8 @@ fn kind_label(kind: &str) -> &'static str {
         "user" => "Benutzer",
         "work_time" => "Arbeitszeit",
         "project" => "Projekt",
+        "contract" => "Vertrag",
+        "bank" => "Bankzugang",
         _ => "",
     }
 }
@@ -59,6 +65,10 @@ fn text(c: &Change) -> String {
         "note" => return "Notiz geändert".into(),
         "steps" => return "Teilschritte geändert".into(),
         "password" => return "Passwort geändert".into(),
+        "login" => return "Anmeldename geändert, gespeicherte PIN gelöscht".into(),
+        "pin" => return pick("PIN gespeichert", "Gespeicherte PIN gelöscht"),
+        "tan" => return "TAN-Verfahren geändert".into(),
+        "auto" => return pick("Täglicher Abruf eingeschaltet", "Täglicher Abruf ausgeschaltet"),
         "starred" => return pick("Mit Stern markiert", "Stern entfernt"),
         "done" => return pick("Erledigt", "Wieder geöffnet"),
         "archived" if c.kind == "project" => return pick("Abgeschlossen", "Wieder geöffnet"),
@@ -72,8 +82,13 @@ fn text(c: &Change) -> String {
         "name" => ("Name", false),
         "date" => ("Datum", false),
         "due" => ("Fällig", false),
-        "start" => ("Beginn", false),
-        "end" => ("Ende", false),
+        "start" | "start_date" => ("Beginn", false),
+        "end" | "end_date" => ("Ende", false),
+        "cancel_by" => ("Kündigen bis", false),
+        "partner" => ("Vertragspartner", false),
+        "amount" => ("Betrag", false),
+        "months" => ("Zahlung", false),
+        "rule" => ("Erkennungsmerkmal", true),
         "pause" => ("Pause", false),
         "project" => ("Projekt", false),
         "remind" => ("Erinnerung", false),
@@ -105,7 +120,9 @@ fn text(c: &Change) -> String {
         other => (other, false),
     };
     let value = |v: &String| match c.field.as_str() {
-        "date" | "due" | "birth_date" => format_date(v),
+        "date" | "due" | "birth_date" | "start_date" | "end_date" | "cancel_by" => format_date(v),
+        "amount" => v.parse().map_or_else(|_| v.clone(), |a| money(a, "EUR")),
+        "months" => v.parse().map_or_else(|_| v.clone(), interval),
         "remind" => crate::util::format_minute(v),
         "repeat" => repeat_label(v),
         _ => format!("„{v}“"),
@@ -130,7 +147,7 @@ fn lines(group: &[Change]) -> impl IntoView {
     group.iter().rev().map(|c| view! { <div class="change-text">{text(c)}</div> }).collect_view()
 }
 
-/// Verlauf eines Dokuments oder einer Aufgabe; geladen wird erst beim Aufklappen
+/// Verlauf eines Dokuments, einer Aufgabe oder eines Vertrags; geladen wird erst beim Aufklappen
 #[component]
 pub fn HistorySection(#[prop(into)] url: String) -> impl IntoView {
     let c = ctx();
@@ -216,9 +233,9 @@ pub fn HistoryPane() -> impl IntoView {
     view! {
         <h3>"Verlauf"</h3>
         <p class="muted small">
-            "Wer wann was geändert hat: Dokumente, Sammlungen, Tags, Schläge und Tiere, Aufgaben und Benutzer, auch über Laufwerk, "
-            "KI-Zugang und Postfächer. Notizen, Teilschritte und Passwörter stehen nur als „geändert“ darin, private Aufgabenlisten gar nicht. "
-            "Dokumente und Aufgaben zeigen ihren Verlauf auch selbst, für alle, die sie sehen."
+            "Wer wann was geändert hat: Dokumente, Sammlungen, Tags, Schläge und Tiere, Aufgaben, Verträge, Bankzugänge und Benutzer, auch über Laufwerk, "
+            "KI-Zugang und Postfächer. Notizen, Teilschritte, Passwörter und PINs stehen nur als „geändert“ darin, private Aufgabenlisten gar nicht. "
+            "Dokumente, Aufgaben und Verträge zeigen ihren Verlauf auch selbst, für alle, die sie sehen."
         </p>
         <div class="change-filter">
             <input type="search" placeholder="Name suchen" aria-label="Name suchen" prop:value=move || query.get()
@@ -282,6 +299,11 @@ mod tests {
             ("todo", "done", Some(""), None, "Wieder geöffnet"),
             ("todo", "repeat", None, Some("3w"), "Wiederholung: Alle 3 Wochen"),
             ("todo", "remind", None, Some("2026-03-04T09:30"), "Erinnerung: 04.03.2026, 09:30"),
+            ("contract", "cancel_by", Some("2026-11-30"), Some("2027-11-30"), "Kündigen bis: 30.11.2026 → 30.11.2027"),
+            ("contract", "months", Some("1"), Some("12"), "Zahlung: monatlich → jährlich"),
+            ("contract", "rule", None, Some("M-17"), "Erkennungsmerkmal „M-17“ hinzugefügt"),
+            ("bank", "auto", None, Some(""), "Täglicher Abruf eingeschaltet"),
+            ("bank", "pin", None, None, "Gespeicherte PIN gelöscht"),
             ("user", "collection", Some("A (nur lesen)"), Some("A (bearbeiten)"), "Sammlung: „A (nur lesen)“ → „A (bearbeiten)“"),
         ] {
             assert_eq!(text(&change(kind, field, old, new)), want);

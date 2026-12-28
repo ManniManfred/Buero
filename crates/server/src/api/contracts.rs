@@ -244,6 +244,9 @@ pub async fn assign_booking(State(st): State<AppState>, Path(id): Path<i64>, Jso
     if let Some(c) = contract {
         exists(&st, c).await?;
     }
+    // Mit den Merkmalen eines anderen Vertrags ändert sich auch dieser
+    let all: Vec<i64> = sqlx::query_scalar("SELECT id FROM contracts").fetch_all(&st.pool).await?;
+    let before = history::take(&st.pool, Kind::Contract, if i.remember { &all } else { &[] }).await;
     let mut tx = st.pool.begin().await?;
     sqlx::query("UPDATE bank_transactions SET contract_id = ?, contract_manual = ? WHERE id = ?")
         .bind(contract)
@@ -273,6 +276,7 @@ pub async fn assign_booking(State(st): State<AppState>, Path(id): Path<i64>, Jso
             .await?;
     }
     tx.commit().await?;
+    before.record(&st.pool).await;
     Ok(Json(assign_all(&st.pool).await?))
 }
 
@@ -456,6 +460,7 @@ async fn save(st: &AppState, id: Option<i64>, i: ContractInput) -> AppResult<Opt
 
 pub async fn create(State(st): State<AppState>, rights: Rights, Extension(me): Extension<CurrentUser>, Json(i): Json<ContractInput>) -> AppResult<Json<i64>> {
     let id = save(&st, None, i).await?.ok_or_else(AppError::not_found)?;
+    history::event(&st.pool, Kind::Contract, &[id], "created", None).await;
     remind(&st, rights, me, id, None).await?;
     Ok(Json(id))
 }
@@ -468,7 +473,9 @@ pub async fn update(
     Json(i): Json<ContractInput>,
 ) -> AppResult<StatusCode> {
     let old: Option<String> = sqlx::query_scalar("SELECT name FROM contracts WHERE id = ?").bind(id).fetch_optional(&st.pool).await?;
+    let before = history::take(&st.pool, Kind::Contract, &[id]).await;
     save(&st, Some(id), i).await?.ok_or_else(AppError::not_found)?;
+    before.record(&st.pool).await;
     remind(&st, rights, me, id, old.as_deref()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -481,6 +488,7 @@ pub async fn delete(State(st): State<AppState>, Path(id): Path<i64>) -> AppResul
         .fetch_all(&st.pool)
         .await?;
     let before = history::take(&st.pool, Kind::Todo, &todo).await;
+    let contract = history::take(&st.pool, Kind::Contract, &[id]).await;
     let mut tx = st.pool.begin().await?;
     for t in todo {
         sqlx::query("DELETE FROM todos WHERE id = ?").bind(t).execute(&mut *tx).await?;
@@ -490,12 +498,15 @@ pub async fn delete(State(st): State<AppState>, Path(id): Path<i64>) -> AppResul
     sqlx::query("DELETE FROM contracts WHERE id = ?").bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
     before.record(&st.pool).await;
+    contract.record(&st.pool).await;
     assign_all(&st.pool).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn delete_rule(State(st): State<AppState>, Path((id, rule)): Path<(i64, i64)>) -> AppResult<StatusCode> {
+    let before = history::take(&st.pool, Kind::Contract, &[id]).await;
     sqlx::query("DELETE FROM contract_rules WHERE id = ? AND contract_id = ?").bind(rule).bind(id).execute(&st.pool).await?;
+    before.record(&st.pool).await;
     assign_all(&st.pool).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -511,6 +522,7 @@ pub async fn add_documents(State(st): State<AppState>, Path(id): Path<i64>, Json
 /// Alle verknüpfen oder, wenn es eines nicht gibt, keins
 async fn add_all(st: &AppState, id: i64, docs: &[i64]) -> AppResult<StatusCode> {
     exists(st, id).await?;
+    let before = history::take(&st.pool, Kind::Contract, &[id]).await;
     let mut tx = st.pool.begin().await?;
     for doc in docs {
         let found: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM active_documents WHERE id = ?)").bind(doc).fetch_one(&mut *tx).await?;
@@ -526,11 +538,14 @@ async fn add_all(st: &AppState, id: i64, docs: &[i64]) -> AppResult<StatusCode> 
             .await?;
     }
     tx.commit().await?;
+    before.record(&st.pool).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn remove_document(State(st): State<AppState>, Path((id, doc)): Path<(i64, i64)>) -> AppResult<StatusCode> {
+    let before = history::take(&st.pool, Kind::Contract, &[id]).await;
     sqlx::query("DELETE FROM contract_documents WHERE contract_id = ? AND document_id = ?").bind(id).bind(doc).execute(&st.pool).await?;
+    before.record(&st.pool).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

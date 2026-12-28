@@ -72,14 +72,45 @@ self.addEventListener("push", (e) => {
     data: { url: m.url || "/" },
   };
   if (m.tag) Object.assign(options, { tag: m.tag, renotify: true });
+  // Erinnerung an eine Aufgabe; Browser ohne Knöpfe (z. B. iPhone) lassen sie weg
+  if (m.todo) {
+    options.data.todo = m.todo;
+    options.actions = [{ action: "done", title: "Erledigt" }, { action: "later", title: "In 1 Stunde" }];
+  }
   e.waitUntil(self.registration.showNotification(m.title || "Büro", options));
 });
+
+// Knopf in der Erinnerung. Der Schlüssel aus der Nachricht gilt nur für diese Aufgabe.
+async function todoAction(n, action) {
+  let error = "Keine Verbindung zum Server";
+  try {
+    const r = await fetch("/api/public/todo-action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key: n.data.todo, action }),
+    });
+    if (r.ok) {
+      const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      return all.forEach((c) => c.postMessage({ type: "todos" }));
+    }
+    error = ((await r.json().catch(() => ({}))).error) || `Fehler ${r.status}`;
+  } catch (e) { /* offline */ }
+  // Nicht still scheitern: Antippen öffnet die Aufgabe
+  const what = action === "done" ? "Nicht als erledigt gespeichert" : "Nicht verschoben";
+  await self.registration.showNotification(what, {
+    body: `${n.body}\n${error}`, icon: n.icon, badge: n.badge, lang: "de", tag: n.tag, data: { url: n.data.url },
+  });
+}
 
 // Angetippt: ein offenes Büro nach vorn holen, sonst öffnen. Firefox auf Android öffnet dabei je
 // nach Version keine Seite, sondern kommt nur selbst nach vorn. Deshalb liegt das Ziel zusätzlich
 // im Cache; die Oberfläche holt es ab, sobald sie sichtbar wird (src/push.rs).
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
+  if (e.action && (e.notification.data || {}).todo) {
+    e.waitUntil(todoAction(e.notification, e.action));
+    return;
+  }
   const url = new URL((e.notification.data || {}).url || "/", self.location.origin);
   if (url.origin !== self.location.origin) return;
   const saved = caches.open("buero-open")

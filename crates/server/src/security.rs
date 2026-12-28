@@ -315,7 +315,7 @@ pub async fn logout_everywhere(st: &AppState) -> Result<u64, AppError> {
     Ok(n)
 }
 
-fn epoch(st: &AppState) -> String {
+pub fn epoch(st: &AppState) -> String {
     st.epoch.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 

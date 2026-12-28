@@ -102,7 +102,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   HTTPS (oder `localhost`); im Desktop-Client gibt es dafür den Sync-Ordner.
 - **Benachrichtigungen (Push)**: Büro meldet sich auf Handy und PC, auch wenn es
   nicht geöffnet ist – bei neuen Blink-Aufnahmen, neuen Dokumenten,
-  Aufgaben (Erinnerungen, wenn dir jemand eine zuweist, und morgens um 7 Uhr deutscher Zeit, was neu fällig ist)
+  Aufgaben (Erinnerungen, wenn dir jemand eine zuweist, und morgens um 7 Uhr deutscher Zeit, was neu fällig ist),
+  einer Arbeitszeit, die seit über zehn Stunden läuft (Gehen vergessen?),
   und fehlgeschlagener Sicherung nach OneDrive (beim ersten Fehler, dann einmal am
   Tag). Antippen öffnet das Dokument. Einschalten je Gerät unter Einstellungen →
   Benachrichtigungen, dort auch Auswahl der Anlässe und „Test senden“. Neue
@@ -271,7 +272,7 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Die Sammlungsauswahl eines Schlüssels ist ein aufklappbarer Baum mit Suchfeld.
 - **Aufgaben** (Bereich „Aufgaben“ in der Navigation): Listen mit Fälligkeit, Stern,
   Teilschritten und Notiz. Feste Ansichten: **Mein Tag** (dafür Vorgemerktes – Sonne an
-  der Aufgabe – sowie alles Fällige und Überfällige), Wichtig, Geplant und Alle
+  der Aufgabe – sowie alles Fällige und Überfällige), Wichtig, Geplant (mit Fälligkeit oder Erinnerung) und Alle
   (`#/aufgaben/mein-tag`, `…/wichtig`, `…/geplant`, `…/alle`, `…/liste/3`).
   Jede Liste lässt sich auch als **Board** zeigen (`#/aufgaben/board/3`): Karten per
   Drag & Drop umsortieren und zwischen Spalten verschieben (auf dem Smartphone über „Spalte“ in der
@@ -281,7 +282,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Verknüpfungen; Versäumtes wird übersprungen. Wer versehentlich abhakt und die Aufgabe
   wieder öffnet, nimmt die neue damit zurück. Eine **Erinnerung** mit Datum und Uhrzeit (deutsche Zeit) kommt als
   Push-Nachricht an den Zuständigen, ohne Zuständigen an alle, die die Aufgabe sehen; nötig sind eingeschaltete
-  Benachrichtigungen auf dem Gerät. Bei wiederkehrenden Aufgaben wandert sie mit. Aufgaben lassen sich – freiwillig – mit
+  Benachrichtigungen auf dem Gerät. In der Nachricht hakt **„Erledigt“** die Aufgabe ab und **„In 1 Stunde“** erinnert dich
+  (nur dich) noch einmal, beides ohne Büro zu öffnen; wo der Browser keine Knöpfe zeigt (z. B. auf dem iPhone), öffnet Antippen die
+  Aufgabe. Bei wiederkehrenden Aufgaben wandert die Erinnerung mit. Aufgaben lassen sich – freiwillig – mit
   beliebig vielen **Dokumenten, Schlägen und Tieren verknüpfen**; umgekehrt zeigen die
   Detailansicht eines Dokuments und das Formular eines Schlags bzw. Tiers ihre Aufgaben
   und legen dort neue an. Dokumente im Papierkorb sind solange ausgeblendet, bei
@@ -325,13 +328,14 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   - **Gemeinsam bleiben** Aufgaben (Titel, Notizen; außer in privaten Listen), Schläge, Tiere und die Namen der Personen; verknüpfte Dokumente
     erscheinen nur, wenn man sie sehen darf.
 - **Verlauf**: Büro zeichnet auf, **wer wann was geändert hat** – Dokumente (Titel, Datum, Sammlungen, Tags,
-  Verknüpfungen, Versionen, Freigabelinks, Papierkorb), Sammlungen, Tags, Schläge und Tiere, Personen, Aufgaben und Benutzer.
-  Dokumente und Aufgaben zeigen ihren Verlauf ganz unten zum Aufklappen, für alle, die sie sehen; Namen von
+  Verknüpfungen, Versionen, Freigabelinks, Papierkorb), Sammlungen, Tags, Schläge und Tiere, Personen, Aufgaben, Benutzer,
+  Verträge (auch Dokumente und Erkennungsmerkmale) und Bankzugänge.
+  Dokumente, Aufgaben und Verträge zeigen ihren Verlauf ganz unten zum Aufklappen, für alle, die sie sehen; Namen von
   Sammlungen und Dokumenten, die man nicht sehen darf, fehlen darin. **Alles zusammen** mit Suche und Filter
   sehen Verwalter unter Einstellungen → Verlauf, auch endgültig Gelöschtes. Als Person erscheint der Benutzer, „Hauptanmeldung“,
   „KI-Zugang“ mit Namen des Schlüssels, „Postfach“, „Kamera“, „Freigabelink“ oder „Büro (automatisch)“ (Titel aus dem Inhalt, Mail-Anhänge).
-  Von Notizen, Teilschritten, Passwörtern und Kontaktdaten der Personen steht nur da, dass sie geändert wurden; private Aufgabenlisten,
-  „Mein Tag“ und Einstellungen wie Postfächer oder KI-Schlüssel werden nicht aufgezeichnet. Einträge gibt es ab der Version, die den Verlauf
+  Von Notizen, Teilschritten, Passwörtern, PINs und Kontaktdaten der Personen steht nur da, dass sie geändert wurden; private Aufgabenlisten,
+  „Mein Tag“, die Zuordnung einzelner Buchungen und Einstellungen wie Postfächer oder KI-Schlüssel werden nicht aufgezeichnet. Einträge gibt es ab der Version, die den Verlauf
   einführt; sie bleiben dauerhaft und sind Teil der Datensicherung.
 - **Datensicherung**: Backup als tar-Archiv herunterladen und wieder einspielen,
   direkt in der Oberfläche; auf Wunsch automatisch täglich oder wöchentlich nach
@@ -627,7 +631,9 @@ Minuten und ca. 2–4 GB RAM).
   API-Aufrufe aus fremden Webseiten (CORS) nur für den Desktop-Client.
 - **Benachrichtigungen** laufen über den Push-Dienst des jeweiligen Browsers
   (Google, Apple, Mozilla, Microsoft), den der Server per HTTPS erreichen muss.
-  Der Inhalt ist für das Gerät verschlüsselt (RFC 8291). Abmelden, „Überall
+  Der Inhalt ist für das Gerät verschlüsselt (RFC 8291). Die Knöpfe in einer Erinnerung brauchen keine Anmeldung:
+  Ihr Schlüssel steckt in der Nachricht, gilt nur für diese eine Aufgabe, höchstens sieben Tage und nur, solange das
+  Gerät angemeldet ist. Abmelden, „Überall
   abmelden“, Sperren und ein geändertes Passwort beenden sie auf den betroffenen Geräten.
 - **Docker**: Der Server läuft als Benutzer `buero`, nicht als root. Beim
   ersten Start nach dem Update übernimmt er den Datenordner (`chown`).
@@ -729,6 +735,8 @@ Im Bereich „Arbeitszeit“ (`#/arbeitszeit`) erfasst jeder Benutzer seine eige
   die gesamte. Für ein anderes Projekt gehen, es auswählen und wieder kommen. Abgeschlossene Projekte
   stehen nicht mehr zur Auswahl; löschen lassen sich nur Projekte ohne Arbeitszeiten.
 - **Automatisch stempeln**, z. B. beim Betreten eines WLANs, siehe unten.
+- **Gehen vergessen?** Läuft eine Zeit seit zehn Stunden, meldet sich Büro einmal auf deinen Geräten mit eingeschalteten
+  Benachrichtigungen. Nach 24 Stunden lässt sie sich nur noch durch Eintragen des Endes beenden.
 - **Exportieren** lädt den gewählten Monat als CSV-Datei für Excel.
 
 Verwalter sehen, ändern und exportieren die Zeiten aller Benutzer; die übrigen nur ihre eigenen. Jede
@@ -1216,7 +1224,7 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `GET` | `/api/sync?since=` | Alle Dokumente und Sammlungen in Kurzform für den Sync-Ordner → `{ "state", "unchanged", "collections", "documents" }`; mit `since` = letzter `state` nur dann Listen, wenn sich etwas geändert hat |
 | `GET/POST` | `/api/tags` · `PATCH/DELETE /api/tags/{id}` | Tags |
 | `GET/POST` | `/api/todos` · `PATCH/DELETE /api/todos/{id}` | Aufgaben samt Listen · anlegen, ändern, löschen. `remind`: Erinnerung `JJJJ-MM-TTTHH:MM` in deutscher Zeit, leer = keine. `repeat`: Anzahl und Einheit `d`, `w`, `m`, `y`, z. B. `2w`; `1t` = werktags; leer = keine. `assignee_id`: Benutzer, `-1` = Hauptanmeldung, `0` = niemand |
-| `GET` | `/api/documents/{id}/history` · `/api/todos/{id}/history` · `/api/history?q=&actor=&kind=&before=` | Verlauf eines Dokuments bzw. einer Aufgabe · alles (nur Verwalter; je 100, weiter mit `before` = letzte `id`) |
+| `GET` | `/api/documents/{id}/history` · `/api/todos/{id}/history` · `/api/contracts/{id}/history` · `/api/history?q=&actor=&kind=&before=` | Verlauf eines Dokuments, einer Aufgabe bzw. eines Vertrags · alles (nur Verwalter; je 100, weiter mit `before` = letzte `id`) |
 | `POST` | `/api/todos/{id}/move` | Karte im Board verschieben: `{ "column_id", "before" }` (vor diese Aufgabe, sonst ans Ende) |
 | `POST` | `/api/todo-lists` · `PATCH/DELETE /api/todo-lists/{id}` · `POST /api/todo-lists/{id}/columns` · `PATCH/DELETE /api/todo-columns/{id}` | Aufgabenlisten (`{ "name", "color", "private", "group" }`) · Board-Spalten |
 | `POST/GET/DELETE` | `/api/todo-import` · `POST /api/todo-import/run` | Import aus Microsoft To Do: anmelden, Stand, abbrechen · Listen übernehmen (`{ "lists", "done", "private" }`) |

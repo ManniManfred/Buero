@@ -19,7 +19,7 @@ const INTERVALS: [(i64, &str); 6] = [(1, "monatlich"), (3, "vierteljährlich"), 
 /// So viele Buchungen zeigt ein aufgeklappter Vertrag
 const SHOWN: i64 = 100;
 
-fn interval(months: i64) -> String {
+pub fn interval(months: i64) -> String {
     INTERVALS.iter().find(|i| i.0 == months).map_or_else(|| format!("alle {months} Monate"), |i| i.1.to_string())
 }
 
@@ -450,6 +450,7 @@ fn ContractDetail(contracts: Contracts, item: Memo<Contract>, id: i64) -> impl I
                     }).collect_view()}
                 </ul>
             </Show>
+            <super::history::HistorySection url=format!("/api/contracts/{id}/history") />
         </div>
     }
 }

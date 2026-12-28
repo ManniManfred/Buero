@@ -8,7 +8,7 @@
 //! Wer handelt, setzt [`act_as`] um die ganze Anfrage; ohne ist es Büro selbst.
 //!
 //! - Private Aufgabenlisten werden nie aufgezeichnet.
-//! - Von Notizen, Teilschritten, Passwörtern und Kontaktdaten steht nur da, dass sie geändert wurden.
+//! - Von Notizen, Teilschritten, Passwörtern, PINs und Kontaktdaten steht nur da, dass sie geändert wurden.
 //! - Misslingt ein Eintrag, bleibt die Änderung selbst gültig (Warnung im Protokoll).
 
 use std::collections::{BTreeMap, HashMap};
@@ -32,7 +32,7 @@ pub fn user_name(u: &CurrentUser) -> String {
     if u.id == 0 { "Hauptanmeldung".into() } else { u.name.clone() }
 }
 
-fn actor() -> String {
+pub fn actor() -> String {
     ACTOR.try_with(Clone::clone).unwrap_or_else(|_| "Büro (automatisch)".into())
 }
 
@@ -48,6 +48,9 @@ pub enum Kind {
     User,
     WorkTime,
     Project,
+    Contract,
+    /// Bankzugang
+    Bank,
 }
 
 /// Felder, deren Inhalt nicht in den Verlauf kommt
@@ -69,6 +72,8 @@ impl Kind {
             Kind::User => "user",
             Kind::WorkTime => "work_time",
             Kind::Project => "project",
+            Kind::Contract => "contract",
+            Kind::Bank => "bank",
         }
     }
 
@@ -84,6 +89,8 @@ impl Kind {
             Kind::User => "users",
             Kind::WorkTime => "work_times",
             Kind::Project => "projects",
+            Kind::Contract => "contracts",
+            Kind::Bank => "bank_connections",
         }
     }
 
@@ -103,6 +110,8 @@ impl Kind {
                  FROM work_times w LEFT JOIN users u ON u.id = w.user_id WHERE w.id IN ids"
             }
             Kind::Project => "SELECT id, name FROM projects WHERE id IN ids",
+            Kind::Contract => "SELECT id, name FROM contracts WHERE id IN ids",
+            Kind::Bank => "SELECT id, name FROM bank_connections WHERE id IN ids",
         }
     }
 
@@ -195,6 +204,26 @@ impl Kind {
             Kind::Project => {
                 "SELECT id, 'name', NULL, name FROM projects WHERE id IN ids \
                  UNION ALL SELECT id, 'archived', NULL, '' FROM projects WHERE id IN ids AND archived"
+            }
+            // Zugeordnete Personen stehen im Verlauf der Personen
+            Kind::Contract => {
+                "SELECT id, 'name', NULL, name FROM contracts WHERE id IN ids \
+                 UNION ALL SELECT id, 'partner', NULL, partner FROM contracts WHERE id IN ids AND partner <> '' \
+                 UNION ALL SELECT id, 'number', NULL, number FROM contracts WHERE id IN ids AND number <> '' \
+                 UNION ALL SELECT id, 'start_date', NULL, start_date FROM contracts WHERE id IN ids AND start_date IS NOT NULL \
+                 UNION ALL SELECT id, 'end_date', NULL, end_date FROM contracts WHERE id IN ids AND end_date IS NOT NULL \
+                 UNION ALL SELECT id, 'cancel_by', NULL, cancel_by FROM contracts WHERE id IN ids AND cancel_by IS NOT NULL \
+                 UNION ALL SELECT id, 'amount', NULL, CAST(amount AS TEXT) FROM contracts WHERE id IN ids AND amount IS NOT NULL \
+                 UNION ALL SELECT id, 'months', NULL, CAST(months AS TEXT) FROM contracts WHERE id IN ids \
+                 UNION ALL SELECT id, 'note', NULL, note FROM contracts WHERE id IN ids AND note <> '' \
+                 UNION ALL SELECT contract_id, 'rule', id, COALESCE(NULLIF(mandate, ''), NULLIF(creditor, ''), NULLIF(iban, ''), name) \
+                     FROM contract_rules WHERE contract_id IN ids \
+                 UNION ALL SELECT x.contract_id, 'document', d.id, d.title FROM contract_documents x JOIN documents d ON d.id = x.document_id WHERE x.contract_id IN ids"
+            }
+            // Anmeldename und PIN liegen nicht in der Datenbank, siehe `api/bank.rs`
+            Kind::Bank => {
+                "SELECT id, 'name', NULL, name FROM bank_connections WHERE id IN ids \
+                 UNION ALL SELECT id, 'auto', NULL, '' FROM bank_connections WHERE id IN ids AND auto"
             }
         }
     }

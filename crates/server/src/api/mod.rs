@@ -104,6 +104,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/bank/transactions/{id}/contract", post(contracts::assign_booking))
         .route("/api/contracts", get(contracts::list).post(contracts::create))
         .route("/api/contracts/{id}", axum::routing::put(contracts::update).delete(contracts::delete))
+        .route("/api/contracts/{id}/history", get(history::contract))
         .route("/api/contracts/{id}/rules/{rule}", axum::routing::delete(contracts::delete_rule))
         .route("/api/contracts/{id}/documents", post(contracts::add_documents))
         .route("/api/contracts/{id}/documents/{doc}", axum::routing::put(contracts::add_document).delete(contracts::remove_document))
@@ -217,6 +218,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/public/branding", get(branding::get))
         .route("/api/public/branding/logo", get(branding::logo))
         .route("/api/public/manifest", get(push::manifest))
+        // Knöpfe in der Erinnerung an eine Aufgabe, geprüft über signierten Schlüssel
+        .route("/api/public/todo-action", post(push::todo_action))
         .route("/api/public/web-files", get(web_files))
         .route("/api/public/webapp-versions", get(crate::webapps::versions))
         .route("/api/auth/status", get(auth::status))

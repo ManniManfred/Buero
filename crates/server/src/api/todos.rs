@@ -91,6 +91,8 @@ pub(super) async fn load(pool: &SqlitePool, rights: &Rights, user: i64) -> AppRe
     );
     let mut days: HashMap<i64, String> =
         sqlx::query_as::<_, (i64, String)>("SELECT todo_id, day FROM todo_days WHERE user_id = ?").bind(user).fetch_all(&mut *tx).await?.into_iter().collect();
+    let mut again: HashMap<i64, i64> =
+        sqlx::query_as::<_, (i64, i64)>("SELECT todo_id, at FROM todo_snoozes WHERE user_id = ?").bind(user).fetch_all(&mut *tx).await?.into_iter().collect();
     let mut steps: HashMap<i64, Vec<TodoStep>> = HashMap::new();
     for (todo, title, done) in
         sqlx::query_as::<_, (i64, String, bool)>("SELECT todo_id, title, done FROM todo_steps ORDER BY todo_id, position").fetch_all(&mut *tx).await?
@@ -136,6 +138,7 @@ pub(super) async fn load(pool: &SqlitePool, rights: &Rights, user: i64) -> AppRe
             note: r.note,
             due: r.due,
             remind: r.remind,
+            remind_again: again.remove(&r.id).map(minute),
             repeat: r.repeat,
             starred: r.starred,
             assignee_id: r.assignee_id,
@@ -425,6 +428,9 @@ pub fn spawn(st: AppState) {
             if let Err(e) = remind_single(&st, now()).await {
                 tracing::warn!("Erinnerungen an Aufgaben nicht verschickt: {e:#}");
             }
+            if let Err(e) = super::work_times::remind_running(&st, now()).await {
+                tracing::warn!("Laufende Arbeitszeiten nicht gemeldet: {e:#}");
+            }
             tokio::select! {
                 _ = st.restart.cancelled() => break,
                 _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => {}
@@ -484,13 +490,50 @@ async fn remind_single(st: &AppState, now: i64) -> anyhow::Result<()> {
             Some(user) => vec![user],
             None => sqlx::query_scalar("SELECT DISTINCT IFNULL(user_id, 0) FROM push_devices WHERE todos").fetch_all(&st.pool).await?,
         };
-        let due = due.map(|d| format!("\nFällig am {}.{}.{}", &d[8..], &d[5..7], &d[..4])).unwrap_or_default();
-        let msg = Message::new("Erinnerung", &format!("{}{due}", push::shorten(&title, 300)), format!("/#/aufgaben/alle/aufgabe/{id}"), &format!("aufgabe-{id}"));
+        let msg = reminder(id, &title, due);
         for user in users {
             push::notify(st, push::Kind::Todos(user), msg.clone()).await;
         }
     }
+    // Verschobene: nur an den, der sie verschoben hat
+    let again: Vec<(i64, i64)> = sqlx::query_as("DELETE FROM todo_snoozes WHERE at <= ? RETURNING todo_id, user_id").bind(now).fetch_all(&st.pool).await?;
+    for (id, user) in again {
+        let row: Option<(String, Option<String>)> =
+            sqlx::query_as(&format!("SELECT title, due FROM todos WHERE id = ?2 AND done_at IS NULL AND {IN_VISIBLE}")).bind(user).bind(id).fetch_optional(&st.pool).await?;
+        if let Some((title, due)) = row {
+            push::notify(st, push::Kind::Todos(user), reminder(id, &title, due)).await;
+        }
+    }
     Ok(())
+}
+
+fn reminder(id: i64, title: &str, due: Option<String>) -> Message {
+    let due = due.map(|d| format!("\nFällig am {}.{}.{}", &d[8..], &d[5..7], &d[..4])).unwrap_or_default();
+    let body = format!("{}{due}", push::shorten(title, 300));
+    Message { todo: Some(id), ..Message::new("Erinnerung", &body, format!("/#/aufgaben/alle/aufgabe/{id}"), &format!("aufgabe-{id}")) }
+}
+
+/// „Erledigt“ in der Erinnerung; schon Erledigtes bleibt, wie es ist
+pub(super) async fn finish(st: &AppState, me: CurrentUser, id: i64) -> AppResult<StatusCode> {
+    check_visible(st, id, me.id).await?;
+    let done: bool = sqlx::query_scalar("SELECT done_at IS NOT NULL FROM todos WHERE id = ?").bind(id).fetch_one(&st.pool).await?;
+    if done {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let rights = Rights::load(&st.pool, &me).await?;
+    update(State(st.clone()), rights, Extension(me), Path(id), Json(TodoUpdate { done: Some(true), ..Default::default() })).await
+}
+
+/// „In 1 Stunde“ in der Erinnerung: Zeitpunkt der Aufgabe und die übrigen Benutzer bleiben unberührt
+pub(super) async fn snooze(st: &AppState, me: &CurrentUser, id: i64) -> AppResult<StatusCode> {
+    check_visible(st, id, me.id).await?;
+    sqlx::query("INSERT OR REPLACE INTO todo_snoozes (todo_id, user_id, at) SELECT id, ?, ? FROM todos WHERE id = ? AND done_at IS NULL")
+        .bind(me.id)
+        .bind(now() + 3600)
+        .bind(id)
+        .execute(&st.pool)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn due_message(due: &[(i64, String, String)], today: &str) -> Message {
@@ -597,6 +640,9 @@ pub async fn update(
     if let Some(r) = &u.remind {
         let r = clean_remind(Some(r))?;
         sqlx::query("UPDATE todos SET remind = ?1, reminded = IFNULL(?1 <= ?2, 0) WHERE id = ?3").bind(r).bind(minute(now())).bind(id).execute(&mut *tx).await?;
+    }
+    if u.remind.is_some() || u.done == Some(true) {
+        sqlx::query("DELETE FROM todo_snoozes WHERE todo_id = ?").bind(id).execute(&mut *tx).await?;
     }
     if let Some(r) = u.repeat.as_deref().map(str::trim) {
         check_repeat(r)?;
@@ -1245,6 +1291,84 @@ mod tests {
         let row = |id, t: &str, d: &str| (id, t.to_string(), d.to_string());
         let m = due_message(&[row(1, "A", "2026-03-04"), row(2, "B", "2026-03-01")], "2026-03-04");
         assert_eq!((m.title.as_str(), m.body.as_str()), ("2 Aufgaben fällig", "A\nB (überfällig)"));
+        cleanup_test_state(&st);
+    }
+
+    /// Knöpfe in der Erinnerung: ohne Anmeldung, aber nur mit dem Schlüssel aus der Nachricht
+    #[tokio::test]
+    async fn reminder_buttons() {
+        use crate::api::users::tests::call;
+        use crate::push::tests::{browser, fake, wait_for};
+        use serde_json::{json, Value};
+        let (st, _rx) = test_state().await;
+        let app = crate::api::router(st.clone());
+        let (base, seen) = fake().await;
+        sqlx::query("INSERT INTO users (id, name, password_hash, active, created_at) VALUES (1, 'Anna', '', 1, 1)").execute(&st.pool).await.unwrap();
+        let anna = browser(&st, format!("{base}/anna"), "", true).await;
+        browser(&st, format!("{base}/haupt"), "", true).await;
+        sqlx::query("UPDATE push_devices SET user_id = 1 WHERE endpoint LIKE '%/anna'").execute(&st.pool).await.unwrap();
+        let nine = date_to_ts("2099-03-04").unwrap() + 8 * 3600;
+        let id = add(&st, "Zaun").await;
+        change(&st, id, TodoUpdate { due: Some("2099-03-04".into()), repeat: Some("1d".into()), remind: Some("2099-03-04T09:00".into()), ..Default::default() }).await.unwrap();
+        remind_single(&st, nine).await.unwrap();
+        wait_for(&seen, 2).await;
+        let body = seen.lock().unwrap().drain(..).find(|s| s.0 == "/anna").unwrap().2;
+        let key = anna.open(&body)["todo"].as_str().unwrap().to_string();
+        let press = |key: &str, action: &str| {
+            let (app, i) = (app.clone(), json!({ "key": key, "action": action }));
+            async move { call(&app, "POST", "/api/public/todo-action", "", i).await.0 }
+        };
+        let ok = StatusCode::NO_CONTENT;
+
+        // Gefälscht oder für eine andere Aufgabe
+        let other = add(&st, "Andere").await;
+        let p: Vec<&str> = key.split('.').collect();
+        for bad in ["", "1.2.3", &format!("{}.{other}.{}.{}", p[0], p[2], p[3]), &format!("{}.{}.{}9.{}", p[0], p[1], p[2], p[3]), &format!("2.{}.{}.{}", p[1], p[2], p[3])] {
+            assert_eq!(press(bad, "done").await, StatusCode::FORBIDDEN, "{bad}");
+        }
+        assert_eq!(press(&key, "delete").await, StatusCode::BAD_REQUEST);
+
+        // Später: nur Anna, die Erinnerung der Aufgabe bleibt
+        let again = |user: i64| {
+            let st = st.clone();
+            async move { load(&st.pool, &Rights::full(), user).await.unwrap().todos.into_iter().find(|t| t.id == id).unwrap().remind_again }
+        };
+        assert_eq!(press(&key, "later").await, ok);
+        assert!(again(1).await.is_some() && again(0).await.is_none());
+        assert_eq!(one(&st, id).await.remind.as_deref(), Some("2099-03-04T09:00"));
+        remind_single(&st, now() + 3500).await.unwrap();
+        wait_for(&seen, 0).await;
+        remind_single(&st, now() + 3700).await.unwrap();
+        remind_single(&st, now() + 3800).await.unwrap();
+        wait_for(&seen, 1).await;
+        assert_eq!(seen.lock().unwrap().remove(0).0, "/anna");
+        assert!(again(1).await.is_none());
+
+        // Erledigt: wie abgehakt, zweimal schadet nicht; verschoben ist es dann auch nicht mehr
+        assert_eq!(press(&key, "later").await, ok);
+        assert_eq!(press(&key, "done").await, ok);
+        assert_eq!(press(&key, "done").await, ok);
+        assert_eq!(press(&key, "later").await, ok);
+        assert!(one(&st, id).await.is_done() && again(1).await.is_none());
+        assert_eq!(all(&st).await.todos.iter().filter(|t| t.title == "Zaun").count(), 2);
+        let v = history::of(&st.pool, Kind::Todo, id).await.unwrap();
+        assert_eq!((v[0].field.as_str(), v[0].actor.as_str()), ("done", "Anna"));
+
+        // Privat geworden, gesperrt, abgemeldet
+        change(&st, id, TodoUpdate { done: Some(false), ..Default::default() }).await.unwrap();
+        assert_eq!(press(&key, "later").await, ok);
+        let set = |sql: &'static str| sqlx::query(sql).execute(&st.pool);
+        set("UPDATE todo_lists SET private_to = 0").await.unwrap();
+        assert_eq!(press(&key, "done").await, StatusCode::NOT_FOUND);
+        remind_single(&st, now() + 3700).await.unwrap();
+        wait_for(&seen, 0).await;
+        set("UPDATE todo_lists SET private_to = NULL").await.unwrap();
+        set("UPDATE users SET active = 0").await.unwrap();
+        assert_eq!(press(&key, "done").await, StatusCode::FORBIDDEN);
+        set("UPDATE users SET active = 1").await.unwrap();
+        set("DELETE FROM push_devices WHERE user_id = 1").await.unwrap();
+        assert_eq!(press(&key, "done").await, StatusCode::FORBIDDEN);
+        assert_eq!(call(&app, "GET", "/api/public/todo-action", "", Value::Null).await.0, StatusCode::METHOD_NOT_ALLOWED);
         cleanup_test_state(&st);
     }
 

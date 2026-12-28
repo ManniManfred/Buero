@@ -19,6 +19,7 @@ use super::farm_io::csv_field;
 use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult};
 use crate::history::{self, Kind};
+use crate::push;
 use crate::state::AppState;
 use crate::util::{berlin_offset, date_to_ts, fmt_date, now};
 
@@ -202,7 +203,8 @@ pub(super) async fn save(conn: &mut SqliteConnection, id: Option<i64>, user: i64
     }
     check_overlap(conn, id, user, i).await?;
     let sql = if id.is_some() {
-        "UPDATE work_times SET date = ?1, start_min = ?2, end_min = ?3, pause_min = ?4, note = ?5, project_id = ?8, left_at = NULL WHERE id = ?6 AND user_id = ?7 RETURNING id"
+        "UPDATE work_times SET date = ?1, start_min = ?2, end_min = ?3, pause_min = ?4, note = ?5, project_id = ?8, left_at = NULL, \
+         reminded = reminded AND date = ?1 AND start_min = ?2 WHERE id = ?6 AND user_id = ?7 RETURNING id"
     } else {
         "INSERT INTO work_times (date, start_min, end_min, pause_min, note, created_at, user_id, project_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id"
     };
@@ -310,6 +312,28 @@ pub(super) async fn finish(st: &AppState, mut tx: Transaction<'static, Sqlite>, 
     Ok(keep)
 }
 
+/// Nach so vielen Minuten ohne „Gehen“ kommt ein Hinweis (länger als zehn Stunden darf ein Arbeitstag nicht dauern)
+const LONG: i64 = 600;
+
+/// Einmal je Zeit Bescheid geben, wenn das Gehen vergessen scheint
+pub(super) async fn remind_running(st: &AppState, now: i64) -> anyhow::Result<()> {
+    let local = (now + berlin_offset(now)).div_euclid(60);
+    // Schon vor dem Versand vermerken: lieber ein Hinweis zu wenig als alle paar Sekunden einer
+    let list: Vec<(i64, String, i64)> = sqlx::query_as(
+        "UPDATE work_times SET reminded = 1 WHERE end_min IS NULL AND NOT reminded \
+         AND CAST(strftime('%s', date) AS INTEGER) / 60 + start_min <= ? RETURNING user_id, date, start_min",
+    )
+    .bind(local - LONG)
+    .fetch_all(&st.pool)
+    .await?;
+    for (user, date, start) in list {
+        let day = if date == fmt_date(local * 60) { String::new() } else { format!("{}, ", german(&date)) };
+        let body = format!("Seit {day}{} Uhr, schon über {} Stunden. Gehen vergessen?", format_clock(start), LONG / 60);
+        push::notify(st, push::Kind::Work(user), push::Message::new("Arbeitszeit läuft noch", &body, "/#/arbeitszeit".into(), "arbeitszeit")).await;
+    }
+    Ok(())
+}
+
 fn to_csv(entries: &[WorkTime]) -> String {
     let mut out = String::from("\u{feff}Benutzer;Datum;Beginn;Ende;Pause (Minuten);Arbeitszeit;Stunden;Projekt;Tätigkeit\r\n");
     for w in entries {
@@ -380,6 +404,47 @@ mod tests {
         let csv = to_csv(&[WorkTime { id: 1, user: "Anna".into(), project: Some("Bau".into()), data }, WorkTime { id: 2, user: "Anna".into(), project: None, data: running }]);
         let lines: Vec<&str> = csv.lines().skip(1).collect();
         assert_eq!(lines, ["Anna;01.03.2026;22:00;06:00;30;7:30;7,50;Bau;\"'-1;x\"", "Anna;02.03.2026;08:00;;0;;;;\"'=1\""]);
+    }
+
+    #[tokio::test]
+    async fn forgotten_leave() {
+        use crate::push::tests::{browser, fake, wait_for};
+        let (st, _rx) = crate::state::test_state().await;
+        let (base, seen) = fake().await;
+        let main = browser(&st, format!("{base}/haupt"), "", true).await;
+        // 6 Uhr UTC = 7 Uhr im Winter
+        let seven = date_to_ts("2026-01-05").unwrap() + 6 * 3600;
+        let entry = |start: i64, end: Option<i64>| WorkTimeInput { date: "2026-01-05".into(), start, end, ..Default::default() };
+        let mut c = st.pool.acquire().await.unwrap();
+        save(&mut c, None, 0, &entry(60, Some(120))).await.unwrap();
+        let id = save(&mut c, None, 0, &entry(420, None)).await.unwrap();
+        remind_running(&st, seven + 36000 - 60).await.unwrap();
+        wait_for(&seen, 0).await;
+        remind_running(&st, seven + 36000).await.unwrap();
+        remind_running(&st, seven + 36060).await.unwrap();
+        wait_for(&seen, 1).await;
+        let body = seen.lock().unwrap().remove(0).2;
+        let m = main.open(&body);
+        assert_eq!(m["body"], "Seit 07:00 Uhr, schon über 10 Stunden. Gehen vergessen?");
+        assert_eq!(m["url"], "/#/arbeitszeit");
+        // Notiz ändern meldet nicht noch einmal, ein neuer Beginn schon; am nächsten Tag mit Datum
+        save(&mut c, Some(id), 0, &WorkTimeInput { note: "Silo".into(), ..entry(420, None) }).await.unwrap();
+        remind_running(&st, seven + 40000).await.unwrap();
+        wait_for(&seen, 0).await;
+        save(&mut c, Some(id), 0, &entry(480, None)).await.unwrap();
+        sqlx::query("DELETE FROM push_devices").execute(&st.pool).await.unwrap();
+        let main = browser(&st, format!("{base}/neu"), "", true).await;
+        remind_running(&st, seven + 86400).await.unwrap();
+        wait_for(&seen, 1).await;
+        let body = seen.lock().unwrap().remove(0).2;
+        assert!(main.open(&body)["body"].as_str().unwrap().starts_with("Seit 05.01.2026, 08:00 Uhr"));
+        // Je Gerät abschaltbar
+        save(&mut c, Some(id), 0, &entry(420, None)).await.unwrap();
+        sqlx::query("UPDATE push_devices SET work = 0").execute(&st.pool).await.unwrap();
+        remind_running(&st, seven + 86400).await.unwrap();
+        wait_for(&seen, 0).await;
+        drop(c);
+        crate::state::cleanup_test_state(&st);
     }
 
     #[tokio::test]

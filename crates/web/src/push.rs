@@ -111,6 +111,8 @@ export function push_listen() {
       location.hash = d.hash;
       caches.delete("buero-open").catch(() => {});
     }
+    // In der Benachrichtigung erledigt oder verschoben (main.rs lädt die Aufgaben neu)
+    if (d.type === "todos") window.dispatchEvent(new Event("buero-todos"));
   });
   // Kam die Nachricht nicht an (Seite lud noch, war angehalten oder wurde nicht geöffnet):
   // gemerktes Ziel abholen. Kurz nach dem Antippen kann es noch unterwegs sein.
@@ -322,6 +324,7 @@ fn PushSettings() -> impl IntoView {
             <DocumentScope events=events busy=busy on_change=move |()| apply(false) />
         </Show>
         {event("Aufgaben: Erinnerungen, mir zugewiesen, und morgens um 7 Uhr, was fällig ist", |e| e.todos, |e, v| e.todos = v)}
+        {event("Arbeitszeit läuft seit über 10 Stunden (Gehen vergessen?)", |e| e.work, |e, v| e.work = v)}
         {c.is_admin().then(|| event("Sicherung nach OneDrive fehlgeschlagen", |e| e.backup, |e, v| e.backup = v))}
         <div class="button-row">
             <button disabled=move || busy.get() || endpoint.with(Option::is_none) on:click=test>

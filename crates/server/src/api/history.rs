@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Manfred Roßkamp
 
-//! Verlauf abrufen: je Dokument und Aufgabe für alle, die sie sehen; alles nur für Verwalter.
+//! Verlauf abrufen: je Dokument, Aufgabe und Vertrag für alle, die sie sehen; alles nur für Verwalter.
 
 use axum::extract::{Path, Query, State};
 use axum::{Extension, Json};
@@ -25,6 +25,11 @@ pub async fn document(State(st): State<AppState>, rights: Rights, Path(id): Path
 pub async fn todo(State(st): State<AppState>, rights: Rights, Extension(me): Extension<CurrentUser>, Path(id): Path<i64>) -> AppResult<Json<Vec<Change>>> {
     super::todos::check_visible(&st, id, me.id).await?;
     Ok(Json(allowed(&st, &rights, history::of(&st.pool, Kind::Todo, id).await?).await?))
+}
+
+/// Nur Verwalter kommen hierher, sie sehen alle Dokumente
+pub async fn contract(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<Json<Vec<Change>>> {
+    Ok(Json(history::of(&st.pool, Kind::Contract, id).await?))
 }
 
 /// Namen von Sammlungen und Dokumenten weglassen, die der Benutzer nicht sieht
@@ -160,6 +165,67 @@ mod tests {
         assert_eq!(call(&app, "POST", "/mcp", key["token"].as_str().unwrap(), rpc).await.0, StatusCode::OK);
         let (_, v) = call(&app, "GET", "/api/history?q=Von%20der%20KI", &main, Value::Null).await;
         assert_eq!(rows(&v), ["KI-Zugang „Claude“: created ->-"]);
+        cleanup_test_state(&st);
+    }
+
+    #[tokio::test]
+    async fn contracts_and_bank() {
+        let (st, _rx) = test_state_with_password().await;
+        let app = crate::api::router(st.clone());
+        let t = login(&app, "", "haupt").await.unwrap();
+        let a = upload(&app, &t, "Police.txt", "a", "").await.1[0]["document"]["id"].as_i64().unwrap();
+        let (_, id) = call(&app, "POST", "/api/contracts", &t, json!({ "name": "Kfz", "months": 1, "amount": -4500 })).await;
+        let path = format!("/api/contracts/{id}");
+        let new = json!({ "name": "Kfz", "partner": "R+V", "number": "123456", "months": 12, "amount": -5000, "start_date": "2026-01-01", "note": "vertraulich" });
+        let (s, v) = call(&app, "PUT", &path, &t, new).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+        call(&app, "POST", &format!("{path}/documents"), &t, json!({ "ids": [a] })).await;
+        call(&app, "DELETE", &format!("{path}/documents/{a}"), &t, Value::Null).await;
+
+        // Merkmale: gelernt, an einen anderen Vertrag gegeben, gelöscht
+        let (_, other) = call(&app, "POST", "/api/contracts", &t, json!({ "name": "Haus", "months": 1 })).await;
+        for sql in [
+            "INSERT INTO bank_connections (id, secret_key, name, blz) VALUES (9, 'x', 'VB', '1')",
+            "INSERT INTO bank_accounts (id, connection_id, account_key) VALUES (9, 9, 'k')",
+            "INSERT INTO bank_transactions (id, account_id, date, amount, currency, mandate, creditor) VALUES (9, 9, '2026-01-02', -5000, 'EUR', 'M-17', 'DE1')",
+        ] {
+            sqlx::query(sql).execute(&st.pool).await.unwrap();
+        }
+        for c in [&id, &other] {
+            let (s, v) = call(&app, "POST", "/api/bank/transactions/9/contract", &t, json!({ "contract_id": c, "remember": true })).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+        }
+        let (_, v) = call(&app, "GET", &format!("/api/contracts/{other}/history"), &t, Value::Null).await;
+        assert_eq!(rows(&v), ["Hauptanmeldung: created ->-", "Hauptanmeldung: rule ->M-17"]);
+        let (_, v) = call(&app, "GET", &format!("{path}/history"), &t, Value::Null).await;
+        let h: Vec<String> = rows(&v).iter().map(|r| r.replace("Hauptanmeldung: ", "")).collect();
+        assert_eq!(h, [
+            "created ->-", "amount -4500>-5000", "months 1>12", "note ->-", "number ->123456", "partner ->R+V", "start_date ->2026-01-01",
+            "document ->Police", "document Police>-", "rule ->M-17", "rule M-17>-",
+        ]);
+        call(&app, "DELETE", &path, &t, Value::Null).await;
+        let (_, v) = call(&app, "GET", "/api/history?kind=contract&q=Kfz", &t, Value::Null).await;
+        assert_eq!(rows(&v).last().unwrap(), "Hauptanmeldung: deleted ->-");
+
+        // Bankzugang: ohne Anmeldename und PIN
+        let bank = "/api/bank/connections/9";
+        crate::bank::update_secrets(&st, |s| {
+            s.insert("x".into(), crate::bank::Secret { username: "alt".into(), pin: Some("98765".into()), session: None });
+        })
+        .await
+        .unwrap();
+        call(&app, "PATCH", bank, &t, json!({ "name": "Volksbank", "auto": true })).await;
+        call(&app, "PATCH", bank, &t, json!({ "forget_pin": true })).await;
+        call(&app, "PATCH", bank, &t, json!({ "forget_pin": true })).await;
+        call(&app, "PATCH", bank, &t, json!({ "username": "geheimname" })).await;
+        call(&app, "DELETE", bank, &t, Value::Null).await;
+        let (_, v) = call(&app, "GET", "/api/history?kind=bank", &t, Value::Null).await;
+        let h: Vec<String> = rows(&v).iter().map(|r| r.replace("Hauptanmeldung: ", "")).collect();
+        assert_eq!(h, ["auto ->", "name VB>Volksbank", "pin ->-", "login ->-", "deleted ->-"]);
+        let (_, v) = call(&app, "GET", "/api/history", &t, Value::Null).await;
+        for no in ["vertraulich", "geheimname", "98765"] {
+            assert!(!v.to_string().contains(no), "{no}");
+        }
         cleanup_test_state(&st);
     }
 

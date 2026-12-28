@@ -412,7 +412,9 @@ pub async fn start(st: &AppState, id: i64, input: shared::BankRunInput, interact
         .execute(&st.pool)
         .await?;
     let st = st.clone();
-    tokio::spawn(async move {
+    // Der Abruf läuft weiter, wenn die Anfrage beantwortet ist
+    let actor = crate::history::actor();
+    tokio::spawn(crate::history::act_as(actor, async move {
         let _task = crate::tasks::start("bank", format!("Bank: {name}"), "Umsätze abrufen", None);
         let mut session = session;
         let mut new = 0;
@@ -420,7 +422,7 @@ pub async fn start(st: &AppState, id: i64, input: shared::BankRunInput, interact
         if let Err(e) = finish(&st, id, &secret_key, result, new, save_pin.then_some(pin)).await {
             tracing::error!("Bankabruf {id}: Ergebnis nicht gespeichert: {e:#}");
         }
-    });
+    }));
     Ok(())
 }
 
@@ -428,12 +430,19 @@ async fn finish(st: &AppState, id: i64, secret_key: &str, result: Result<(), Sto
     let login_failed = matches!(result, Err(Stop::Login(_)));
     if login_failed || (result.is_ok() && save_pin.is_some()) {
         // Eine abgelehnte PIN nicht behalten: Weitere Versuche könnten den Zugang sperren
+        // Gespeichert (`Some(true)`) oder gelöscht?
+        let mut changed = None;
         update_secrets(st, |s| {
             if let Some(x) = s.get_mut(secret_key) {
-                x.pin = save_pin.filter(|_| !login_failed);
+                let new = save_pin.filter(|_| !login_failed);
+                changed = (new != x.pin).then_some(new.is_some());
+                x.pin = new;
             }
         })
         .await?;
+        if let Some(saved) = changed {
+            crate::history::event(&st.pool, crate::history::Kind::Bank, &[id], "pin", saved.then_some("")).await;
+        }
     }
     let ok = result.is_ok();
     // needs_user: `None` = unverändert

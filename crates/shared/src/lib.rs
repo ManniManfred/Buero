@@ -1678,6 +1678,9 @@ pub struct Todo {
     /// Erinnerung `YYYY-MM-DDTHH:MM` in deutscher Zeit
     #[serde(default)]
     pub remind: Option<String>,
+    /// In der Benachrichtigung verschoben: Dann wird der angemeldete Benutzer noch einmal erinnert (wie `remind`)
+    #[serde(default)]
+    pub remind_again: Option<String>,
     pub starred: bool,
     /// Wiederholung, siehe [`parse_repeat`]
     #[serde(default)]
@@ -1699,6 +1702,10 @@ pub struct Todo {
 impl Todo {
     pub fn is_done(&self) -> bool {
         self.done_at.is_some()
+    }
+    /// Worauf „Geplant“ sortiert: Fälligkeit, sonst Erinnerung (`YYYY-MM-DD`, ggf. mit `THH:MM`)
+    pub fn planned(&self) -> Option<&str> {
+        self.due.as_deref().or(self.remind.as_deref())
     }
     /// Offen und fällig (heute oder früher)
     pub fn is_due(&self, today: &str) -> bool {
@@ -2057,11 +2064,14 @@ pub struct PushEvents {
     /// Aufgabe zugewiesen, morgens fällige Aufgaben (fehlt bei älteren Anmeldungen)
     #[serde(default = "yes")]
     pub todos: bool,
+    /// Arbeitszeit läuft auffällig lange (fehlt bei älteren Anmeldungen)
+    #[serde(default = "yes")]
+    pub work: bool,
 }
 
 impl Default for PushEvents {
     fn default() -> Self {
-        PushEvents { blink: true, backup: true, documents: true, documents_in: None, todos: true }
+        PushEvents { blink: true, backup: true, documents: true, documents_in: None, todos: true, work: true }
     }
 }
 

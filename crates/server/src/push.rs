@@ -48,6 +48,8 @@ pub enum Kind {
     Backup,
     /// Aufgaben dieses Benutzers (0 = Hauptanmeldung)
     Todos(i64),
+    /// Laufende Arbeitszeit dieses Benutzers
+    Work(i64),
 }
 
 /// Inhalt einer Benachrichtigung (so liest ihn der Service Worker)
@@ -59,12 +61,45 @@ pub struct Message {
     pub url: String,
     /// Neue Nachrichten mit gleicher Kennung ersetzen ältere; leer = nie
     pub tag: String,
+    /// Aufgabe, die sich gleich in der Nachricht erledigen oder verschieben lässt
+    #[serde(skip)]
+    pub todo: Option<i64>,
 }
 
 impl Message {
     pub fn new(title: &str, body: &str, url: String, tag: &str) -> Message {
-        Message { title: shorten(title, 100), body: shorten(body, 400), url, tag: tag.into() }
+        Message { title: shorten(title, 100), body: shorten(body, 400), url, tag: tag.into(), todo: None }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Knöpfe in der Benachrichtigung
+
+/// So lange gelten die Knöpfe einer Nachricht
+const ACTION_SECS: i64 = 7 * 86400;
+
+fn action_text(st: &AppState, device: i64, user: i64, todo: i64, exp: i64) -> String {
+    format!("todo:{}:{device}:{user}:{todo}:{exp}", crate::security::epoch(st))
+}
+
+/// Schlüssel für die Knöpfe: Der Service Worker kennt die Anmeldung nicht. Er gilt nur für
+/// diese Aufgabe und nur, solange das Gerät bei diesem Benutzer angemeldet ist.
+fn action_key(st: &AppState, d: &Device, todo: i64) -> String {
+    let exp = now() + ACTION_SECS;
+    format!("{}.{todo}.{exp}.{}", d.id, crate::sign::sign(&st.secret, &action_text(st, d.id, d.user_id, todo, exp)))
+}
+
+/// Benutzer und Aufgabe, für die der Schlüssel gilt
+pub async fn check_action(st: &AppState, key: &str) -> sqlx::Result<Option<(crate::auth::CurrentUser, i64)>> {
+    let parts: Vec<&str> = key.split('.').collect();
+    let [device, todo, exp, sig] = parts[..] else { return Ok(None) };
+    let (Ok(device), Ok(todo), Ok(exp)) = (device.parse::<i64>(), todo.parse::<i64>(), exp.parse::<i64>()) else { return Ok(None) };
+    let user: Option<i64> =
+        sqlx::query_scalar("SELECT IFNULL(user_id, 0) FROM push_devices WHERE id = ?").bind(device).fetch_optional(&st.pool).await?;
+    let Some(user) = user.filter(|u| exp > now() && crate::sign::verify(&st.secret, &action_text(st, device, *u, todo, exp), sig)) else {
+        return Ok(None);
+    };
+    Ok(crate::auth::active_user(st, user).await.map(|u| (u, todo)))
 }
 
 /// Push-Dienste nehmen höchstens 4 KB an
@@ -89,11 +124,12 @@ struct Device {
     /// Neue Dokumente nur aus diesen Sammlungen (JSON-Liste, 0 = Eingang); `None` = überall
     documents_in: Option<String>,
     todos: bool,
+    work: bool,
     /// 0 = Hauptanmeldung
     user_id: i64,
 }
 
-const DEVICE_COLUMNS: &str = "id, endpoint, p256dh, auth, session_hash, blink, backup, documents, documents_in, todos, IFNULL(user_id, 0) AS user_id";
+const DEVICE_COLUMNS: &str = "id, endpoint, p256dh, auth, session_hash, blink, backup, documents, documents_in, todos, work, IFNULL(user_id, 0) AS user_id";
 
 async fn devices(st: &AppState) -> sqlx::Result<Vec<Device>> {
     sqlx::query_as(&format!("SELECT {DEVICE_COLUMNS} FROM push_devices")).fetch_all(&st.pool).await
@@ -257,6 +293,7 @@ pub async fn notify(st: &AppState, kind: Kind, msg: Message) {
                     Kind::Blink(doc) => d.blink && visible(st, d.user_id, &[doc]).await.is_ok_and(|v| !v.is_empty()),
                     Kind::Backup => d.backup && crate::auth::active_user(st, d.user_id).await.is_some_and(|u| u.admin),
                     Kind::Todos(user) => d.todos && d.user_id == user && crate::auth::active_user(st, user).await.is_some(),
+                    Kind::Work(user) => d.work && d.user_id == user && crate::auth::active_user(st, user).await.is_some(),
                 };
                 if wanted {
                     deliver(st, d, msg.clone());
@@ -330,7 +367,11 @@ async fn send(st: &AppState, d: &Device, msg: &Message) -> Result<(), Failure> {
 async fn post(st: &AppState, d: &Device, msg: &Message) -> Result<bool, Failure> {
     let prepare = async {
         let key = signing_key(st).await?;
-        let body = encrypt(&B64.decode(&d.p256dh)?, &B64.decode(&d.auth)?, &serde_json::to_vec(msg)?)?;
+        let mut content = serde_json::to_value(msg)?;
+        if let Some(todo) = msg.todo {
+            content["todo"] = action_key(st, d, todo).into();
+        }
+        let body = encrypt(&B64.decode(&d.p256dh)?, &B64.decode(&d.auth)?, &serde_json::to_vec(&content)?)?;
         anyhow::Ok((authorization(&key, &d.endpoint, now())?, body))
     };
     let (auth, body) = prepare.await.map_err(|e| Failure::Permanent(format!("{e:#}")))?;

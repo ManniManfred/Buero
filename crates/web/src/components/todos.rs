@@ -266,15 +266,15 @@ fn grouped(t: &Todos, tab: &str, me: i64, today: &str, tomorrow: &str) -> (Vec<(
         "mein-tag" => x.in_my_day(today, me),
         "mir" => x.assignee_id == Some(shared::assignee_of(me)),
         "wichtig" => x.starred,
-        "geplant" => x.due.is_some(),
+        "geplant" => x.planned().is_some(),
         "alle" => true,
         _ => Some(x.list_id) == list,
     };
     let (done, mut open): (Vec<Todo>, Vec<Todo>) = t.todos.iter().filter(shown).cloned().partition(Todo::is_done);
     let groups = match tab {
         "geplant" => {
-            open.sort_by(|a, b| a.due.cmp(&b.due));
-            let of = |x: &Todo| match x.due.as_deref().unwrap_or_default() {
+            open.sort_by(|a, b| a.planned().cmp(&b.planned()));
+            let of = |x: &Todo| match x.planned().and_then(|d| d.get(..10)).unwrap_or_default() {
                 d if d < today => 0,
                 d if d == today => 1,
                 d if d == tomorrow => 2,
@@ -643,7 +643,7 @@ fn TodoRows(tab: String) -> impl IntoView {
         "mein-tag" => "Für heute steht nichts an. Mit der Sonne an einer Aufgabe kommt sie in „Mein Tag“; Fälliges erscheint von selbst.",
         "mir" => "Dir ist nichts zugewiesen.",
         "wichtig" => "Keine wichtigen Aufgaben. Der Stern an einer Aufgabe markiert sie.",
-        "geplant" => "Keine Aufgaben mit Fälligkeitsdatum.",
+        "geplant" => "Keine Aufgaben mit Fälligkeit oder Erinnerung.",
         _ => "Keine offenen Aufgaben.",
     };
     let t1 = tab.clone();
@@ -1056,6 +1056,7 @@ fn TodoForm(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
     let note = Memo::new(move |_| get().note);
     let due = Memo::new(move |_| get().due.unwrap_or_default());
     let remind = Memo::new(move |_| get().remind.unwrap_or_default());
+    let again = Memo::new(move |_| get().remind_again);
     // Nur Tag oder nur Uhrzeit ausgefüllt
     let half = RwSignal::new(false);
     Effect::new(move |_| { remind.track(); half.set(false); });
@@ -1189,6 +1190,9 @@ fn TodoForm(id: i64, todo: Memo<Option<Todo>>) -> impl IntoView {
             } else {
                 None
             }).map(|t| view! { <p class="muted small todo-remind-hint">{t}</p> })}
+            {move || again.get().map(|r| view! {
+                <p class="muted small todo-remind-again">{format!("In der Benachrichtigung verschoben: Büro erinnert dich noch einmal am {}.", crate::util::format_minute(&r))}</p>
+            })}
         </Show>
 
         <div class="field-label">"Teilschritte"</div>
@@ -1488,6 +1492,9 @@ mod tests {
         t.todos[1].starred = true;
         t.todos[1].my_day = Some("2026-03-04".into());
         t.todos[4].done_at = Some(1);
+        // Nur mit Erinnerung
+        t.todos.push(Todo { remind: Some("2026-03-04T09:00".into()), starred: false, ..todo(6, 1, None) });
+        t.todos.push(Todo { remind: Some("2026-03-01T09:00".into()), ..todo(7, 1, Some("2026-03-09")) });
         let view = |tab: &str| {
             let (g, done) = grouped(&t, tab, 7, "2026-03-04", "2026-03-05");
             let g: Vec<(String, Vec<i64>)> = g.into_iter().map(|(n, v)| (n, v.iter().map(|x| x.id).collect())).collect();
@@ -1496,8 +1503,8 @@ mod tests {
         let g = |n: &str, ids: &[i64]| (n.to_string(), ids.to_vec());
         assert_eq!(view("mein-tag"), (vec![g("", &[2, 3, 4])], 0));
         assert_eq!(view("wichtig"), (vec![g("", &[2])], 0));
-        assert_eq!(view("geplant"), (vec![g("Überfällig", &[3]), g("Heute", &[4]), g("Morgen", &[1])], 1));
-        assert_eq!(view("alle"), (vec![g("Hof", &[1, 2]), g("Büro", &[3, 4])], 1));
+        assert_eq!(view("geplant"), (vec![g("Überfällig", &[3]), g("Heute", &[4, 6]), g("Morgen", &[1]), g("Später", &[7])], 1));
+        assert_eq!(view("alle"), (vec![g("Hof", &[1, 2, 6, 7]), g("Büro", &[3, 4])], 1));
         assert_eq!(view("board/2"), (vec![g("", &[3, 4])], 1));
         // Fälliges anderer gehört nicht in „Mein Tag“, selbst Vorgemerktes schon
         t.todos[1].assignee_id = Some(8);

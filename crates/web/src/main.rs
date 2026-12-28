@@ -269,11 +269,14 @@ fn Main() -> impl IntoView {
     };
     let timer = set_interval_with_handle(refresh_todos, std::time::Duration::from_secs(60)).ok();
     let visible = window_event_listener(leptos::ev::visibilitychange, move |_| refresh_todos());
+    // In einer Benachrichtigung erledigt oder verschoben (push.rs)
+    let changed = window_event_listener_untyped("buero-todos", move |_| refresh_todos());
     on_cleanup(move || {
         if let Some(t) = timer {
             t.clear();
         }
         visible.remove();
+        changed.remove();
     });
 
     // Filter/Sortierung geändert -> sofort suchen; Suchtext -> kurz entprellt

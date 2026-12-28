@@ -43,10 +43,10 @@ pub async fn register(
         return Err(AppError::bad_request("Ungültige Anmeldung für Benachrichtigungen"));
     }
     sqlx::query(
-        "INSERT INTO push_devices (endpoint, p256dh, auth, name, session_hash, blink, backup, documents, documents_in, todos, created_at, user_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0)) ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, \
+        "INSERT INTO push_devices (endpoint, p256dh, auth, name, session_hash, blink, backup, documents, documents_in, todos, work, created_at, user_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0)) ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, \
          name = excluded.name, session_hash = excluded.session_hash, blink = excluded.blink, backup = excluded.backup, documents = excluded.documents, \
-         documents_in = excluded.documents_in, todos = excluded.todos, user_id = excluded.user_id",
+         documents_in = excluded.documents_in, todos = excluded.todos, work = excluded.work, user_id = excluded.user_id",
     )
     .bind(&i.endpoint)
     .bind(&i.p256dh)
@@ -58,6 +58,7 @@ pub async fn register(
     .bind(i.events.documents)
     .bind(i.events.documents_in.map(|v| serde_json::json!(v).to_string()))
     .bind(i.events.todos)
+    .bind(i.events.work)
     .bind(now())
     .bind(me.id)
     .execute(&st.pool)
@@ -68,6 +69,29 @@ pub async fn register(
 pub async fn unregister(State(st): State<AppState>, Json(i): Json<PushEndpoint>) -> AppResult<StatusCode> {
     sqlx::query("DELETE FROM push_devices WHERE endpoint = ?").bind(&i.endpoint).execute(&st.pool).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(serde::Deserialize)]
+pub struct TodoAction {
+    /// Aus der Benachrichtigung
+    key: String,
+    /// `done` oder `later`
+    action: String,
+}
+
+/// Knopf in der Erinnerung an eine Aufgabe (ohne Anmeldung, geprüft über ihren Schlüssel)
+pub async fn todo_action(State(st): State<AppState>, Json(i): Json<TodoAction>) -> AppResult<StatusCode> {
+    let Some((user, todo)) = push::check_action(&st, &i.key).await? else {
+        return Err(AppError::new(StatusCode::FORBIDDEN, "Diese Benachrichtigung gilt nicht mehr"));
+    };
+    crate::history::act_as(crate::history::user_name(&user), async {
+        match i.action.as_str() {
+            "done" => super::todos::finish(&st, user, todo).await,
+            "later" => super::todos::snooze(&st, &user, todo).await,
+            _ => Err(AppError::bad_request("Unbekannte Aktion")),
+        }
+    })
+    .await
 }
 
 pub async fn test(State(st): State<AppState>, Json(i): Json<PushEndpoint>) -> AppResult<StatusCode> {

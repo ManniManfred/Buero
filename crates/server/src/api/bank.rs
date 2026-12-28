@@ -16,6 +16,7 @@ use sqlx::{QueryBuilder, Sqlite};
 use crate::bank::{self, Secret};
 use crate::error::{AppError, AppResult};
 use crate::fints;
+use crate::history::{self, Kind};
 use crate::state::AppState;
 
 fn bad(e: anyhow::Error) -> AppError {
@@ -125,6 +126,7 @@ pub async fn create(State(st): State<AppState>, Json(i): Json<BankConnectionInpu
         .bind(i.auto.unwrap_or(false))
         .fetch_one(&st.pool)
         .await?;
+    history::event(&st.pool, Kind::Bank, &[id], "created", None).await;
     Ok(Json(id))
 }
 
@@ -143,32 +145,43 @@ pub async fn update(State(st): State<AppState>, Path(id): Path<i64>, Json(i): Js
     let key = secret_key(&st, id).await?;
     // Ein laufender Abruf schriebe seinen Sitzungsstand darüber
     check_idle(id)?;
+    let before = history::take(&st.pool, Kind::Bank, &[id]).await;
     if let Some(name) = trimmed(i.name) {
         sqlx::query("UPDATE bank_connections SET name = ? WHERE id = ?").bind(name).bind(id).execute(&st.pool).await?;
     }
     if let Some(auto) = i.auto {
         sqlx::query("UPDATE bank_connections SET auto = ? WHERE id = ?").bind(auto).bind(id).execute(&st.pool).await?;
     }
+    before.record(&st.pool).await;
     let username = trimmed(i.username);
+    // Steht alles nicht in der Datenbank, daher einzeln in den Verlauf
+    let mut events = Vec::new();
     let mut result = Ok(());
     bank::update_secrets(&st, |s| {
         let s = s.entry(key).or_default();
         if let Some(u) = username.filter(|u| *u != s.username) {
             // Andere Person: PIN und Sitzung gelten nicht mehr
             *s = Secret { username: u, ..Default::default() };
+            events.push("login");
         }
-        if i.forget_pin {
-            s.pin = None;
+        if i.forget_pin && s.pin.take().is_some() {
+            events.push("pin");
         }
         if i.tan_method.is_some() || i.tan_medium.is_some() {
             match s.session.as_deref().map(|x| fints::choose_tan(x, i.tan_method.as_deref(), i.tan_medium.as_deref())) {
-                Some(Ok(new)) => s.session = Some(new),
+                Some(Ok(new)) => {
+                    s.session = Some(new);
+                    events.push("tan");
+                }
                 Some(Err(e)) => result = Err(bad(e)),
                 None => result = Err(AppError::bad_request("Die TAN-Verfahren sind erst nach der ersten Anmeldung bekannt")),
             }
         }
     })
     .await?;
+    for e in events {
+        history::event(&st.pool, Kind::Bank, &[id], e, None).await;
+    }
     result.map(|_| StatusCode::NO_CONTENT)
 }
 
@@ -180,7 +193,9 @@ pub async fn delete(State(st): State<AppState>, Path(id): Path<i64>) -> AppResul
         s.remove(&key);
     })
     .await?;
+    let before = history::take(&st.pool, Kind::Bank, &[id]).await;
     sqlx::query("DELETE FROM bank_connections WHERE id = ?").bind(id).execute(&st.pool).await?;
+    before.record(&st.pool).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
