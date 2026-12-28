@@ -115,7 +115,7 @@ mod tests {
             assert_eq!(&e, ext);
             if ["docx", "xlsx", "pptx"].contains(ext) {
                 let z = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-                assert!(z.file_names().any(|n| n == "[Content_Types].xml"), "{kind}");
+                assert!(z.file_names().flatten().any(|n| n == "[Content_Types].xml"), "{kind}");
             }
         }
         assert_eq!(blank("markdown", " Notizen ").unwrap().1, b"# Notizen\n\n");

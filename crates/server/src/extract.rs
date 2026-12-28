@@ -283,7 +283,7 @@ fn check_zip<R: std::io::Read + std::io::Seek>(z: &mut zip::ZipArchive<R>) -> Re
     for i in 0..z.len() {
         let e = z.by_index_raw(i)?;
         if e.size() > ZIP_MAX_ENTRY {
-            bail!("Eintrag „{}“ ist entpackt zu groß", e.name());
+            bail!("Eintrag „{}“ ist entpackt zu groß", String::from_utf8_lossy(e.name_raw()));
         }
         total += e.size();
     }
@@ -300,6 +300,7 @@ fn zip_xml(z: &mut Zip, exact: &[&str], prefix: &str) -> Result<String> {
     if !prefix.is_empty() {
         let mut extra: Vec<String> = z
             .file_names()
+            .flatten()
             .filter(|n| n.starts_with(prefix) && n.ends_with(".xml") && !names.contains(&n.to_string()))
             .filter(|n| {
                 // In Word nur Kopf-/Fußzeilen und Fußnoten zusätzlich
@@ -344,9 +345,10 @@ fn musescore_zip(z: &mut Zip) -> Result<String> {
     }
     let name = z
         .file_names()
+        .flatten()
         .filter(|n| n.to_ascii_lowercase().ends_with(".mscx"))
         .min_by_key(|n| n.matches('/').count())
-        .map(str::to_string)
+        .map(|n| n.to_string())
         .context("Im MuseScore-Archiv fehlt die Partitur")?;
     let mut xml = String::new();
     z.by_name(&name)?.take(ZIP_MAX_ENTRY).read_to_string(&mut xml)?;
