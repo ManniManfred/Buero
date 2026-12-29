@@ -8,12 +8,53 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen(inline_js = r#"
 export function focus_quiet(el) { el.focus({ preventScroll: true }); }
 export function scroll_nearest(el) { el.scrollIntoView({ block: "nearest" }); }
+
+// Liste mit dem Finger herunterziehen, um sie neu zu laden. Zählt nur, wenn die Liste beim Aufsetzen
+// ganz oben steht. `mark` (das Zeichen darüber) bekommt den Weg in --pull, die Drehung in --turn und ab der Schwelle die Klasse `ready`.
+export function pull_refresh(list, mark, onPull) {
+  const READY = 64, MAX = 96;
+  let start = null, pulling = false, way = 0;
+  const show = (px) => {
+    way = px;
+    mark.style.setProperty("--pull", px + "px");
+    mark.style.setProperty("--turn", px * 3 + "deg");
+    mark.classList.toggle("ready", px >= READY);
+    mark.classList.toggle("pulling", pulling);
+  };
+  const stop = () => { start = null; pulling = false; show(0); };
+  list.addEventListener("touchstart", (e) => {
+    stop();
+    if (e.touches.length === 1 && list.scrollTop <= 0) start = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  }, { passive: true });
+  list.addEventListener("touchmove", (e) => {
+    if (!start) return;
+    if (e.touches.length !== 1) return stop();
+    const dx = e.touches[0].clientX - start.x, dy = e.touches[0].clientY - start.y;
+    if (!pulling) {
+      if (!dx && !dy) return;
+      // Die erste Bewegung entscheidet: nach oben oder zur Seite bleibt es beim normalen Rollen
+      if (dy <= Math.abs(dx) || !e.cancelable) return stop();
+      pulling = true;
+    }
+    if (e.cancelable) e.preventDefault();
+    // Halber Fingerweg, damit es sich nach Widerstand anfühlt
+    show(Math.min(MAX, Math.max(0, dy / 2)));
+  }, { passive: false });
+  list.addEventListener("touchend", () => {
+    const go = pulling && way >= READY;
+    stop();
+    if (go) onPull();
+  });
+  list.addEventListener("touchcancel", stop);
+}
 "#)]
 extern "C" {
     /// Fokus setzen, ohne zu rollen
     pub fn focus_quiet(el: &web_sys::Element);
     /// Nur so weit rollen, dass das Element sichtbar ist
     pub fn scroll_nearest(el: &web_sys::Element);
+    /// Herunterziehen der Liste mit dem Finger meldet sich über `on_pull`
+    pub fn pull_refresh(list: &web_sys::Element, mark: &web_sys::Element, on_pull: &js_sys::Function);
 }
 
 #[wasm_bindgen(inline_js = r#"

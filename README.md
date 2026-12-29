@@ -126,6 +126,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   in der Suche entsteht kein Eintrag pro Buchstabe. Hat ein Editor ungespeicherte
   Änderungen oder der Scanner schon Seiten, fragt „Zurück“ erst nach. Lesezeichen
   und Neuladen landen wieder an derselben Stelle.
+- **Neu laden durch Herunterziehen**: Auf Handy und Tablet die Dokumentliste ganz
+  oben nach unten ziehen und loslassen; Häkchen und Filter bleiben erhalten.
 - **Mehrfache Gruppierung**:
   - **Sammlungen** sind hierarchisch (beliebig tief) – und ein Dokument kann in
     **beliebig vielen** Sammlungen gleichzeitig liegen (z. B. *Finanzen / Rechnungen*
