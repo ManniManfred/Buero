@@ -10,7 +10,7 @@ export function focus_quiet(el) { el.focus({ preventScroll: true }); }
 export function scroll_nearest(el) { el.scrollIntoView({ block: "nearest" }); }
 
 // Liste mit dem Finger herunterziehen, um sie neu zu laden. Zählt nur, wenn die Liste beim Aufsetzen
-// ganz oben steht. `mark` (das Zeichen darüber) bekommt den Weg in --pull, die Drehung in --turn und ab der Schwelle die Klasse `ready`.
+// ganz oben steht, ebenso was darin für sich rollt (Spalten im Board). `mark` (das Zeichen darüber) bekommt den Weg in --pull, die Drehung in --turn und ab der Schwelle die Klasse `ready`.
 export function pull_refresh(list, mark, onPull) {
   const READY = 64, MAX = 96;
   let start = null, pulling = false, way = 0;
@@ -22,9 +22,13 @@ export function pull_refresh(list, mark, onPull) {
     mark.classList.toggle("pulling", pulling);
   };
   const stop = () => { start = null; pulling = false; show(0); };
+  const atTop = (el) => {
+    for (; el && el !== list; el = el.parentElement) if (el.scrollTop > 0) return false;
+    return list.scrollTop <= 0;
+  };
   list.addEventListener("touchstart", (e) => {
     stop();
-    if (e.touches.length === 1 && list.scrollTop <= 0) start = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    if (e.touches.length === 1 && atTop(e.target)) start = { x: e.touches[0].clientX, y: e.touches[0].clientY };
   }, { passive: true });
   list.addEventListener("touchmove", (e) => {
     if (!start) return;

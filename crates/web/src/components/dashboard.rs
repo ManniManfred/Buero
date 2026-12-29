@@ -41,16 +41,16 @@ pub fn show_docs(c: Ctx, f: impl FnOnce()) {
 pub fn DashboardView() -> impl IntoView {
     let c = ctx();
     let data = RwSignal::new(None::<Result<Dashboard, String>>);
-    let load = move || {
-        spawn_local(async move {
-            let r = c.api.get::<Dashboard>("/api/dashboard").await;
-            data.set(Some(r));
-        });
+    let load = move || async move {
+        let r = c.api.get::<Dashboard>("/api/dashboard").await;
+        let _ = data.try_set(Some(r));
     };
-    load();
+    spawn_local(load());
+    let area = NodeRef::<leptos::html::Div>::new();
 
     view! {
-        <div class="dashboard">
+        <div class="dashboard" node_ref=area>
+            <crate::components::pull::PullRefresh list=area load=move || { c.load_meta(); load() } />
             <div class="dashboard-head">
                 <button class="icon mobile-only" title="Sammlungen und Filter" aria-label="Sammlungen und Filter"
                     on:click=move |_| c.sidebar_open.set(true)>
@@ -61,7 +61,7 @@ pub fn DashboardView() -> impl IntoView {
                     <Icon name="search" />
                 </button>
                 <h2>"Übersicht"</h2>
-                <button on:click=move |_| { load(); c.load_meta(); } title="Aktualisieren">
+                <button on:click=move |_| { spawn_local(load()); c.load_meta(); } title="Aktualisieren">
                     <Icon name="history" /><span class="btn-text">"Aktualisieren"</span>
                 </button>
             </div>

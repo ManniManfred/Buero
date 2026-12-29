@@ -499,8 +499,10 @@ pub fn TodoView() -> impl IntoView {
             c.todo_tab.set(format!("{view}/{id}"));
         }
     };
+    let area = NodeRef::<leptos::html::Div>::new();
     view! {
-        <div class="dashboard todo-view">
+        <div class="dashboard todo-view" node_ref=area>
+            <crate::components::pull::PullRefresh list=area load=move || async move { c.load_todos().await } />
             <div class="dashboard-head">
                 <button class="icon mobile-only" title="Listen" aria-label="Listen" on:click=move |_| c.sidebar_open.set(true)>
                     <Icon name="menu" />

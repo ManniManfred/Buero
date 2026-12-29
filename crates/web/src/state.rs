@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Manfred Roßkamp
 
 use std::collections::HashSet;
+use std::future::Future;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -579,13 +580,18 @@ impl Ctx {
 
     /// Suche ausführen. `append`: nächste Seite anhängen.
     pub fn search(&self, append: bool) {
+        spawn_local(self.search_task(append));
+    }
+
+    /// Wie `search`; fertig, sobald die Antwort da ist
+    pub fn search_task(&self, append: bool) -> impl Future<Output = ()> + use<> {
         let c = *self;
         let offset = if append { c.results.get_untracked().len() } else { 0 };
         let qs = c.query_string(offset);
         c.request_seq.update(|s| *s += 1);
         let seq = c.request_seq.get_untracked();
         c.loading.set(true);
-        spawn_local(async move {
+        async move {
             let res = c.api.get::<ListResponse>(&format!("/api/documents?{qs}")).await;
             // Veraltete Antworten (schnelles Tippen) verwerfen
             if c.request_seq.get_untracked() != seq {
@@ -605,7 +611,7 @@ impl Ctx {
                 }
                 Err(e) => c.notify(e, true),
             }
-        });
+        }
     }
 
     /// Pfad einer Sammlung, einmalig gelesen (Meldungen, Dialoge)

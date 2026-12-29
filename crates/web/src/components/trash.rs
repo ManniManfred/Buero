@@ -22,17 +22,19 @@ pub fn TrashView() -> impl IntoView {
     let c = ctx();
     let items = RwSignal::new(None::<Result<Vec<TrashItem>, String>>);
     let checked = RwSignal::new(HashSet::<i64>::new());
+    let load = move || async move {
+        let r = c.api.get::<Vec<TrashItem>>("/api/trash").await;
+        if let Ok(v) = &r {
+            let _ = checked.try_update(|s| s.retain(|id| v.iter().any(|d| d.id == *id)));
+        }
+        let _ = items.try_set(Some(r));
+    };
     // Nach jeder Änderung (auch von anderswo in der Oberfläche) neu laden
     Effect::new(move |_| {
         c.refresh.track();
-        spawn_local(async move {
-            let r = c.api.get::<Vec<TrashItem>>("/api/trash").await;
-            if let Ok(v) = &r {
-                checked.update(|s| s.retain(|id| v.iter().any(|d| d.id == *id)));
-            }
-            items.set(Some(r));
-        });
+        spawn_local(load());
     });
+    let list = NodeRef::<leptos::html::Div>::new();
     let all_ids = move || items.with_untracked(|r| match r {
         Some(Ok(v)) => v.iter().map(|d| d.id).collect::<Vec<_>>(),
         _ => Vec::new(),
@@ -88,7 +90,8 @@ pub fn TrashView() -> impl IntoView {
                 <button class="link" on:click=move |_| checked.set(HashSet::new())>"Auswahl aufheben"</button>
             </div>
         </Show>
-        <div class="results">
+        <div class="results" node_ref=list>
+            <crate::components::pull::PullRefresh list=list load=move || { c.load_meta(); load() } />
             {move || match items.get() {
                 None => view! { <div class="empty">"Lade…"</div> }.into_any(),
                 Some(Err(e)) => view! { <p class="error-text">{e}</p> }.into_any(),

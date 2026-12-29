@@ -3,7 +3,6 @@
 
 use leptos::prelude::*;
 use shared::DocumentSummary;
-use wasm_bindgen::prelude::*;
 
 use crate::components::sidebar::DRAG_MIME;
 use crate::icons::{Icon, KindIcon};
@@ -21,7 +20,8 @@ pub fn Results() -> impl IntoView {
     let list = NodeRef::<leptos::html::Div>::new();
     view! {
         <div class="results" id="results" tabindex="0" node_ref=list on:keydown=move |ev| on_key(c, &ev)>
-            <PullRefresh list=list />
+            // Anders als bei `Ctx::reload` bleiben Häkchen und Markierung
+            <crate::components::pull::PullRefresh list=list load=move || { c.load_meta(); c.search_task(false) } />
             <crate::components::todos::TodoHits />
             <Show when=move || !c.results.with(|r| r.is_empty())
                 fallback=move || view! {
@@ -50,44 +50,6 @@ pub fn Results() -> impl IntoView {
                     </button>
                 </Show>
             </Show>
-        </div>
-    }
-}
-
-/// Auf dem Touchscreen die Liste herunterziehen: Dokumente und Seitenleiste neu laden.
-/// Häkchen und Markierung bleiben (anders als bei `Ctx::reload`).
-#[component]
-fn PullRefresh(list: NodeRef<leptos::html::Div>) -> impl IntoView {
-    let c = ctx();
-    let mark = NodeRef::<leptos::html::Div>::new();
-    let pulled = RwSignal::new(false);
-    // Eine schnelle Antwort soll trotzdem zu sehen sein
-    let hold = RwSignal::new(false);
-    let busy = Memo::new(move |_| pulled.get() && (hold.get() || c.loading.get()));
-    Effect::new(move |_| {
-        if !busy.get() {
-            pulled.set(false);
-        }
-    });
-    Effect::new(move |_| {
-        let (Some(list), Some(mark)) = (list.get(), mark.get()) else { return };
-        let on_pull = Closure::<dyn FnMut()>::new(move || {
-            if pulled.try_get_untracked() != Some(false) {
-                return;
-            }
-            hold.set(true);
-            pulled.set(true);
-            c.search(false);
-            c.load_meta();
-            set_timeout(move || { hold.try_set(false); }, std::time::Duration::from_millis(500));
-        });
-        crate::js::pull_refresh(&list, &mark, on_pull.as_ref().unchecked_ref());
-        // Lebt so lange wie die Liste, an der die Ereignisse hängen
-        on_pull.forget();
-    });
-    view! {
-        <div class="pull-refresh" class:busy=busy node_ref=mark aria-hidden="true">
-            <span><Icon name="rotate" /></span>
         </div>
     }
 }

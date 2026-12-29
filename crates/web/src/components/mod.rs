@@ -28,6 +28,7 @@ pub mod onedrive;
 pub mod pdf;
 pub mod persons;
 pub mod public;
+pub mod pull;
 pub mod results;
 pub mod scan;
 pub mod scan_store;
