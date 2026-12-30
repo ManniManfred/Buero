@@ -183,6 +183,11 @@ async fn reuse(
     .fetch_optional(&state.pool)
     .await?;
     let Some((src, text, pages, src_thumb)) = other else { return Ok(None) };
+    // Vor längerer Zeit erkannt: Der Text lässt sich den Seiten nicht zuordnen (nötig zum Trennen)
+    let old = |t: &str| !t.is_empty() && extract::split_pages(t, pages.unwrap_or(1)).is_none();
+    if doc.extension.eq_ignore_ascii_case("pdf") && text.as_deref().is_some_and(old) {
+        return Ok(None);
+    }
     let has_thumb = src_thumb
         && tokio::fs::copy(state.storage.thumb_path(src), state.storage.thumb_path(doc.id)).await.is_ok();
     tracing::info!("Dokument {}: Text und Vorschau von Dokument {src} übernommen (gleicher Inhalt)", doc.id);
@@ -297,11 +302,11 @@ mod tests {
     #[tokio::test]
     async fn reuses_text_of_same_content() {
         let (st, _rx) = test_state().await;
-        let src = insert(&st, "abc", "pdf", "done", "Erkannter Text").await;
+        let src = insert(&st, "abc", "pdf", "done", "Erkannter\n\u{c}\n\u{c}Text").await;
         let new = insert(&st, "abc", "PDF", "pending", "").await;
         let doc = crate::db::get_doc(&st.pool, new).await.unwrap().unwrap();
         let (text, pages, err, thumb) = reuse(&st, &doc).await.unwrap().expect("übernommen");
-        assert_eq!(text, "Erkannter Text");
+        assert_eq!(text, "Erkannter\n\u{c}\n\u{c}Text");
         assert_eq!(pages, Some(3));
         assert!(err.is_none());
         assert!(!thumb);
@@ -315,6 +320,10 @@ mod tests {
         }
         sqlx::query("UPDATE documents SET extract_status = 'failed' WHERE id = ?").bind(src).execute(&st.pool).await.unwrap();
         let d = crate::db::get_doc(&st.pool, new).await.unwrap().unwrap();
+        assert!(reuse(&st, &d).await.unwrap().is_none());
+
+        // Text aus der Zeit ohne Seitengrenzen: neu erkennen
+        sqlx::query("UPDATE documents SET extract_status = 'done', content = 'Erkannter Text' WHERE id = ?").bind(src).execute(&st.pool).await.unwrap();
         assert!(reuse(&st, &d).await.unwrap().is_none());
         cleanup_test_state(&st);
     }

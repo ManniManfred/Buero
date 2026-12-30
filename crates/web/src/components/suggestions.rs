@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Manfred Roßkamp
 
-//! Vorschläge für Sammlung, Vertrag und Personen: im Eingang in der Liste, sonst in der
+//! Vorschläge für Sammlung, Vertrag, Personen und zum Trennen: im Eingang in der Liste, sonst in der
 //! Detailansicht. Dazu ihre Trefferquote (Einstellungen → Wartung).
 
 use leptos::prelude::*;
@@ -150,7 +150,16 @@ fn lines(c: Ctx, s: Suggestion) -> impl IntoView {
                 on_accept=move |_| accept_person(c, id, x.clone()) on_reject=move |_| reject(c, id, no.clone()) />
         }
     }).collect_view();
-    view! { {place} {contract} {persons} }
+    let split = (s.split_into > 1).then(|| {
+        let no = SuggestionReject { split: true, ..Default::default() };
+        let label = format!("In {} Dokumente trennen …", s.split_into);
+        view! {
+            <Line icon="scissors" title="Vorschlag zum Trennen ansehen und anpassen" label=Signal::derive(move || label.clone())
+                reason="Vermutlich mehrere Schreiben am Stück gescannt".to_string()
+                on_accept=move |_| c.split_doc.set(Some(id)) on_reject=move |_| reject(c, id, no.clone()) />
+        }
+    });
+    view! { {split} {place} {contract} {persons} }
 }
 
 /// Vorschläge in der Zeile eines Dokuments (nur im Eingang)

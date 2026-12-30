@@ -27,6 +27,7 @@ mod search;
 mod security;
 mod shelly;
 mod sign;
+mod split;
 mod state;
 mod tasks;
 mod storage;

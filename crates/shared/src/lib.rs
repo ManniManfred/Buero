@@ -314,6 +314,53 @@ pub struct Suggestion {
     pub contract: Option<LinkSuggestion>,
     #[serde(default)]
     pub persons: Vec<LinkSuggestion>,
+    /// PDF mit vermutlich so vielen einzelnen Dokumenten; 0 = kein Vorschlag
+    #[serde(default)]
+    pub split_into: usize,
+}
+
+/// Seiten einer PDF mit dem Vorschlag, wo getrennt wird (`GET /api/documents/{id}/split`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SplitSuggestion {
+    /// Version, für die der Vorschlag gilt
+    pub version: i64,
+    /// Texterkennung läuft noch; `pages` ist dann schon vollständig, aber ohne Vorschlag
+    pub pending: bool,
+    /// Text je Seite fehlt (älteres Dokument): Texterkennung wiederholen, um einen Vorschlag zu bekommen
+    pub needs_text: bool,
+    pub pages: Vec<SplitPage>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SplitPage {
+    /// Hier beginnt vermutlich ein neues Dokument (bei der ersten Seite immer)
+    pub start: bool,
+    /// Begründung für die Anzeige
+    pub reason: String,
+    /// Titel und Datum (`JJJJ-MM-TT`), falls hier ein Dokument beginnt; leer = nicht erkannt
+    pub title: String,
+    pub date: String,
+}
+
+/// PDF trennen (`POST /api/documents/{id}/split`); Antwort: die neuen Dokumente
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SplitRequest {
+    pub version: i64,
+    pub parts: Vec<SplitPart>,
+    /// Bisheriges Dokument danach in den Papierkorb verschieben
+    #[serde(default)]
+    pub trash_original: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SplitPart {
+    /// Seitenzahlen ab 1; jede Seite höchstens einmal
+    pub pages: Vec<u32>,
+    /// Leer: Dateiname des bisherigen Dokuments mit laufender Nummer
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub date: Option<String>,
 }
 
 /// Vorgeschlagener Vertrag bzw. vorgeschlagene Person
@@ -333,6 +380,9 @@ pub struct SuggestionReject {
     pub contract_id: Option<i64>,
     #[serde(default)]
     pub person_ids: Vec<i64>,
+    /// Trennen in einzelne Dokumente
+    #[serde(default)]
+    pub split: bool,
 }
 
 /// Vorschläge für den ganzen Bestand (`POST /api/admin/scan-suggestions`)

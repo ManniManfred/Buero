@@ -64,7 +64,7 @@ pub fn sender_of(text: &str) -> Option<String> {
     sender(&clean_lines(text))
 }
 
-fn clean_lines(text: &str) -> Vec<String> {
+pub(crate) fn clean_lines(text: &str) -> Vec<String> {
     text.lines()
         .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|l| !l.is_empty())
@@ -92,7 +92,7 @@ fn tidy(s: &str) -> String {
 
 // ---------------------------------------------------------------- Betreff
 
-fn subject(lines: &[String]) -> Option<String> {
+pub(crate) fn subject(lines: &[String]) -> Option<String> {
     const LABELS: [&str; 4] = ["betreff", "betrifft", "betr.", "betr:"];
     for (i, l) in lines.iter().enumerate().take(80) {
         for label in LABELS {
@@ -142,11 +142,11 @@ fn segments(line: &str) -> Vec<String> {
     parts.into_iter().map(tidy).filter(|p| !p.is_empty()).collect()
 }
 
-fn has_postcode(s: &str) -> bool {
+pub(crate) fn has_postcode(s: &str) -> bool {
     s.split(|c: char| !c.is_ascii_digit()).any(|d| d.len() == 5)
 }
 
-fn return_address(line: &str) -> Option<String> {
+pub(crate) fn return_address(line: &str) -> Option<String> {
     if line.chars().count() > 140 {
         return None;
     }
@@ -173,7 +173,7 @@ const INSTITUTIONS: [&str; 16] = [
 ];
 const FOOTER: [&str; 9] = ["sitz", "register", "geschäftsführ", "vorstand", "hrb", "hra", "ust", "iban", "steuer"];
 
-fn organisation(line: &str, institutions: bool) -> Option<String> {
+pub(crate) fn organisation(line: &str, institutions: bool) -> Option<String> {
     let low = line.to_lowercase();
     if FOOTER.iter().any(|f| low.contains(f)) && segments(line).len() < 2 {
         return None;
@@ -211,7 +211,7 @@ const KINDS: [&str; 30] = [
 /// Wörter, die auf eine Dokumentart enden, aber keine sind.
 const NOT_KINDS: [&str; 3] = ["berechnung", "verrechnung", "anrechnung"];
 
-fn kind(lines: &[String]) -> Option<String> {
+pub(crate) fn kind(lines: &[String]) -> Option<String> {
     let mut best: Option<(u8, String)> = None;
     for l in lines.iter().take(50) {
         let words: Vec<&str> = l.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).collect();
@@ -243,7 +243,7 @@ fn capitalize(w: &str) -> String {
 
 /// Briefdatum: bevorzugt „Ort, (den) 12.03.2026“, dann Zeilen mit „Datum“,
 /// sonst das erste plausible Datum oben im Text.
-fn letter_date(lines: &[String], max_year: i32) -> Option<String> {
+pub(crate) fn letter_date(lines: &[String], max_year: i32) -> Option<String> {
     const SKIP: [&str; 7] = ["geburt", "geb.", "fällig", "gültig", "zahlbar", "bis zum", "frist"];
     let mut best: Option<(u8, String)> = None;
     for (n, l) in lines.iter().enumerate().take(60) {

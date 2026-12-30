@@ -357,6 +357,10 @@ fn DetailBody(
                 <button title="Bearbeitete Datei als neue Version hochladen"
                     on:click=move |_| { if let Some(i) = version_input.get() { i.click(); } }><Icon name="history" />"Neue Version"</button>
             })}
+            {(!ro && is_pdf && s.page_count != Some(1)).then(|| view! {
+                <button title="Mehrere am Stück gescannte Schreiben in einzelne Dokumente trennen"
+                    on:click=move |_| c.split_doc.set(Some(id))><Icon name="scissors" />"Trennen"</button>
+            })}
             {
                 let o = crate::offline::offline();
                 o.supported.then(|| {

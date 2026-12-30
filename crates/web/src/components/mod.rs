@@ -37,6 +37,7 @@ mod settings_search;
 pub mod share;
 pub mod shelly;
 pub mod sidebar;
+pub mod split;
 pub mod splitter;
 pub mod suggestion_review;
 pub mod suggestions;

@@ -308,6 +308,30 @@ fn persons(shelf: &Shelf, doc: &Doc, near: &[Voter], skip: &[i64]) -> Vec<LinkSu
         .collect()
 }
 
+/// Ergänzt PDFs, die vermutlich mehrere Dokumente enthalten, um deren Zahl
+pub async fn add_splits(st: &AppState, ids: &[i64], out: &mut Vec<Suggestion>) -> anyhow::Result<()> {
+    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT id, page_count, content FROM active_documents WHERE id IN (SELECT value FROM json_each(?)) \
+         AND lower(extension) = 'pdf' AND page_count > 1 AND extract_status = 'done' AND IFNULL(content, '') <> '' \
+         AND id NOT IN (SELECT document_id FROM suggestion_split_rejects)",
+    )
+    .bind(serde_json::to_string(ids)?)
+    .fetch_all(&st.pool)
+    .await?;
+    for (id, count, text) in rows {
+        let Some(pages) = crate::extract::split_pages(&text, count) else { continue };
+        let n = crate::split::starts(&pages).iter().flatten().count();
+        if n < 2 {
+            continue;
+        }
+        match out.iter_mut().find(|s| s.document_id == id) {
+            Some(s) => s.split_into = n,
+            None => out.push(Suggestion { document_id: id, split_into: n, ..Default::default() }),
+        }
+    }
+    Ok(())
+}
+
 /// Vorschläge für die genannten Dokumente, soweit fertig verarbeitet. Sammlungen
 /// nur im Eingang und nicht für Unterdokumente, die gehören zu ihrem Dokument.
 ///

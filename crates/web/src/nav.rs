@@ -458,6 +458,7 @@ pub fn init(c: Ctx) {
         let now = route.get_untracked();
         c.sidebar_open.set(false);
         c.share_target.set(None);
+        c.split_doc.set(None);
         if expected.as_deref() == Some(hash.as_str()) || target == now {
             return;
         }

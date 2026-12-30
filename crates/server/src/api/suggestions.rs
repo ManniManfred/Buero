@@ -26,7 +26,9 @@ pub async fn list(
 ) -> AppResult<Json<Vec<Suggestion>>> {
     r.ids.truncate(MAX);
     let ids = rights.editable(&st.pool, &r.ids).await?;
-    Ok(Json(crate::suggest::for_docs(&st, &ids, me.admin, rights.is_full()).await?))
+    let mut out = crate::suggest::for_docs(&st, &ids, me.admin, rights.is_full()).await?;
+    crate::suggest::add_splits(&st, &ids, &mut out).await?;
+    Ok(Json(out))
 }
 
 pub async fn reject(
@@ -53,6 +55,9 @@ pub async fn reject(
                 .execute(&st.pool)
                 .await?;
         }
+    }
+    if r.split {
+        sqlx::query("INSERT OR IGNORE INTO suggestion_split_rejects (document_id) VALUES (?)").bind(id).execute(&st.pool).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

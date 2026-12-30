@@ -158,6 +158,8 @@ pub struct Ctx {
     pub detail_refresh: RwSignal<u32>,
     pub features: RwSignal<Features>,
     pub share_target: RwSignal<Option<ShareTarget>>,
+    /// PDF, die gerade in einzelne Dokumente getrennt wird
+    pub split_doc: RwSignal<Option<i64>>,
     /// Dokument, das gerade in Euro-Office geöffnet ist
     pub office_doc: RwSignal<Option<i64>>,
     /// Dokument, das gerade in einem Craft-Editor (WordCraft, GridCraft, DeckCraft) geöffnet ist
@@ -245,6 +247,7 @@ impl Ctx {
             detail_refresh: RwSignal::new(0),
             features: RwSignal::new(Features::default()),
             share_target: RwSignal::new(None),
+            split_doc: RwSignal::new(None),
             office_doc: RwSignal::new(None),
             craft_doc: RwSignal::new(None),
             tupfer_doc: RwSignal::new(None),

@@ -376,7 +376,7 @@ fn Main() -> impl IntoView {
                     i.select();
                 }
             }
-        } else if ev.key() == "Escape" && !crate::dialog::is_open() {
+        } else if ev.key() == "Escape" && !crate::dialog::is_open() && c.split_doc.with_untracked(Option::is_none) {
             if c.todo.get_untracked().is_some() {
                 c.todo.set(None);
             } else {
@@ -441,6 +441,7 @@ fn Main() -> impl IntoView {
         </Show>
         {move || c.todo.get().map(|id| view! { <components::todos::TodoDialog id=id /> })}
         {move || c.share_target.get().map(|t| view! { <components::share::ShareDialog target=t /> })}
+        {move || c.split_doc.get().map(|id| view! { <components::split::SplitDialog id=id /> })}
         {move || c.office_doc.get().map(|id| {
             let title = c.results.with_untracked(|r| r.iter().find(|d| d.id == id).map(|d| d.title.clone()))
                 .unwrap_or_else(|| c.editor_title.get_untracked());

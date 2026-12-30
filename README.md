@@ -67,6 +67,15 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Die PDF liegt auf dem Gerät, bis der Server sie hat, und wird von selbst nachgeholt, auch nach einem Neustart. Bis dahin
   lässt sie sich auch als Datei speichern. Auch ein angefangener Scan ist ab der ersten Aufnahme gesichert und lässt sich
   später fortsetzen, samt Zuschnitt, Reihenfolge und Titel. Beides bleibt beim Abmelden liegen und erscheint nur bei dem Benutzer, der gescannt hat.
+- **Stapel trennen**: Viele Schreiben am Stück gescannt? In der Detailansicht jeder mehrseitigen PDF
+  zeigt „Trennen“ alle Seiten mit einem Vorschlag, wo ein neues Dokument beginnt, samt Titel und Datum.
+  Alles lässt sich ändern: mit der Schere trennen, mit dem vorigen verbinden, Titel und Datum
+  anpassen, Seiten (z. B. leere) weglassen. Erkennt Büro mehrere Schreiben, weist es im Eingang und in der
+  Detailansicht darauf hin. Grundlage ist der erkannte Text: „Seite 1 von 3“, Absender, Anschrift,
+  Anrede, Betreff und Datum; leere Rückseiten bleiben beim Schreiben davor. Kassenzettel
+  oder Notizen ohne Briefkopf trennt man von Hand. Die neuen Dokumente übernehmen Sammlungen, Tags, Personen, Schläge
+  und Tiere; das bisherige kommt auf Wunsch (Vorgabe) in den Papierkorb. Verträge, Aufgaben und
+  Freigaben bleiben am bisherigen Dokument.
 - **Texterkennung** im Hintergrund:
   - PDF mit Textebene (`pdftotext`), gescannte PDFs und Bilder per **OCR**
     (Tesseract, Deutsch + Englisch)
@@ -1249,8 +1258,10 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `POST` | `/api/uploads` | Upload in Teilstücken beginnen → `{ "id" }` |
 | `PUT/DELETE` | `/api/uploads/{id}?offset=N` | Teilstück anhängen (rohe Bytes, `offset` = bisher übertragen) / verwerfen. Abschließen mit `POST /api/documents` oder `…/versions`: Feld `upload_id` (Wert: Kennung, `filename`: Dateiname) statt `file` |
 | `POST` | `/api/documents/{id}/reprocess` | Texterkennung wiederholen |
+| `GET/POST` | `/api/documents/{id}/split` | Mehrseitige PDF trennen: Vorschlag je Seite → `{ "version", "pending", "needs_text", "pages": [{ "start", "reason", "title", "date" }] }` · trennen: `{ "version": 1, "parts": [{ "pages": [1, 2], "title", "date" }], "trash_original": true }` → neue Dokumente |
+| `GET` | `/api/documents/{id}/pages/{seite}/thumbnail[?large=1]` | Bild einer PDF-Seite |
 | `POST` | `/api/documents/bulk` | Mehrere Dokumente: Sammlungen/Tags/Personen hinzufügen/entfernen, in den Papierkorb verschieben |
-| `POST` | `/api/suggestions` · `/api/documents/{id}/suggestion/reject` | Vorschläge zu Dokumenten (`{ "ids": [1, 2] }`): Sammlung (nur im Eingang), Vertrag (nur Verwalter), Personen · ablehnen (`{ "collection_ids": [3], "contract_id": 4, "person_ids": [5] }`); annehmen über `/api/documents/bulk` bzw. `/api/contracts/{id}/documents/{doc}` |
+| `POST` | `/api/suggestions` · `/api/documents/{id}/suggestion/reject` | Vorschläge zu Dokumenten (`{ "ids": [1, 2] }`): Sammlung (nur im Eingang), Vertrag (nur Verwalter), Personen, Trennen (`split_into`: vermutete Zahl der Dokumente) · ablehnen (`{ "collection_ids": [3], "contract_id": 4, "person_ids": [5], "split": true }`); annehmen über `/api/documents/bulk` bzw. `/api/contracts/{id}/documents/{doc}` |
 | `POST` | `/api/admin/check-suggestions` | Trefferquote der Vorschläge an einsortierten Dokumenten prüfen (nur Verwalter) |
 | `POST` | `/api/admin/scan-suggestions` | Alle Dokumente nach Verträgen und Personen durchsuchen → `{ "checked", "groups" }`; ändert nichts (nur Verwalter) |
 | `GET` | `/api/trash` | Dokumente im Papierkorb |

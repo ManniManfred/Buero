@@ -41,6 +41,17 @@ const T_TEXT: u64 = 180;
 const T_RENDER: u64 = 900;
 const T_THUMB: u64 = 60;
 const T_OCR_PAGE: u64 = 180;
+const T_SPLIT: u64 = 300;
+
+/// Trennt im erkannten Text einer PDF die Seiten (wie bei `pdftotext`)
+pub const PAGE_BREAK: char = '\u{c}';
+
+/// Text je Seite; `None`, wenn er sich den Seiten nicht zuordnen lässt (vor der
+/// Einführung von [`PAGE_BREAK`] erkannt oder gekürzt)
+pub fn split_pages(text: &str, count: i64) -> Option<Vec<&str>> {
+    let pages: Vec<&str> = text.split(PAGE_BREAK).collect();
+    (pages.len() as i64 == count).then_some(pages)
+}
 
 /// Grenzen für ZIP-Container (Office-Dateien), Schutz vor „Zip-Bomben“
 const ZIP_MAX_ENTRIES: usize = 20_000;
@@ -101,8 +112,28 @@ pub async fn extract(path: &Path, ext: &str, opts: &ExtractOptions) -> Result<Ex
             }
         }
     };
-    out.text = normalize(&out.text);
+    out.text = if ext == "pdf" { normalize_pages(&out.text) } else { normalize(&out.text) };
     Ok(out)
+}
+
+/// Wie [`normalize`], aber mit einem [`PAGE_BREAK`] zwischen je zwei Seiten, auch bei
+/// leeren. Ganz ohne Text bleibt nichts übrig.
+fn normalize_pages(s: &str) -> String {
+    // Hinter der letzten Seite steht auch einer
+    let s = s.strip_suffix(PAGE_BREAK).unwrap_or(s);
+    let pages: Vec<String> = s.split(PAGE_BREAK).map(normalize).collect();
+    if pages.iter().all(String::is_empty) {
+        return String::new();
+    }
+    let mut out = pages.join(&format!("\n{PAGE_BREAK}"));
+    if out.len() > MAX_TEXT {
+        let mut cut = MAX_TEXT;
+        while !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.truncate(cut);
+    }
+    out
 }
 
 fn normalize(s: &str) -> String {
@@ -177,7 +208,7 @@ async fn run(cmd: &mut Command, secs: u64) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-async fn pdf_page_count(path: &Path) -> Option<i64> {
+pub(crate) async fn pdf_page_count(path: &Path) -> Option<i64> {
     let out = run(Command::new("pdfinfo").arg(path), T_INFO).await.ok()?;
     String::from_utf8_lossy(&out)
         .lines()
@@ -195,7 +226,7 @@ async fn extract_pdf(path: &Path, opts: &ExtractOptions) -> Result<Extracted> {
     let chars = text.chars().filter(|c| c.is_alphanumeric()).count();
     let per_page = chars / pages.unwrap_or(1).max(1) as usize;
     if opts.ocr && per_page < 30 {
-        match ocr_pdf(path, opts).await {
+        match ocr_pdf(path, opts, pages).await {
             Ok(ocr) if ocr.trim().len() > text.trim().len() => {
                 return Ok(Extracted { text: ocr, page_count: pages });
             }
@@ -206,7 +237,8 @@ async fn extract_pdf(path: &Path, opts: &ExtractOptions) -> Result<Extracted> {
     Ok(Extracted { text, page_count: pages })
 }
 
-async fn ocr_pdf(path: &Path, opts: &ExtractOptions) -> Result<String> {
+/// Text aller Seiten, hinter jeder ein [`PAGE_BREAK`]; `count`: Seitenzahl der PDF
+async fn ocr_pdf(path: &Path, opts: &ExtractOptions, count: Option<i64>) -> Result<String> {
     let dir = opts.tmp_dir.join(format!("ocr-{:016x}", rand::random::<u64>()));
     tokio::fs::create_dir_all(&dir).await?;
     let result = async {
@@ -237,10 +269,15 @@ async fn ocr_pdf(path: &Path, opts: &ExtractOptions) -> Result<String> {
             }));
         }
         let mut text = String::new();
+        // Seiten hinter `ocr_max_pages` bleiben leer
+        let missing = (count.unwrap_or(0).max(0) as usize).saturating_sub(handles.len());
         for h in handles {
-            text.push_str(&h.await??);
+            // tesseract beendet seine Ausgabe selbst mit einem Seitenumbruch
+            text.push_str(&h.await??.replace(PAGE_BREAK, "\n"));
             text.push_str("\n\n");
+            text.push(PAGE_BREAK);
         }
+        text.extend(std::iter::repeat_n(PAGE_BREAK, missing));
         Ok::<_, anyhow::Error>(text)
     }
     .await;
@@ -256,6 +293,37 @@ pub(crate) async fn ocr_image(path: &Path, lang: &str) -> Result<String> {
         .env("OMP_THREAD_LIMIT", "1"), T_OCR_PAGE)
     .await?;
     Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Einzelne Seite einer PDF als JPEG, längste Seite `size` Pixel
+pub async fn render_page(path: &Path, page: u32, size: u32) -> Result<Vec<u8>> {
+    static BUSY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let _permit = BUSY.acquire().await?;
+    let (page, size) = (page.to_string(), size.to_string());
+    run(Command::new("pdftoppm").args(["-jpeg", "-singlefile", "-f", &page, "-l", &page, "-scale-to", &size]).arg(path), T_THUMB).await
+}
+
+/// Aus den genannten Seiten (ab 1) je Teil eine PDF erzeugen, abgelegt in `dir`
+pub async fn split_pdf(path: &Path, parts: &[Vec<u32>], dir: &Path) -> Result<Vec<PathBuf>> {
+    run(Command::new("pdfseparate").arg(path).arg(dir.join("seite-%d.pdf")), T_SPLIT).await?;
+    let mut out = Vec::with_capacity(parts.len());
+    for (i, pages) in parts.iter().enumerate() {
+        let files: Vec<PathBuf> = pages.iter().map(|p| dir.join(format!("seite-{p}.pdf"))).collect();
+        let target = dir.join(format!("teil-{i}.pdf"));
+        match files.as_slice() {
+            [one] => tokio::fs::rename(one, &target).await?,
+            _ => {
+                run(Command::new("pdfunite").args(&files).arg(&target), T_SPLIT).await?;
+            }
+        }
+        // Lieber abbrechen als Seiten verlieren
+        let n = pdf_page_count(&target).await;
+        if n != Some(pages.len() as i64) {
+            bail!("Teil {} hat {} statt {} Seiten", i + 1, n.unwrap_or(0), pages.len());
+        }
+        out.push(target);
+    }
+    Ok(out)
 }
 
 type Zip = zip::ZipArchive<std::io::BufReader<std::fs::File>>;
@@ -631,6 +699,16 @@ pub async fn thumbnail(path: &Path, ext: &str, dest: &Path, tmp_dir: &Path) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_breaks() {
+        // Leere erste Seite, leere mittlere, Umbruch hinter der letzten
+        let t = normalize_pages("\n\u{c}  Brief  \n\n\n\nEnde\n\u{c}\u{c}Rechnung\n\u{c}");
+        assert_eq!(split_pages(&t, 4).unwrap().iter().map(|p| p.trim()).collect::<Vec<_>>(), ["", "Brief\n\nEnde", "", "Rechnung"]);
+        assert!(split_pages(&t, 3).is_none());
+        assert_eq!(normalize_pages("\u{c}\n\u{c}"), "");
+        assert_eq!(normalize_pages("Nur eine\n\u{c}"), "Nur eine");
+    }
 
     #[test]
     fn html() {
