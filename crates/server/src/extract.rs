@@ -228,17 +228,31 @@ pub(crate) async fn pdf_page_count(path: &Path) -> Option<i64> {
         .find_map(|l| l.strip_prefix("Pages:").and_then(|v| v.trim().parse().ok()))
 }
 
+/// Textebene einer PDF
+async fn pdf_text(path: &Path) -> Result<String> {
+    let out = run(Command::new("pdftotext").args(["-layout", "-enc", "UTF-8"]).arg(path).arg("-"), T_TEXT).await?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+fn letters(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphanumeric()).count()
+}
+
+/// Wenig Text pro Seite => vermutlich ein Scan ohne Textebene
+fn lacks_text(text: &str, pages: Option<i64>) -> bool {
+    letters(text) / (pages.unwrap_or(1).max(1) as usize) < 30
+}
+
+/// Stammt der früher erkannte Text `content` einer PDF aus der OCR statt aus ihrer Textebene?
+pub async fn is_scan(path: &Path, pages: Option<i64>, content: &str) -> Result<bool> {
+    let layer = pdf_text(path).await?;
+    Ok(lacks_text(&layer, pages) && letters(content) > letters(&layer))
+}
+
 async fn extract_pdf(path: &Path, opts: &ExtractOptions) -> Result<Extracted> {
     let pages = pdf_page_count(path).await;
-    let text = run(Command::new("pdftotext").args(["-layout", "-enc", "UTF-8"]).arg(path).arg("-"), T_TEXT)
-        .await
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default();
-
-    // Wenig Text pro Seite => vermutlich ein Scan ohne Textebene
-    let chars = text.chars().filter(|c| c.is_alphanumeric()).count();
-    let per_page = chars / pages.unwrap_or(1).max(1) as usize;
-    if opts.ocr && per_page < 30 {
+    let text = pdf_text(path).await.unwrap_or_default();
+    if opts.ocr && lacks_text(&text, pages) {
         match ocr_pdf(path, opts, pages).await {
             Ok(ocr) if ocr.trim().len() > text.trim().len() => {
                 return Ok(Extracted { text: ocr, page_count: pages, scan: true });

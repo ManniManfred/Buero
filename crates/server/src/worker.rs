@@ -303,6 +303,66 @@ async fn name_scans(state: &AppState) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Nach dem Start: gescannte PDFs aus der Zeit vor dem Scan-Tag einmalig damit
+/// versehen (Tabelle `scan_checks`). Unterbrochenes geht beim nächsten Start weiter.
+pub fn spawn_tag_scans(state: AppState) {
+    if state.config.scan_tag.is_none() {
+        return;
+    }
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = state.restart.cancelled() => return,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
+        }
+        if let Err(e) = tag_scans(&state).await {
+            tracing::warn!("Scans nachträglich mit Tag versehen: {e:#}");
+        }
+    });
+}
+
+async fn tag_scans(state: &AppState) -> anyhow::Result<()> {
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT document_id FROM scan_checks ORDER BY document_id").fetch_all(&state.pool).await?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let task = crate::tasks::start("document", "Gescannte PDFs suchen", "", None);
+    let mut found = 0;
+    for (i, id) in ids.iter().enumerate() {
+        if state.restart.is_cancelled() {
+            break;
+        }
+        task.phase(format!("{} von {}", i + 1, ids.len()));
+        // Fehler (z. B. Zeitlimit): bleibt für den nächsten Start vorgemerkt
+        match tag_old_scan(state, *id).await {
+            Ok(scan) => found += scan as usize,
+            Err(e) => tracing::warn!("Dokument {id} nicht auf Scan geprüft: {e:#}"),
+        }
+    }
+    tracing::info!("Gescannte PDFs nachträglich mit Tag versehen: {found} von {}", ids.len());
+    Ok(())
+}
+
+async fn tag_old_scan(state: &AppState, id: i64) -> anyhow::Result<bool> {
+    // Inzwischen neu verarbeitet: Dann ist der Tag schon vergeben
+    let row: Option<(String, Option<i64>, String)> = sqlx::query_as(
+        "SELECT sha256, page_count, content FROM documents WHERE id = ? AND lower(extension) = 'pdf' \
+         AND extract_status = 'done' AND IFNULL(content, '') <> ''",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let scan = match row {
+        Some((sha, pages, text)) => extract::is_scan(&state.storage.file_path(&sha), pages, &text).await?,
+        None => false,
+    };
+    if scan {
+        tag_scan(state, id).await?;
+        state.reindex(&[id]).await?;
+    }
+    sqlx::query("DELETE FROM scan_checks WHERE document_id = ?").bind(id).execute(&state.pool).await?;
+    Ok(scan)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

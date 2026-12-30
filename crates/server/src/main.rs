@@ -138,6 +138,7 @@ async fn run(config: &config::Config) -> anyhow::Result<bool> {
     preview::spawn_backfill(state.clone());
     webapps::spawn(state.clone());
     worker::spawn_name_scans(state.clone());
+    worker::spawn_tag_scans(state.clone());
 
     let app = api::router(state.clone());
     let listener = tokio::net::TcpListener::bind(&config.bind).await?;

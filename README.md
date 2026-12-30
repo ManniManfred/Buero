@@ -82,7 +82,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
 - **Texterkennung** im Hintergrund:
   - PDF mit Textebene (`pdftotext`), gescannte PDFs und Bilder per **OCR**
     (Tesseract, Deutsch + Englisch). PDFs ohne Textebene, deren Text so erkannt wurde, bekommen
-    den Tag **„Scan“** (anderer Name oder aus: `BUERO_SCAN_TAG`)
+    den Tag **„Scan“** (anderer Name oder aus: `BUERO_SCAN_TAG`).
+    Schon vorhandene PDFs prüft Büro nach dem Update einmalig im Hintergrund
   - Word (`.docx`), PowerPoint (`.pptx`), OpenDocument (`.odt`, `.odp`)
   - Excel / Tabellen (`.xlsx`, `.xls`, `.ods`)
   - MuseScore (`.mscz`, `.mscx`): Titel, Komponist und weitere Angaben, Texte in
