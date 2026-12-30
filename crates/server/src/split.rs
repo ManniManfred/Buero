@@ -179,14 +179,67 @@ pub fn suggest(texts: &[&str], today: &str) -> Vec<SplitPage> {
             reason: reason.clone().unwrap_or_default(),
             title: guess.title.unwrap_or_default(),
             date: guess.date.unwrap_or_default(),
+            blank: false,
         });
     }
     out
 }
 
+/// So wenig Text kann auch von Staub und Flecken stammen, die die Texterkennung für Zeichen hält
+pub fn maybe_blank(text: &str) -> bool {
+    text.chars().filter(|c| c.is_alphanumeric()).count() <= 10
+}
+
+/// Ist auf dem Bild einer Seite nichts zu sehen? Im Zweifel nein: Schwache Bleistiftschrift
+/// und Fotos zählen als Inhalt, Staub und leicht durchscheinende Vorderseiten nicht.
+pub fn is_blank(img: &image::GrayImage) -> bool {
+    // Rand auslassen: Schatten vom Scannen, seitlich auch die Lochung
+    let (w, h) = img.dimensions();
+    let (mx, my) = (w * 8 / 100, h * 4 / 100);
+    let mut hist = [0u64; 256];
+    for y in my..h - my {
+        for x in mx..w - mx {
+            hist[img.get_pixel(x, y).0[0] as usize] += 1;
+        }
+    }
+    let total: u64 = hist.iter().sum();
+    // Papier: der mittlere Helligkeitswert, auch bei farbigem
+    let mut sum = 0;
+    let paper = hist.iter().position(|n| {
+        sum += n;
+        sum * 2 >= total
+    });
+    let Some(paper) = paper.filter(|p| total > 0 && *p >= 120) else { return false };
+    let differing = |by: usize| hist.iter().enumerate().filter(|(v, _)| v.abs_diff(paper) > by).map(|(_, n)| n).sum::<u64>();
+    differing(40) * 10_000 < total * 3 && differing(20) * 1000 < total * 3
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_pages() {
+        let page = |paper: u8| image::GrayImage::from_fn(700, 1000, |x, y| image::Luma([paper - ((x * 7 + y * 13) % 5) as u8]));
+        let rect = |mut img: image::GrayImage, x0: u32, y0: u32, w: u32, h: u32, v: u8| {
+            for y in y0..y0 + h {
+                for x in x0..x0 + w {
+                    img.put_pixel(x, y, image::Luma([v]));
+                }
+            }
+            img
+        };
+        assert!(is_blank(&page(250)));
+        assert!(is_blank(&page(170)), "farbiges Papier");
+        assert!(is_blank(&rect(page(250), 300, 500, 6, 6, 0)), "Fleck");
+        assert!(is_blank(&rect(rect(page(250), 30, 380, 20, 20, 0), 0, 0, 700, 20, 60)), "Lochung und Schatten");
+        assert!(is_blank(&rect(page(250), 100, 100, 500, 800, 236)), "durchscheinend");
+        assert!(!is_blank(&rect(page(250), 200, 500, 200, 3, 60)), "Strich");
+        assert!(!is_blank(&rect(page(250), 200, 500, 300, 8, 222)), "schwacher Bleistift");
+        assert!(!is_blank(&rect(page(250), 100, 100, 500, 800, 90)), "Foto");
+        assert!(!is_blank(&page(20)));
+        assert!(maybe_blank(" . ,l \u{c}") && !maybe_blank("Bitte wenden!"));
+    }
 
     const STROM: &str = "Stadtwerke Köln GmbH · Parkgürtel 24 · 50823 Köln\nErika Mustermann\nHauptstraße 1\n12345 Musterstadt\n\
         Köln, 12.03.2026\nBetreff: Jahresabrechnung Strom\nSehr geehrte Frau Mustermann,\nanbei die Abrechnung.";

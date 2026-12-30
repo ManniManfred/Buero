@@ -40,13 +40,36 @@ pub async fn suggest(State(st): State<AppState>, rights: Rights, Path(id): Path<
     let content = content.unwrap_or_default();
     let pending = matches!(status.as_str(), "pending" | "processing");
     let texts = if pending { None } else { extract::split_pages(&content, count.into()) };
-    let pages = match &texts {
+    let mut pages = match &texts {
         Some(t) => crate::split::suggest(t, &util::fmt_date(util::now())),
         None => (0..count).map(|i| SplitPage { start: i == 0, ..Default::default() }).collect(),
     };
+    if let Some(texts) = &texts {
+        let path = st.storage.file_path(&doc.sha256);
+        let checks = texts.iter().enumerate().filter(|(_, t)| crate::split::maybe_blank(t)).map(|(i, _)| {
+            let path = &path;
+            async move {
+                match blank(path, i as u32 + 1).await {
+                    Ok(b) => b.then_some(i),
+                    Err(e) => {
+                        tracing::warn!("Seite {} von Dokument {id} nicht geprüft: {e:#}", i + 1);
+                        None
+                    }
+                }
+            }
+        });
+        for i in futures_util::future::join_all(checks).await.into_iter().flatten() {
+            pages[i].blank = true;
+        }
+    }
     // Ganz ohne Text hilft auch keine Wiederholung; ohne Texterkennung ginge der vorhandene verloren
     let needs_text = st.config.ocr_enabled && !pending && texts.is_none() && !content.is_empty();
     Ok(Json(SplitSuggestion { version: doc.version, pending, needs_text, pages }))
+}
+
+async fn blank(path: &std::path::Path, page: u32) -> anyhow::Result<bool> {
+    let jpeg = extract::render_page(path, page, 1000).await?;
+    tokio::task::spawn_blocking(move || Ok(crate::split::is_blank(&image::load_from_memory(&jpeg)?.into_luma8()))).await?
 }
 
 #[derive(Deserialize)]
@@ -383,6 +406,8 @@ mod tests {
         assert_eq!((&v["pending"], &v["needs_text"], &v["version"]), (&json!(false), &json!(false), &json!(1)), "{v}");
         let starts: Vec<bool> = v["pages"].as_array().unwrap().iter().map(|p| p["start"].as_bool().unwrap()).collect();
         assert_eq!(starts, [true, false, false, true]);
+        let blank: Vec<bool> = v["pages"].as_array().unwrap().iter().map(|p| p["blank"].as_bool().unwrap()).collect();
+        assert_eq!(blank, [false, false, true, false]);
         assert_eq!(v["pages"][0]["title"], "Stadtwerke GmbH – Abrechnung Strom");
         assert_eq!(v["pages"][3]["date"], "2026-02-01");
 

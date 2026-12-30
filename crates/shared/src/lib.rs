@@ -340,6 +340,9 @@ pub struct SplitPage {
     /// Titel und Datum (`JJJJ-MM-TT`), falls hier ein Dokument beginnt; leer = nicht erkannt
     pub title: String,
     pub date: String,
+    /// Leere Seite (kein Text und auch im Bild nichts zu sehen)
+    #[serde(default)]
+    pub blank: bool,
 }
 
 /// Suche nach Stapeln im ganzen Bestand (`/api/admin/split-scan`). Solange `running`,

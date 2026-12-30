@@ -17,6 +17,7 @@ use crate::state::ctx;
 struct Page {
     start: bool,
     skip: bool,
+    blank: bool,
     reason: String,
     title: String,
     date: String,
@@ -24,7 +25,7 @@ struct Page {
 
 impl From<&SplitPage> for Page {
     fn from(p: &SplitPage) -> Self {
-        Page { start: p.start, skip: false, reason: p.reason.clone(), title: p.title.clone(), date: p.date.clone() }
+        Page { start: p.start, skip: p.blank, blank: p.blank, reason: p.reason.clone(), title: p.title.clone(), date: p.date.clone() }
     }
 }
 
@@ -73,7 +74,11 @@ pub fn SplitDialog(id: i64) -> impl IntoView {
     let busy = RwSignal::new(false);
 
     let show = move |s: &SplitSuggestion| {
-        let list: Vec<Page> = s.pages.iter().map(Page::from).collect();
+        let mut list: Vec<Page> = s.pages.iter().map(Page::from).collect();
+        // Lauter leere Seiten: dann doch nichts weglassen
+        if list.iter().all(|p| p.skip) {
+            list.iter_mut().for_each(|p| p.skip = false);
+        }
         original.set(list.clone());
         pages.set(list);
         waiting.set(false);
@@ -194,7 +199,7 @@ pub fn SplitDialog(id: i64) -> impl IntoView {
                     <img src=image(i, "") alt=format!("Seite {}", i + 1) loading="lazy" />
                 </button>
                 <figcaption class="small">
-                    <span>{format!("Seite {}", i + 1)}</span>
+                    <span>{format!("Seite {}{}", i + 1, if pages.with_untracked(|p| p.get(i).is_some_and(|p| p.blank)) { " (leer)" } else { "" })}</span>
                     {move || {
                         let skip = pages.with(|p| p.get(i).is_some_and(|p| p.skip));
                         let (icon, title) = if skip { ("plus", "Seite doch übernehmen") } else { ("trash", "Seite weglassen") };
@@ -270,6 +275,7 @@ pub fn SplitDialog(id: i64) -> impl IntoView {
                         } else {
                             "Keine Trennstelle erkannt. Die Schere trennt vor einer Seite."
                         }}
+                        {move || original.with(|o| o.iter().any(|p| p.skip)).then_some(" Leere Seiten sind schon weggelassen; das Plus holt sie zurück.")}
                     </p>
                     <div class="split-body" inert=move || busy.get()>
                         {move || layout.get().into_iter().enumerate().map(|(n, g)| part_view(n, g)).collect_view()}
