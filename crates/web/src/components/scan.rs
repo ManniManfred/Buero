@@ -5,6 +5,10 @@
 //! Ränder automatisch erkennen und von Hand nachziehen, perspektivisch
 //! entzerren, aufhellen und alles als eine PDF hochladen. Die Texterkennung
 //! übernimmt danach wie bei jedem anderen Scan der Server.
+//!
+//! Im Desktop-Client liest der Server die Seiten schon während des Scannens und
+//! schlägt vor, wo ein neues Schreiben beginnt; gespeichert wird dann je Schreiben
+//! eine PDF. Von Hand Geändertes überschreibt ein späterer Vorschlag nie.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -13,9 +17,10 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
 use serde::{Deserialize, Serialize};
+use shared::{ScanPage, SplitPage};
 
 use crate::components::scan_store;
-use crate::components::upload::{ask_same_name, finish, pick_files, push_item, upload_one};
+use crate::components::upload::{ask_same_name, finish, pick_files, push_item, upload_dated};
 use crate::icons::Icon;
 use crate::state::{ctx, Ctx};
 
@@ -23,56 +28,42 @@ const VIDEO_ID: &str = "scan-video";
 /// Merkt sich „Beidseitig“ (Desktop-Client, Scanner mit Einzug)
 const KEY_DUPLEX: &str = "buero.scan.duplex";
 
-/// Antwort des Desktop-Clients auf `scan_acquire`
+/// Antwort des Desktop-Clients auf `scan_acquire`; die Seiten liefert `scan_next`
+#[derive(Deserialize)]
 struct Scanned {
-    pages: Vec<web_sys::Blob>,
     blank: u32,
     warning: Option<String>,
 }
 
-/// Binärpaket lesen: `BSCN`, Seitenzahl, je Seite Länge + Daten, Anzahl
-/// leerer Seiten, Hinweis (UTF-8); Zahlen als u32 (LE)
-fn decode_scan(buf: &js_sys::ArrayBuffer) -> Option<Scanned> {
-    let all = js_sys::Uint8Array::new(buf);
-    let len = all.length();
-    let num = |o: u32| -> Option<u32> {
-        (o + 4 <= len).then(|| {
-            let mut b = [0u8; 4];
-            all.subarray(o, o + 4).copy_to(&mut b);
-            u32::from_le_bytes(b)
-        })
-    };
-    let mut magic = [0u8; 4];
-    if len < 8 {
-        return None;
-    }
-    all.subarray(0, 4).copy_to(&mut magic);
-    if &magic != b"BSCN" {
-        return None;
-    }
-    let count = num(4)?;
-    let mut o = 8u32;
-    let mut pages = Vec::new();
-    for _ in 0..count {
-        let n = num(o)?;
-        o += 4;
-        if o.checked_add(n)? > len {
-            return None;
+/// Gescannte Seite vom Desktop-Client holen. Der Scanner liefert rund 26 MB je
+/// Seite, als JPEG bleibt davon wenig: Bei vielen Seiten reicht sonst der Speicher nicht.
+async fn fetch_page(name: &str) -> Result<web_sys::Blob, String> {
+    use crate::components::settings::sleep_ms;
+    let get = || crate::api::invoke_js("scan_page", serde_json::json!({ "name": name }));
+    // Das Blatt ist schon durch den Scanner: nicht beim ersten Fehler aufgeben
+    let data = match get().await {
+        Ok(d) => d,
+        Err(_) => {
+            sleep_ms(500).await;
+            get().await?
         }
-        let part = all.subarray(o, o + n);
-        pages.push(web_sys::Blob::new_with_u8_array_sequence(&js_sys::Array::of1(&part)).ok()?);
-        o += n;
+    };
+    let raw = web_sys::Blob::new_with_buffer_source_sequence(&js_sys::Array::of1(&data))
+        .map_err(|_| "Unerwartete Antwort vom Scanner.".to_string())?;
+    drop(data);
+    for wait in [500, 0] {
+        if let Some(jpeg) = call(scan_shrink(&raw, 8192, 0.95)).await.ok().and_then(|j| j.dyn_into().ok()) {
+            return Ok(jpeg);
+        }
+        sleep_ms(wait).await;
     }
-    let blank = num(o)?;
-    let wl = num(o + 4)?;
-    let start = o + 8;
-    if start.checked_add(wl)? > len {
-        return None;
-    }
-    let mut w = vec![0u8; wl as usize];
-    all.subarray(start, start + wl).copy_to(&mut w);
-    let warning = String::from_utf8(w).ok().filter(|w| !w.is_empty());
-    Some(Scanned { pages, blank, warning })
+    // Lieber groß als gar nicht
+    Ok(raw)
+}
+
+/// Abgeholte Seite beim Desktop-Client löschen
+async fn drop_page(name: &str) {
+    let _ = crate::api::invoke_js("scan_drop", serde_json::json!({ "names": [name] })).await;
 }
 
 #[wasm_bindgen(inline_js = r#"
@@ -147,7 +138,7 @@ function loadImage(src) {
 }
 
 // Foto aufrecht und höchstens max Pixel lang als JPEG-Datei
-export async function scan_shrink(blob, max) {
+export async function scan_shrink(blob, max, quality) {
   const url = URL.createObjectURL(blob);
   try {
     const i = await loadImage(url);
@@ -159,7 +150,7 @@ export async function scan_shrink(blob, max) {
     x.fillStyle = "white";
     x.fillRect(0, 0, c.width, c.height);
     x.drawImage(i, 0, 0, c.width, c.height);
-    return new File([await toBlob(c, 0.85)], "foto.jpg", { type: "image/jpeg" });
+    return new File([await toBlob(c, quality)], "foto.jpg", { type: "image/jpeg" });
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -428,6 +419,40 @@ export async function scan_pdf(pages, name) {
   return new File(parts, name, { type: "application/pdf" });
 }
 
+// Vom Scanner holen (Desktop-Client): Seiten kommen einzeln, während er weiterläuft
+export function scan_start(duplex) {
+  const { invoke, Channel } = window.__TAURI__.core;
+  const run = { names: [], seen: new Set(), end: false, wake: () => {} };
+  const add = (n) => {
+    if (run.seen.has(n)) return;
+    run.seen.add(n);
+    run.names.push(n);
+    run.wake();
+  };
+  const onPage = new Channel();
+  onPage.onmessage = add;
+  run.result = invoke("scan_acquire", { duplex, onPage });
+  const end = () => { run.end = true; run.wake(); };
+  // Das Ergebnis kann eine Meldung überholen, nennt aber alle Seiten
+  run.result.then((r) => { r.pages.forEach(add); end(); }, end);
+  return run;
+}
+
+// Name der nächsten Seite; undefined: keine mehr
+export async function scan_next(run) {
+  while (!run.names.length && !run.end) await new Promise((r) => { run.wake = r; });
+  return run.names.shift();
+}
+
+export async function scan_result(run) {
+  return JSON.stringify(await run.result);
+}
+
+// Fertige Seite als Datei für den Server
+export async function scan_file(url) {
+  return new File([await (await fetch(url)).blob()], "seite.jpg", { type: "image/jpeg" });
+}
+
 export function scan_free(url) {
   try { URL.revokeObjectURL(url); } catch (e) {}
 }
@@ -440,12 +465,17 @@ extern "C" {
     fn scan_render(url: &str, corners: &[f64], rot: u32, mode: &str) -> js_sys::Promise;
     fn scan_pdf(pages: &js_sys::Array, name: &str) -> js_sys::Promise;
     fn scan_free(url: &str);
-    fn scan_shrink(blob: &web_sys::Blob, max: u32) -> js_sys::Promise;
+    #[wasm_bindgen(catch)]
+    fn scan_start(duplex: bool) -> Result<JsValue, JsValue>;
+    fn scan_next(run: &JsValue) -> js_sys::Promise;
+    fn scan_result(run: &JsValue) -> js_sys::Promise;
+    fn scan_file(url: &str) -> js_sys::Promise;
+    fn scan_shrink(blob: &web_sys::Blob, max: u32, quality: f64) -> js_sys::Promise;
 }
 
 /// Foto als JPEG mit höchstens `max` Pixeln Kantenlänge
 pub async fn shrink(file: &web_sys::File, max: u32) -> Result<web_sys::File, String> {
-    call(scan_shrink(file, max)).await?.dyn_into().map_err(|_| "Bild konnte nicht erzeugt werden.".to_string())
+    call(scan_shrink(file, max, 0.85)).await?.dyn_into().map_err(|_| "Bild konnte nicht erzeugt werden.".to_string())
 }
 
 async fn call(p: js_sys::Promise) -> Result<JsValue, String> {
@@ -463,6 +493,28 @@ const FILTERS: [(&str, &str); 4] = [
     ("grau", "Graustufen"),
     ("original", "Original"),
 ];
+
+/// Zuschnitt und Drehung, mit denen eine Seite berechnet ist; der Filter ändert am Text nichts
+type Shape = ([f64; 8], u32);
+
+/// Texterkennung einer Seite beim Server
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Read {
+    #[default]
+    Not,
+    Busy(Shape),
+    Done(Shape, ScanPage),
+    Failed(Shape),
+}
+
+impl Read {
+    fn shape(&self) -> Option<Shape> {
+        match self {
+            Read::Not => None,
+            Read::Busy(s) | Read::Done(s, _) | Read::Failed(s) => Some(*s),
+        }
+    }
+}
 
 /// Seite im Entwurf und im Scanner; gespeichert wird alles, was sich nicht neu berechnen lässt
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -486,7 +538,139 @@ struct Page {
     /// fertige Seite (Object-URL, Breite, Höhe)
     #[serde(skip)]
     out: Option<(String, f64, f64)>,
+    /// womit `out` berechnet ist
+    #[serde(skip)]
+    shape: Shape,
+    #[serde(skip)]
+    read: Read,
+    /// Vorschlag des Servers
+    #[serde(skip)]
+    hint: SplitPage,
+    /// Von Hand: Hier beginnt ein Schreiben (oder nicht), sein Titel und Datum
+    #[serde(default)]
+    cut: Option<bool>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    date: Option<String>,
 }
+
+impl Page {
+    fn title(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.hint.title)
+    }
+
+    fn date(&self) -> &str {
+        self.date.as_deref().unwrap_or(&self.hint.date)
+    }
+
+    fn blank(&self) -> bool {
+        matches!(&self.read, Read::Done(_, r) if r.blank)
+    }
+
+    /// Text dieser Seite steht noch aus
+    fn unread(&self) -> bool {
+        self.out.is_none() || !matches!(&self.read, Read::Done(s, _) | Read::Failed(s) if *s == self.shape)
+    }
+
+    /// Das Schreiben beginnt statt hier jetzt bei `to`
+    fn hand_over(&mut self, to: &mut Page) {
+        for (from, to) in [(self.title().to_string(), &mut to.title), (self.date().to_string(), &mut to.date)] {
+            if !from.is_empty() {
+                *to = Some(from);
+            }
+        }
+        (self.cut, self.title, self.date) = (Some(false), None, None);
+        to.cut = Some(true);
+    }
+}
+
+/// Beginnt mit dieser Seite ein Schreiben?
+fn starts(pages: &[Page], i: usize) -> bool {
+    i == 0 || pages.get(i).is_some_and(|p| p.cut.unwrap_or(p.hint.start))
+}
+
+/// Erste Seite jedes Schreibens
+fn heads(pages: &[Page]) -> Vec<usize> {
+    (0..pages.len()).filter(|i| starts(pages, *i)).collect()
+}
+
+/// Seite nach vorn. Über eine Trennstelle hinweg wechselt sie nur das Schreiben.
+fn move_up(pages: &mut [Page], i: usize) {
+    if i == 0 || i >= pages.len() {
+        return;
+    }
+    let (left, right) = pages.split_at_mut(i);
+    if starts_here(&right[0]) {
+        match right.split_first_mut() {
+            Some((p, [next, ..])) if !starts_here(next) => p.hand_over(next),
+            Some((p, _)) => (p.cut, p.title, p.date) = (Some(false), None, None),
+            None => {}
+        }
+        return;
+    }
+    if i == 1 || starts_here(&left[i - 1]) {
+        left[i - 1].hand_over(&mut right[0]);
+    }
+    pages.swap(i, i - 1);
+}
+
+fn starts_here(p: &Page) -> bool {
+    p.cut.unwrap_or(p.hint.start)
+}
+
+/// Seite entfernen; was mit ihr begann, beginnt danach bei der nächsten
+fn take_page(pages: &mut Vec<Page>, id: u32) -> Option<Page> {
+    let i = pages.iter().position(|p| p.id == id)?;
+    let first = starts(pages, i);
+    let mut p = pages.remove(i);
+    if first && pages.get(i).is_some_and(|n| !starts_here(n)) {
+        let gone = p.clone();
+        p.hand_over(&mut pages[i]);
+        p = gone;
+    }
+    Some(p)
+}
+
+/// Schreiben zum Speichern: Seiten (Index), Dateiname, Datum. Gleiche Namen bekommen eine Nummer,
+/// sonst würde das zweite womöglich zur neuen Version des ersten.
+fn parts(pages: &[Page], title: &str) -> Vec<(std::ops::Range<usize>, String, Option<String>)> {
+    let heads = heads(pages);
+    if heads.len() < 2 {
+        return vec![(0..pages.len(), file_name(title), None)];
+    }
+    let mut used = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(heads.len());
+    for (n, from) in heads.iter().enumerate() {
+        let to = heads.get(n + 1).copied().unwrap_or(pages.len());
+        let p = &pages[*from];
+        let base = match p.title().trim() {
+            "" => format!("{} ({})", title.trim(), n + 1),
+            t => t.to_string(),
+        };
+        let mut name = file_name(&base);
+        let mut k = 2;
+        while !used.insert(name.to_lowercase()) {
+            name = file_name(&format!("{} ({k})", base.trim_end_matches(".pdf")));
+            k += 1;
+        }
+        out.push((*from..to, name, Some(p.date().to_string()).filter(|d| !d.is_empty())));
+    }
+    out
+}
+
+/// Texte vom Anfang bis zur ersten noch nicht gelesenen Seite; nicht lesbare und leere zählen als leer
+fn read_texts(pages: &[Page]) -> Vec<(u32, String)> {
+    pages
+        .iter()
+        .take_while(|p| !p.unread())
+        .map(|p| match &p.read {
+            Read::Done(_, r) if !r.blank => (p.id, r.text.clone()),
+            _ => (p.id, String::new()),
+        })
+        .collect()
+}
+
 
 /// Angefangener Scan, wie er auf dem Gerät liegt
 #[derive(Default, Serialize, Deserialize)]
@@ -527,6 +711,11 @@ struct Scan {
     busy: RwSignal<u32>,
     /// Auf dem Gerät ließ sich etwas nicht sichern
     unsafe_pages: RwSignal<bool>,
+    /// Seiten schon jetzt vom Server lesen lassen, für den Trennvorschlag (Desktop-Client)
+    split: bool,
+    /// Seiten, die er gerade liest
+    reading: RwSignal<u32>,
+    read_error: RwSignal<Option<String>>,
 }
 
 impl Scan {
@@ -563,7 +752,7 @@ impl Scan {
                     auto: q,
                     rot: 0,
                     filter: self.filter.get_untracked(),
-                    out: None,
+                    ..Default::default()
                 };
                 if self.pages.try_update(|p| p.push(page)).is_none() {
                     scan_free(&src);
@@ -639,7 +828,13 @@ impl Scan {
         else {
             return;
         };
-        match call(scan_render(&p.src, &p.q, p.rot, &p.filter)).await {
+        let mut done = call(scan_render(&p.src, &p.q, p.rot, &p.filter)).await;
+        if done.is_err() {
+            // Klappt vereinzelt nicht; ohne zweiten Versuch ließe sich der ganze Scan nicht speichern
+            crate::components::settings::sleep_ms(500).await;
+            done = call(scan_render(&p.src, &p.q, p.rot, &p.filter)).await;
+        }
+        match done {
             Ok(v) => {
                 let a: js_sys::Array = v.unchecked_into();
                 let url = a.get(0).as_string().unwrap_or_default();
@@ -656,16 +851,69 @@ impl Scan {
                                 scan_free(&old);
                             }
                             x.out = Some((url.clone(), w, h));
+                            x.shape = (p.q, p.rot);
                             taken = true;
                         }
                     }
                 });
-                if !taken {
+                if taken {
+                    self.read_more();
+                } else {
                     scan_free(&url);
                 }
             }
             Err(e) => self.c.notify(e, true),
         }
+    }
+
+    /// Noch nicht gelesene Seiten an den Server geben, höchstens zwei zugleich
+    fn read_more(self) {
+        while self.split && self.reading.try_get_untracked().is_some_and(|n| n < 2) {
+            let next = self.pages.try_update(|ps| {
+                let p = ps.iter_mut().find(|p| p.out.is_some() && p.read.shape() != Some(p.shape))?;
+                p.read = Read::Busy(p.shape);
+                p.out.as_ref().map(|(url, ..)| (p.id, p.shape, url.clone()))
+            });
+            let Some(Some((id, shape, url))) = next else { return };
+            self.reading.update(|n| *n += 1);
+            spawn_local(self.read(id, shape, url));
+        }
+    }
+
+    async fn read(self, id: u32, shape: Shape, url: String) {
+        let answer = match call(scan_file(&url)).await {
+            Ok(f) => self.c.api.post_file::<ScanPage>("/api/scan/page", f.unchecked_ref()).await,
+            Err(e) => Err(e),
+        };
+        let mut error = None;
+        let open = self.pages.try_update(|ps| {
+            // Inzwischen anders zugeschnitten oder gedreht: Das Ergebnis gilt nicht mehr
+            let Some(p) = ps.iter_mut().find(|p| p.id == id && p.read == Read::Busy(shape)) else { return };
+            p.read = match answer {
+                Ok(r) => Read::Done(shape, r),
+                // Das Bild gab es schon nicht mehr (anderer Filter): mit dem neuen noch einmal
+                Err(_) if p.out.as_ref().is_none_or(|(u, ..)| *u != url) => Read::Not,
+                Err(e) => {
+                    error = Some(e);
+                    Read::Failed(shape)
+                }
+            };
+        });
+        if open.is_none() {
+            return;
+        }
+        if error.is_some() {
+            self.read_error.try_set(error);
+        }
+        self.reading.try_update(|n| *n = n.saturating_sub(1));
+        self.read_more();
+    }
+
+    /// Nicht gelesene Seiten noch einmal versuchen
+    fn read_again(self) {
+        self.read_error.set(None);
+        self.pages.update(|ps| ps.iter_mut().filter(|p| matches!(p.read, Read::Failed(_))).for_each(|p| p.read = Read::Not));
+        self.read_more();
     }
 
     fn change(self, id: u32, f: impl FnOnce(&mut Page)) {
@@ -679,12 +927,20 @@ impl Scan {
 
     fn remove(self, id: u32) {
         self.pages.update(|ps| {
-            if let Some(i) = ps.iter().position(|p| p.id == id) {
-                let p = ps.remove(i);
+            if let Some(p) = take_page(ps, id) {
                 if let Some(k) = p.key {
                     scan_store::remove_page(self.c, k);
                 }
                 free_page(&p);
+            }
+        });
+    }
+
+    /// Trennstelle, Titel oder Datum ändern; am Bild ändert sich nichts
+    fn edit(self, id: u32, f: impl FnOnce(&mut Page)) {
+        self.pages.update(|ps| {
+            if let Some(p) = ps.iter_mut().find(|p| p.id == id) {
+                f(p);
             }
         });
     }
@@ -746,6 +1002,8 @@ fn file_name(title: &str) -> String {
 #[component]
 pub fn Scanner() -> impl IntoView {
     let c = ctx();
+    // Desktop-Client: Scanner (Windows-Scan-Dialog) statt Kamera als Standard
+    let desktop = crate::api::is_desktop();
     let s = Scan {
         c,
         pages: RwSignal::new(Vec::new()),
@@ -753,10 +1011,11 @@ pub fn Scanner() -> impl IntoView {
         next_id: RwSignal::new(0),
         busy: RwSignal::new(0),
         unsafe_pages: RwSignal::new(false),
+        split: desktop,
+        reading: RwSignal::new(0),
+        read_error: RwSignal::new(None),
     };
     let pages = s.pages;
-    // Desktop-Client: Scanner (Windows-Scan-Dialog) statt Kamera als Standard
-    let desktop = crate::api::is_desktop();
     let mode = RwSignal::new(if desktop { Mode::Pages } else { Mode::Camera });
     let scanning = RwSignal::new(false);
     let cam_err = RwSignal::new(None::<String>);
@@ -787,6 +1046,41 @@ pub fn Scanner() -> impl IntoView {
         if live.get() && pages.with_untracked(|ps| ps.iter().any(|p| p.key.is_some())) {
             scan_store::save_draft(c, &info);
         }
+    });
+
+    // Trennvorschlag, sobald eine weitere Seite gelesen ist oder sich die Reihenfolge ändert
+    let texts = Memo::new(move |_| if s.split { pages.with(|ps| read_texts(ps)) } else { Vec::new() });
+    let asked = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        let (ids, texts): (Vec<u32>, Vec<String>) = texts.get().into_iter().unzip();
+        asked.update_value(|n| *n += 1);
+        let mine = asked.get_value();
+        if texts.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            let found = c.api.send::<_, Vec<SplitPage>>("POST", "/api/scan/split", &texts).await;
+            // Inzwischen läuft eine neuere Anfrage
+            if asked.try_get_value() != Some(mine) {
+                return;
+            }
+            match found {
+                Ok(hints) => pages.update(|ps| {
+                    for (id, hint) in ids.iter().zip(hints) {
+                        if let Some(p) = ps.iter_mut().find(|p| p.id == *id) {
+                            p.hint = hint;
+                        }
+                    }
+                }),
+                Err(e) => s.read_error.set(Some(e)),
+            }
+        });
+    });
+    let documents = Memo::new(move |_| pages.with(|ps| heads(ps).len()));
+    // Gelesene Seiten, solange noch welche fehlen
+    let progress = Memo::new(move |_| {
+        let (open, all) = pages.with(|ps| (ps.iter().filter(|p| p.unread()).count(), ps.len()));
+        (s.split && open > 0).then_some((all - open, all))
     });
 
     // Kamera nur in der Aufnahme-Ansicht laufen lassen
@@ -881,26 +1175,45 @@ pub fn Scanner() -> impl IntoView {
         }
         scanning.set(true);
         s.busy.update(|b| *b += 1);
-        let args = serde_json::json!({ "duplex": duplex.get_untracked() });
+        let duplex = duplex.get_untracked();
         spawn_local(async move {
-            match crate::api::invoke_js("scan_acquire", args).await {
-                Ok(v) => match v.dyn_into::<js_sys::ArrayBuffer>().ok().and_then(|b| decode_scan(&b)) {
-                    Some(r) => {
-                        if !r.pages.is_empty() {
-                            mode.try_set(Mode::Pages);
-                        }
-                        for p in r.pages {
-                            s.add(p).await;
-                        }
-                        if let Some(w) = r.warning {
-                            c.notify(w, true);
-                        } else if r.blank > 0 {
-                            let what = if r.blank == 1 { "1 leere Seite".to_string() } else { format!("{} leere Seiten", r.blank) };
-                            c.notify(format!("{what} weggelassen."), false);
-                        }
+            let run = match scan_start(duplex) {
+                Ok(run) => run,
+                Err(_) => {
+                    c.notify("Nur im Desktop-Client verfügbar", true);
+                    scanning.try_set(false);
+                    s.busy.try_update(|b| *b = b.saturating_sub(1));
+                    return;
+                }
+            };
+            let mut failed = None;
+            let mut nr = 0;
+            // Die Seiten kommen, während der Scanner noch läuft
+            while let Some(name) = call(scan_next(&run)).await.ok().and_then(|n| n.as_string()) {
+                nr += 1;
+                // Scanner-Ansicht inzwischen geschlossen: Der Rest wird nicht mehr gebraucht
+                if mode.try_set(Mode::Pages).is_some() {
+                    drop_page(&name).await;
+                    continue;
+                }
+                match fetch_page(&name).await {
+                    Ok(b) => {
+                        s.add(b).await;
+                        drop_page(&name).await;
                     }
-                    None => c.notify("Unerwartete Antwort vom Scanner.", true),
-                },
+                    Err(e) => failed = Some(format!("Seite {nr} fehlt: {e}")),
+                }
+            }
+            match call(scan_result(&run)).await {
+                Ok(r) => {
+                    let r: Scanned = r.as_string().and_then(|r| serde_json::from_str(&r).ok()).unwrap_or(Scanned { blank: 0, warning: None });
+                    if let Some(w) = failed.or(r.warning) {
+                        c.notify(w, true);
+                    } else if r.blank > 0 {
+                        let what = if r.blank == 1 { "1 leere Seite".to_string() } else { format!("{} leere Seiten", r.blank) };
+                        c.notify(format!("{what} weggelassen."), false);
+                    }
+                }
                 Err(e) => c.notify(e, true),
             }
             scanning.try_set(false);
@@ -912,69 +1225,96 @@ pub fn Scanner() -> impl IntoView {
         s.filter.set(f.clone());
         let ids: Vec<u32> =
             pages.with_untracked(|ps| ps.iter().filter(|p| p.filter != f).map(|p| p.id).collect());
-        for id in ids {
-            let f = f.clone();
-            s.change(id, move |p| p.filter = f);
-        }
+        pages.update(|ps| ps.iter_mut().for_each(|p| p.filter = f.clone()));
+        // Nacheinander: Alle Seiten zugleich brauchen bei großen Scans zu viel Speicher
+        spawn_local(async move {
+            for id in ids {
+                s.render(id).await;
+            }
+        });
     };
 
-    let save = move || {
+    let store = move || {
         if s.busy.get_untracked() > 0 {
             c.notify("Die Aufnahmen werden noch verarbeitet …", false);
             return;
         }
-        let list =
-            pages.with_untracked(|ps| ps.iter().map(|p| p.out.clone()).collect::<Option<Vec<_>>>());
+        let name = title.get_untracked();
+        let name = if name.trim().is_empty() { default_title() } else { name };
+        // Je Schreiben: Seiten, Dateiname, Datum
+        let list = pages.with_untracked(|ps| {
+            let ready = |r: std::ops::Range<usize>| ps[r].iter().map(|p| p.out.clone()).collect::<Option<Vec<_>>>();
+            parts(ps, &name).into_iter().map(|(r, name, date)| Some((ready(r)?, name, date))).collect::<Option<Vec<_>>>()
+        });
         let Some(list) = list else {
             c.notify("Die Seiten werden noch berechnet …", false);
             return;
         };
-        if list.is_empty() {
+        if pages.with_untracked(Vec::is_empty) {
             return;
         }
         saving.set(true);
-        let name = file_name(&title.get_untracked());
         spawn_local(async move {
-            let arr = js_sys::Array::new();
-            for (u, w, h) in list {
-                arr.push(&js_sys::Array::of3(&u.into(), &w.into(), &h.into()));
-            }
-            match call(scan_pdf(&arr, &name)).await {
-                Ok(f) => {
-                    let file: web_sys::File = f.unchecked_into();
-                    live.try_set(false);
-                    match scan_store::keep(c, &file).await {
-                        Ok(id) => {
-                            c.scan.set(false);
-                            scan_store::send(c, id).await;
-                        }
-                        // Kein Gerätespeicher: Die Seiten bleiben offen, bis der Server sie hat
-                        Err(_) => {
-                            let files = [(name, file, c.collection.get_untracked())];
-                            if let Some(as_version) = ask_same_name(c, &files).await {
-                                let [(name, file, target)] = files;
-                                match upload_one(c, &file, target, false, as_version).await {
-                                    Ok(r) => {
-                                        scan_store::clear_draft(c);
-                                        finish(c, push_item(c, &name), r, file, target);
-                                        c.load_meta();
-                                        c.reload();
-                                        c.scan.set(false);
-                                    }
-                                    Err(e) => c.notify(format!("Nicht gespeichert, bitte noch einmal versuchen: {e}"), true),
-                                }
-                            }
-                            live.try_set(true);
-                            saving.try_set(false);
-                        }
+            let mut files = Vec::with_capacity(list.len());
+            for (list, name, date) in list {
+                let arr = js_sys::Array::new();
+                for (u, w, h) in list {
+                    arr.push(&js_sys::Array::of3(&u.into(), &w.into(), &h.into()));
+                }
+                match call(scan_pdf(&arr, &name)).await {
+                    Ok(f) => files.push((f.unchecked_into::<web_sys::File>(), date)),
+                    Err(e) => {
+                        c.notify(e, true);
+                        saving.try_set(false);
+                        return;
                     }
                 }
-                Err(e) => {
-                    c.notify(e, true);
+            }
+            live.try_set(false);
+            match scan_store::keep(c, &files).await {
+                Ok(ids) => {
+                    c.scan.set(false);
+                    scan_store::send_all(c, ids).await;
+                }
+                // Kein Gerätespeicher: Die Seiten bleiben offen, bis der Server alles hat.
+                // Ein zweiter Versuch legt nichts doppelt an, er erkennt den gleichen Inhalt.
+                Err(_) => {
+                    let target = c.collection.get_untracked();
+                    let named: Vec<_> = files.iter().map(|(f, _)| (f.name(), f.clone(), target)).collect();
+                    if let Some(as_version) = ask_same_name(c, &named).await {
+                        let mut error = None;
+                        for (file, date) in files {
+                            match upload_dated(c, &file, target, false, as_version, date.as_deref()).await {
+                                Ok(r) => finish(c, push_item(c, &file.name()), r, file, target),
+                                Err(e) => {
+                                    error = Some(e);
+                                    break;
+                                }
+                            }
+                        }
+                        c.load_meta();
+                        c.reload();
+                        match error {
+                            None => {
+                                scan_store::clear_draft(c);
+                                c.scan.set(false);
+                            }
+                            Some(e) => c.notify(format!("Nicht gespeichert, bitte noch einmal versuchen: {e}"), true),
+                        }
+                    }
+                    live.try_set(true);
                     saving.try_set(false);
                 }
             }
         });
+    };
+    let save = move || {
+        if s.busy.get_untracked() == 0 && progress.get_untracked().is_some() {
+            let d = crate::dialog::confirm("Schon speichern?", "Der Text ist noch nicht auf allen Seiten erkannt, der Trennvorschlag also nicht vollständig.");
+            crate::dialog::confirm_then(d.ok("Speichern"), store);
+        } else {
+            store();
+        }
     };
 
     let on_files = move |input: NodeRef<leptos::html::Input>| {
@@ -1060,23 +1400,31 @@ pub fn Scanner() -> impl IntoView {
                             {
                                 let id = p.id;
                                 let nr = move || pages.with(|ps| ps.iter().position(|x| x.id == id).map(|i| i + 1).unwrap_or(0));
+                                let start = Memo::new(move |_| pages.with(|ps| ps.iter().position(|x| x.id == id).is_some_and(|i| starts(ps, i))));
+                                let head = Memo::new(move |_| documents.get() > 1 && start.get());
+                                let blank = Memo::new(move |_| pages.with(|ps| ps.iter().any(|x| x.id == id && x.blank())));
                                 view! {
+                                    {move || head.get().then(|| view! { <PartHead s id /> })}
                                     <div class="scan-page">
                                         <div class="scan-thumb" on:click=move |_| mode.set(Mode::Crop(id))>
                                             {match p.out.clone() {
                                                 Some((u, ..)) => view! { <img src=u alt="" /> }.into_any(),
                                                 None => view! { <span class="scan-spin"></span> }.into_any(),
                                             }}
-                                            <span class="scan-nr">{nr}</span>
+                                            <span class="scan-nr">{nr}{move || blank.get().then_some(" leer")}</span>
                                         </div>
                                         <div class="scan-acts">
                                             <button class="icon" title="Zuschneiden" on:click=move |_| mode.set(Mode::Crop(id))><Icon name="crop" /></button>
                                             <button class="icon" title="Drehen" on:click=move |_| s.change(id, |p| p.rot = (p.rot + 1) % 4)><Icon name="rotate" /></button>
+                                            {desktop.then(|| view! {
+                                                <button class="icon" title="Vor dieser Seite trennen" disabled=move || start.get()
+                                                    on:click=move |_| s.edit(id, |p| p.cut = Some(true))><Icon name="scissors" /></button>
+                                            })}
                                             <button class="icon" title="Nach vorne"
                                                 disabled=move || nr() <= 1
                                                 on:click=move |_| pages.update(|ps| {
                                                     if let Some(i) = ps.iter().position(|x| x.id == id) {
-                                                        if i > 0 { ps.swap(i, i - 1); }
+                                                        move_up(ps, i);
                                                     }
                                                 })>
                                                 <span class="flip"><Icon name="chevron-right" /></span>
@@ -1116,14 +1464,34 @@ pub fn Scanner() -> impl IntoView {
                         }}
                     </div>
                     <div class="scan-foot">
+                        {move || progress.get().map(|(n, all)| view! {
+                            <span class="small scan-target">{format!("Text wird erkannt, danach steht der Trennvorschlag fest: {n} von {all} Seiten")}</span>
+                        })}
+                        {move || s.read_error.get().map(|e| view! {
+                            <span class="small scan-target">
+                                {format!("Trennvorschlag unvollständig: {e} ")}
+                                <button class="link small" on:click=move |_| s.read_again()>"Erneut versuchen"</button>
+                            </span>
+                        })}
+                        {move || (documents.get() > 1).then(|| view! {
+                            <span class="small scan-target">
+                                {move || format!("{} Schreiben erkannt, bitte Trennstellen prüfen. ", documents.get())}
+                                <button class="link small" on:click=move |_| pages.update(|ps| ps.iter_mut().for_each(|p| p.cut = Some(false)))>"Nicht trennen"</button>
+                            </span>
+                        })}
                         <input class="grow" type="text" placeholder="Titel" aria-label="Titel"
+                            title=move || { if documents.get() > 1 { "Gilt mit laufender Nummer für Schreiben ohne eigenen Titel" } else { "" } }
                             prop:value=move || title.get() on:input=move |ev| title.set(event_target_value(&ev)) />
                         <select aria-label="Bildfilter" prop:value=move || s.filter.get()
                             on:change=move |ev| set_filter(event_target_value(&ev))>
                             {FILTERS.iter().map(|(v, l)| view! { <option value=*v>{*l}</option> }).collect_view()}
                         </select>
                         <button class="primary" disabled=move || saving.get() || page_count() == 0 on:click=move |_| save()>
-                            <Icon name="upload" />{move || if saving.get() { "Speichert …" } else { "Als PDF speichern" }}
+                            <Icon name="upload" />{move || match documents.get() {
+                                _ if saving.get() => "Speichert …".to_string(),
+                                n if n > 1 => format!("{n} PDFs speichern"),
+                                _ => "Als PDF speichern".to_string(),
+                            }}
                         </button>
                         <span class="small scan-target">{target}</span>
                     </div>
@@ -1142,6 +1510,30 @@ pub fn Scanner() -> impl IntoView {
                 }),
                 _ => None,
             }}
+        </div>
+    }
+}
+
+/// Kopf eines Schreibens über seiner ersten Seite
+#[component]
+fn PartHead(s: Scan, id: u32) -> impl IntoView {
+    let read = move |f: fn(&Page) -> String| s.pages.with(|ps| ps.iter().find(|p| p.id == id).map(f).unwrap_or_default());
+    // Nummer des Schreibens
+    let nr = Memo::new(move |_| s.pages.with(|ps| heads(ps).iter().position(|i| ps[*i].id == id).map_or(0, |n| n + 1)));
+    view! {
+        <div class="scan-part">
+            <strong>{move || format!("Schreiben {nr}", nr = nr.get())}</strong>
+            <input class="grow" type="text" aria-label="Titel des Schreibens" placeholder="Titel (leer: Titel unten mit Nummer)"
+                prop:value=move || read(|p| p.title().to_string())
+                on:input=move |ev| { let v = event_target_value(&ev); s.edit(id, |p| p.title = Some(v)); } />
+            <input type="date" aria-label="Dokumentdatum" title="Dokumentdatum"
+                prop:value=move || read(|p| p.date().to_string())
+                on:change=move |ev| { let v = event_target_value(&ev); s.edit(id, |p| p.date = Some(v)); } />
+            // Begründung nur, wo der Server die Trennung vorgeschlagen hat
+            <span class="small">{move || read(|p| p.hint.reason.clone())}</span>
+            <Show when=move || { nr.get() > 1 }>
+                <button class="link small" on:click=move |_| s.edit(id, |p| p.cut = Some(false))>"Mit vorigem verbinden"</button>
+            </Show>
         </div>
     }
 }
@@ -1288,5 +1680,67 @@ mod tests {
         // Gelöschte Aufnahme und fehlender Entwurf
         assert_eq!(draft_parts(&info, &[20.0]).0.pages.len(), 1);
         assert_eq!(draft_parts("", &[10.0]).1, [10.0]);
+        // Entwurf aus der Zeit vor den Trennstellen; von Hand Getrenntes bleibt
+        let old = r#"{"title":"","filter":"grau","pages":[{"key":1.0,"w":1.0,"h":1.0,"q":[0,0,0,0,0,0,0,0],"auto":[0,0,0,0,0,0,0,0],"rot":0,"filter":"grau"}]}"#;
+        assert_eq!(draft_parts(old, &[1.0]).0.pages.len(), 1);
+        let cut = Page { key: Some(1.0), cut: Some(true), title: Some("A".into()), ..Default::default() };
+        assert_eq!(draft_parts(&draft_info("", "", &[cut.clone()]), &[1.0]).0.pages, [cut]);
+    }
+
+    /// Seite `id`; `title`: Der Server schlägt hier ein neues Schreiben vor
+    fn page(id: u32, title: Option<&str>) -> Page {
+        let hint = SplitPage { start: title.is_some(), title: title.unwrap_or_default().into(), ..Default::default() };
+        Page { id, hint, ..Default::default() }
+    }
+
+    fn ids(pages: &[Page]) -> Vec<u32> {
+        pages.iter().map(|p| p.id).collect()
+    }
+
+    #[test]
+    fn names_and_parts() {
+        let mut ps = vec![page(1, Some("Strom")), page(2, None), page(3, Some("strom")), page(4, Some("")), page(5, Some("x"))];
+        ps[2].date = Some("2026-01-02".into());
+        ps[4].cut = Some(false);
+        let got = parts(&ps, "Stapel");
+        assert_eq!(got.iter().map(|p| (p.0.clone(), p.1.as_str())).collect::<Vec<_>>(), [(0..2, "Strom.pdf"), (2..3, "strom (2).pdf"), (3..5, "Stapel (3).pdf")]);
+        assert_eq!(got[1].2.as_deref(), Some("2026-01-02"));
+        // Nur ein Schreiben: der Titel unten gilt
+        assert_eq!(parts(&ps[..2], "Stapel"), [(0..2, "Stapel.pdf".to_string(), None)]);
+    }
+
+    #[test]
+    fn moving_and_removing_keep_the_letters() {
+        let all = || vec![page(1, Some("A")), page(2, None), page(3, Some("B")), page(4, None)];
+        // Zweite Seite nach vorn: Das Schreiben behält Titel und Beginn
+        let mut ps = all();
+        move_up(&mut ps, 3);
+        assert_eq!((ids(&ps), heads(&ps), ps[2].title()), (vec![1, 2, 4, 3], vec![0, 2], "B"));
+        let mut ps = all();
+        move_up(&mut ps, 1);
+        assert_eq!((ids(&ps), heads(&ps), ps[0].title()), (vec![2, 1, 3, 4], vec![0, 2], "A"));
+        // Erste Seite eines Schreibens wechselt ins vorige
+        let mut ps = all();
+        move_up(&mut ps, 2);
+        assert_eq!((ids(&ps), heads(&ps), ps[3].title()), (vec![1, 2, 3, 4], vec![0, 3], "B"));
+        // Einzelnes Blatt: Das Schreiben geht im vorigen auf
+        let mut ps = vec![page(1, Some("A")), page(2, Some("B")), page(3, Some("C"))];
+        move_up(&mut ps, 1);
+        assert_eq!((heads(&ps), ps[2].title()), (vec![0, 2], "C"));
+
+        let mut ps = all();
+        assert_eq!(take_page(&mut ps, 3).map(|p| p.id), Some(3));
+        assert_eq!((ids(&ps), heads(&ps), ps[2].title()), (vec![1, 2, 4], vec![0, 2], "B"));
+        assert!(take_page(&mut ps, 9).is_none());
+    }
+
+    #[test]
+    fn texts_up_to_the_first_unread() {
+        let read = |id, read| Page { id, out: Some(Default::default()), read, ..Default::default() };
+        let text = |t: &str, blank| Read::Done(Default::default(), ScanPage { text: t.into(), blank });
+        let ps = [read(1, text("a", false)), read(2, text(".", true)), read(3, Read::Failed(Default::default())), read(4, Read::Busy(Default::default())), read(5, text("b", false))];
+        assert_eq!(read_texts(&ps), [(1, "a".into()), (2, String::new()), (3, String::new())]);
+        // Gedreht: Der alte Text gilt nicht mehr
+        assert!(Page { shape: ([0.0; 8], 1), ..ps[0].clone() }.unread());
     }
 }

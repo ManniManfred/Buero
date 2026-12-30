@@ -79,6 +79,10 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Freigaben bleiben am bisherigen Dokument. Einstellungen → Wartung → „Stapel suchen“ (nur Verwalter)
   findet Stapel im ganzen Bestand. Ältere PDFs werden dafür im Hintergrund einmal neu gelesen; ihr bisheriger Text
   bleibt, falls der neue schlechter ist.
+  **Schon beim Scannen** im Desktop-Client: Während der Scanner läuft, liest der Server die Seiten (gespeichert wird dabei
+  nichts), und die Übersicht zeigt, wo ein neues Schreiben beginnt, samt Titel und Datum. Trennstellen lassen sich mit der
+  Schere setzen und wieder aufheben; gespeichert wird je Schreiben eine PDF. „Nicht trennen“ macht daraus eine einzige.
+  Ohne Verbindung zum Server fehlt nur der Vorschlag.
 - **Texterkennung** im Hintergrund:
   - PDF mit Textebene (`pdftotext`), gescannte PDFs und Bilder per **OCR**
     (Tesseract, Deutsch + Englisch). PDFs ohne Textebene, deren Text so erkannt wurde, bekommen
@@ -1269,6 +1273,7 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `PUT/DELETE` | `/api/uploads/{id}?offset=N` | Teilstück anhängen (rohe Bytes, `offset` = bisher übertragen) / verwerfen. Abschließen mit `POST /api/documents` oder `…/versions`: Feld `upload_id` (Wert: Kennung, `filename`: Dateiname) statt `file` |
 | `POST` | `/api/documents/{id}/reprocess` | Texterkennung wiederholen |
 | `GET/POST` | `/api/documents/{id}/split` | Mehrseitige PDF trennen: Vorschlag je Seite → `{ "version", "pending", "needs_text", "pages": [{ "start", "reason", "title", "date", "blank" }] }` · trennen: `{ "version": 1, "parts": [{ "pages": [1, 2], "title", "date" }], "trash_original": true }` → neue Dokumente |
+| `POST` | `/api/scan/page` · `/api/scan/split` | Während des Scannens, ohne etwas zu speichern: Text einer Seite erkennen (JPEG als Anfragekörper, höchstens 16 MB) → `{ "text", "blank" }` · Trennvorschlag aus den Texten aller Seiten (`["…", "…"]`) → je Seite `{ "start", "reason", "title", "date" }` |
 | `GET` | `/api/documents/{id}/pages/{seite}/thumbnail[?large=1]` | Bild einer PDF-Seite |
 | `POST` | `/api/documents/bulk` | Mehrere Dokumente: Sammlungen/Tags/Personen hinzufügen/entfernen, in den Papierkorb verschieben |
 | `POST` | `/api/suggestions` · `/api/documents/{id}/suggestion/reject` | Vorschläge zu Dokumenten (`{ "ids": [1, 2] }`): Sammlung (nur im Eingang), Vertrag (nur Verwalter), Personen, Trennen (`split_into`: vermutete Zahl der Dokumente) · ablehnen (`{ "collection_ids": [3], "contract_id": 4, "person_ids": [5], "split": true }`); annehmen über `/api/documents/bulk` bzw. `/api/contracts/{id}/documents/{doc}` |

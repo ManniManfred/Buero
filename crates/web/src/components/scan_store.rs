@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
-use crate::components::upload::{ask_same_name, finish, push_item, remove_item, upload_one};
+use crate::components::upload::{ask_same_name, finish, push_item, remove_item, upload_dated};
 use crate::dialog;
 use crate::icons::Icon;
 use crate::state::{ctx, Ctx};
@@ -60,13 +60,17 @@ async function step(mode, work) {
   }
 }
 const pagesOf = (owner) => IDBKeyRange.bound([owner, 0], [owner, Infinity]);
-// Fertige PDF; in einem Zug damit verschwindet der Entwurf
-export async function store_add(owner, info, file) {
-  const data = await file.arrayBuffer();
+// Fertige PDFs eines Scans; in einem Zug damit verschwindet der Entwurf
+export async function store_add(owner, infos, list) {
+  const data = await Promise.all(list.map((f) => f.arrayBuffer()));
   return run("readwrite", (scans, files, done, drafts, pages) => {
     drafts.delete(owner);
     pages.delete(pagesOf(owner));
-    scans.add({ owner, info }).onsuccess = (e) => { files.put(data, e.target.result); done(e.target.result); };
+    const ids = [];
+    done(ids);
+    infos.forEach((info, i) => {
+      scans.add({ owner, info }).onsuccess = (e) => { ids[i] = e.target.result; files.put(data[i], ids[i]); };
+    });
   });
 }
 export async function store_list(owner) {
@@ -125,7 +129,7 @@ export function store_save_as(file) {
 }
 "#)]
 extern "C" {
-    fn store_add(owner: &str, info: &str, file: &web_sys::File) -> js_sys::Promise;
+    fn store_add(owner: &str, infos: &js_sys::Array, files: &js_sys::Array) -> js_sys::Promise;
     fn store_list(owner: &str) -> js_sys::Promise;
     fn store_update(owner: &str, id: u32, info: &str) -> js_sys::Promise;
     fn store_file(id: u32, name: &str) -> js_sys::Promise;
@@ -152,6 +156,9 @@ pub struct Kept {
     target: Option<i64>,
     /// Gleichnamiges Dokument bekommt eine neue Version; `None`: noch nicht entschieden
     as_version: Option<bool>,
+    /// Dokumentdatum (`JJJJ-MM-TT`), beim Trennen erkannt oder eingetragen
+    #[serde(default)]
+    date: Option<String>,
     // Nur im Speicher
     #[serde(skip)]
     pub busy: bool,
@@ -253,19 +260,64 @@ async fn refresh(c: Ctx) {
     });
 }
 
-/// Auf dem Gerät sichern. Erst danach darf der Scanner schließen.
-pub async fn keep(c: Ctx, file: &web_sys::File) -> Result<u32, String> {
-    let k = Kept { name: file.name(), target: c.collection.get_untracked(), ..Default::default() };
-    let info = serde_json::to_string(&k).map_err(|e| e.to_string())?;
-    let id = JsFuture::from(store_add(&owner(c), &info, file)).await.ok().and_then(|v| v.as_f64()).ok_or("Gerätespeicher nicht verfügbar")? as u32;
-    c.kept.update(|v| v.push(Kept { id, ..k }));
+/// PDFs eines Scans samt Dokumentdatum auf dem Gerät sichern, alle oder keine.
+/// Erst danach darf der Scanner schließen.
+pub async fn keep(c: Ctx, files: &[(web_sys::File, Option<String>)]) -> Result<Vec<u32>, String> {
+    let target = c.collection.get_untracked();
+    let list: Vec<Kept> = files.iter().map(|(f, date)| Kept { name: f.name(), target, date: date.clone(), ..Default::default() }).collect();
+    let (infos, data) = (js_sys::Array::new(), js_sys::Array::new());
+    for (k, (f, _)) in list.iter().zip(files) {
+        infos.push(&serde_json::to_string(k).map_err(|e| e.to_string())?.into());
+        data.push(f);
+    }
+    let ids = JsFuture::from(store_add(&owner(c), &infos, &data)).await.ok().and_then(|v| v.dyn_into::<js_sys::Array>().ok());
+    let ids: Vec<u32> = ids.iter().flat_map(|a| a.iter()).filter_map(|v| v.as_f64()).map(|v| v as u32).collect();
+    if ids.len() != list.len() {
+        return Err("Gerätespeicher nicht verfügbar".into());
+    }
+    c.kept.update(|v| v.extend(ids.iter().zip(list).map(|(id, k)| Kept { id: *id, ..k })));
     c.kept_hidden.set(false);
-    Ok(id)
+    Ok(ids)
+}
+
+/// Alle PDFs eines Scans hochladen; nach Gleichnamigem nur einmal fragen
+pub async fn send_all(c: Ctx, ids: Vec<u32>) {
+    if ids.len() > 1 {
+        let kept: Vec<Kept> = c.kept.with_untracked(|v| v.iter().filter(|k| ids.contains(&k.id)).cloned().collect());
+        let mut files = Vec::with_capacity(kept.len());
+        for k in &kept {
+            if let Some(f) = JsFuture::from(store_file(k.id, &k.name)).await.ok().and_then(|f| f.dyn_into::<web_sys::File>().ok()) {
+                files.push((k.name.clone(), f, k.target));
+            }
+        }
+        // Abgebrochen: alles bleibt liegen, bis der Benutzer entscheidet
+        let Some(v) = ask_same_name(c, &files).await else { return };
+        for k in kept {
+            decide(c, k, v).await;
+        }
+    }
+    let all = ids.len();
+    for id in &ids {
+        send(c, *id).await;
+    }
+    // Die Upload-Liste zeigt nur das letzte
+    if all > 1 && c.kept.with_untracked(|v| !v.iter().any(|k| ids.contains(&k.id))) {
+        c.notify(format!("{all} Dokumente gespeichert"), false);
+    }
+}
+
+/// Merken, ob Gleichnamiges eine neue Version bekommt, auch für einen späteren Versuch
+async fn decide(c: Ctx, mut k: Kept, as_version: bool) {
+    k.as_version = Some(as_version);
+    if let Ok(info) = serde_json::to_string(&k) {
+        let _ = JsFuture::from(store_update(&owner(c), k.id, &info)).await;
+    }
+    change(c, k.id, |k| k.as_version = Some(as_version));
 }
 
 /// Hochladen und erst nach der Bestätigung vom Gerät löschen
 pub async fn send(c: Ctx, id: u32) {
-    let Some(mut k) = c.kept.with_untracked(|v| v.iter().find(|k| k.id == id && !k.busy).cloned()) else { return };
+    let Some(k) = c.kept.with_untracked(|v| v.iter().find(|k| k.id == id && !k.busy).cloned()) else { return };
     change(c, id, |k| k.busy = true);
     let file = match JsFuture::from(store_file(id, &k.name)).await {
         Ok(f) => match f.dyn_into::<web_sys::File>() {
@@ -287,15 +339,11 @@ pub async fn send(c: Ctx, id: u32) {
                 remove_item(c, key);
                 return change(c, id, |k| k.busy = false);
             };
-            k.as_version = Some(v);
-            if let Ok(info) = serde_json::to_string(&k) {
-                let _ = JsFuture::from(store_update(&owner(c), id, &info)).await;
-            }
-            change(c, id, |k| k.as_version = Some(v));
+            decide(c, k.clone(), v).await;
             v
         }
     };
-    match upload_one(c, &file, k.target, false, as_version).await {
+    match upload_dated(c, &file, k.target, false, as_version, k.date.as_deref()).await {
         Ok(r) => {
             let _ = JsFuture::from(store_remove(id)).await;
             c.kept.update(|v| v.retain(|k| k.id != id));

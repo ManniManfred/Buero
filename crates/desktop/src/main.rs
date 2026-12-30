@@ -507,23 +507,56 @@ async fn document_open(
 
 /// Vom Scanner holen: über den Einzug alle eingelegten Blätter (`duplex`:
 /// beidseitig, leere Rückseiten fallen weg), beim Flachbett eine Seite über
-/// den Scan-Dialog von Windows. Liefert die Bilder als Binärpaket (siehe
-/// `scan::Scanned::encode`).
+/// den Scan-Dialog von Windows. Liefert nur die Namen der Seiten; die Bilder
+/// holt die Oberfläche einzeln mit `scan_page` und gibt sie mit `scan_drop` frei.
+/// `on_page` nennt jede Seite schon, während der Scanner weiterläuft.
 #[tauri::command]
-async fn scan_acquire(app: tauri::AppHandle, duplex: bool) -> Result<tauri::ipc::Response, String> {
+async fn scan_acquire(app: tauri::AppHandle, duplex: bool, on_page: tauri::ipc::Channel<String>) -> Result<serde_json::Value, String> {
     #[cfg(windows)]
     {
-        let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("scan");
-        let scanned = tauri::async_runtime::spawn_blocking(move || scan::acquire(&dir, duplex))
-            .await
-            .map_err(|e| e.to_string())??;
-        Ok(tauri::ipc::Response::new(scanned.encode()))
+        let dir = scan_dir(&app)?;
+        let scanned = tauri::async_runtime::spawn_blocking(move || {
+            scan::acquire(&dir, duplex, &|name| {
+                let _ = on_page.send(name.to_string());
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        serde_json::to_value(scanned).map_err(|e| e.to_string())
     }
     #[cfg(not(windows))]
     {
-        let _ = (app, duplex);
+        let _ = (app, duplex, on_page);
         Err("Scannen mit dem Scanner ist nur unter Windows möglich.".into())
     }
+}
+
+#[cfg(windows)]
+fn scan_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app.path().app_cache_dir().map_err(|e| e.to_string())?.join("scan"))
+}
+
+/// Bild einer gescannten Seite
+#[cfg(windows)]
+#[tauri::command]
+async fn scan_page(app: tauri::AppHandle, name: String) -> Result<tauri::ipc::Response, String> {
+    let file = scan::page_file(&scan_dir(&app)?, &name).ok_or("Unbekannte Seite")?;
+    let data = tauri::async_runtime::spawn_blocking(move || std::fs::read(file))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Gescanntes Bild: {e}"))?;
+    Ok(tauri::ipc::Response::new(data))
+}
+
+/// Abgeholte oder nicht mehr gebrauchte Seiten löschen
+#[cfg(windows)]
+#[tauri::command]
+async fn scan_drop(app: tauri::AppHandle, names: Vec<String>) -> Result<(), String> {
+    let dir = scan_dir(&app)?;
+    for f in names.iter().filter_map(|n| scan::page_file(&dir, n)) {
+        let _ = std::fs::remove_file(f);
+    }
+    Ok(())
 }
 
 /// Dateiname ohne Zeichen, die Windows nicht erlaubt
@@ -870,6 +903,10 @@ fn main() {
             drive_open,
             document_open,
             scan_acquire,
+            #[cfg(windows)]
+            scan_page,
+            #[cfg(windows)]
+            scan_drop,
             folder_add,
             folder_remove,
             update_check,

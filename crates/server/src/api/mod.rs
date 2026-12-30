@@ -148,6 +148,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/documents/{id}/preview", get(documents::preview))
         .route("/api/documents/{id}/pages/{page}/thumbnail", get(split::page))
         .route("/api/documents/{id}/split", get(split::suggest).post(split::split))
+        .route("/api/scan/page", post(split::read_page).layer(DefaultBodyLimit::max(split::MAX_IMAGE)))
+        .route("/api/scan/split", post(split::suggest_texts))
         .route("/api/documents/{id}/text", get(documents::text))
         .route("/api/documents/{id}/versions", post(documents::new_version))
         .route("/api/documents/{id}/searchable", get(searchable::status).post(searchable::start))

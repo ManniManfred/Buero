@@ -7,12 +7,13 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
-use shared::{DocumentSummary, SplitPage, SplitRequest, SplitScan, SplitScanDocument, SplitSuggestion};
+use shared::{DocumentSummary, ScanPage, SplitPage, SplitRequest, SplitScan, SplitScanDocument, SplitSuggestion};
 
 use super::documents::{sanitize_filename, store_uploads, Upload, UploadForm};
 use super::trash::trash_docs;
@@ -65,6 +66,59 @@ pub async fn suggest(State(st): State<AppState>, rights: Rights, Path(id): Path<
     // Ganz ohne Text hilft auch keine Wiederholung; ohne Texterkennung ginge der vorhandene verloren
     let needs_text = st.config.ocr_enabled && !pending && texts.is_none() && !content.is_empty();
     Ok(Json(SplitSuggestion { version: doc.version, pending, needs_text, pages }))
+}
+
+/// Größtes Bild einer Seite; die Scan-Ansicht schickt rund 1 MB
+pub const MAX_IMAGE: usize = 16 * 1024 * 1024;
+/// So viele Seiten schlägt [`suggest_texts`] auf einmal vor
+const MAX_TEXTS: usize = 1000;
+
+/// Text einer Seite noch während des Scannens erkennen. Gespeichert wird nichts.
+pub async fn read_page(State(st): State<AppState>, body: Bytes) -> AppResult<Json<ScanPage>> {
+    // Einige Kerne bleiben für alles andere frei
+    static BUSY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    if !st.config.ocr_enabled {
+        return Err(AppError::bad_request("Die Texterkennung ist auf diesem Server ausgeschaltet"));
+    }
+    // Tesseract nähme sonst auch eine Liste mit Dateinamen
+    if !body.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Err(AppError::bad_request("Das ist kein JPEG-Bild"));
+    }
+    let job = async move {
+        let _permit = BUSY.acquire().await?;
+        let path = st.storage.tmp_dir().join(format!("seite-{:016x}.jpg", rand::random::<u64>()));
+        let text = match tokio::fs::write(&path, &body).await {
+            Ok(()) => extract::ocr_image(&path, &st.config.ocr_lang).await,
+            Err(e) => Err(e.into()),
+        };
+        let _ = tokio::fs::remove_file(&path).await;
+        let text = text?.replace(extract::PAGE_BREAK, "\n").trim().to_string();
+        let blank = crate::split::maybe_blank(&text)
+            && tokio::task::spawn_blocking(move || {
+                image::load_from_memory(&body).is_ok_and(|i| crate::split::is_blank(&i.thumbnail(1000, 1000).into_luma8()))
+            })
+            .await?;
+        anyhow::Ok(ScanPage { text, blank })
+    };
+    // Räumt auch auf, wenn der Client inzwischen weg ist
+    let page = tokio::spawn(job).await?;
+    page.map(Json).map_err(|e| {
+        tracing::warn!("Gescannte Seite nicht erkannt: {e:#}");
+        AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "Der Text ließ sich nicht erkennen")
+    })
+}
+
+/// Trennvorschlag aus den Texten der Seiten, für noch nicht gespeicherte Scans
+pub async fn suggest_texts(Json(texts): Json<Vec<String>>) -> AppResult<Json<Vec<SplitPage>>> {
+    if texts.len() > MAX_TEXTS {
+        return Err(AppError::bad_request("Zu viele Seiten"));
+    }
+    let today = util::fmt_date(util::now());
+    let pages = tokio::task::spawn_blocking(move || {
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        crate::split::suggest(&texts, &today)
+    });
+    Ok(Json(pages.await?))
 }
 
 async fn blank(path: &std::path::Path, page: u32) -> anyhow::Result<bool> {
@@ -365,6 +419,24 @@ mod tests {
             );
         }
         (s + "trailer\n<< /Root 1 0 R >>\n%%EOF\n").into_bytes()
+    }
+
+    #[tokio::test]
+    async fn while_scanning() {
+        let (st, _rx) = test_state_with_password().await;
+        let app = crate::api::router(st.clone());
+        let main = login(&app, "", "haupt").await.unwrap();
+        let texts = json!(["Praxis Meier\nRechnung Nr. 1\nSeite 1 von 2", "Seite 2 von 2", "Stadtwerke GmbH\nSeite 1 von 1"]);
+        let (s, v) = call(&app, "POST", "/api/scan/split", &main, texts.clone()).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let starts: Vec<bool> = v.as_array().unwrap().iter().map(|p| p["start"].as_bool().unwrap()).collect();
+        assert_eq!(starts, [true, false, true]);
+        assert_eq!(call(&app, "POST", "/api/scan/split", &main, json!([])).await.1, json!([]));
+        assert_eq!(call(&app, "POST", "/api/scan/split", "", texts).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(call(&app, "POST", "/api/scan/page", "", json!(null)).await.0, StatusCode::UNAUTHORIZED);
+        // In den Tests ist die Texterkennung aus
+        assert_eq!(call(&app, "POST", "/api/scan/page", &main, json!(null)).await.0, StatusCode::BAD_REQUEST);
+        cleanup_test_state(&st);
     }
 
     #[tokio::test]

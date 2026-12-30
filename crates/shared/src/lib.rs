@@ -356,6 +356,14 @@ pub struct SplitPage {
     pub blank: bool,
 }
 
+/// Erkannter Text einer gerade gescannten Seite (`POST /api/scan/page`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ScanPage {
+    pub text: String,
+    /// Leere Seite (kaum Text und auch im Bild nichts zu sehen)
+    pub blank: bool,
+}
+
 /// Suche nach Stapeln im ganzen Bestand (`/api/admin/split-scan`). Solange `running`,
 /// werden ältere PDFs neu gelesen (`done` von `total`), das Ergebnis folgt danach.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

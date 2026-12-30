@@ -262,6 +262,18 @@ pub async fn upload_one(
     always_new: bool,
     as_version: bool,
 ) -> Result<UploadResult, String> {
+    upload_dated(c, file, target, always_new, as_version, None).await
+}
+
+/// Wie [`upload_one`], mit Dokumentdatum (`JJJJ-MM-TT`)
+pub async fn upload_dated(
+    c: Ctx,
+    file: &web_sys::File,
+    target: Option<i64>,
+    always_new: bool,
+    as_version: bool,
+    date: Option<&str>,
+) -> Result<UploadResult, String> {
     let form = web_sys::FormData::new().map_err(|_| "Formular".to_string())?;
     if let Some(t) = target {
         let _ = form.append_with_str("collection_ids", &t.to_string());
@@ -271,6 +283,9 @@ pub async fn upload_one(
     }
     if as_version {
         let _ = form.append_with_str("same_name", "version");
+    }
+    if let Some(d) = date {
+        let _ = form.append_with_str("document_date", d);
     }
     let _ = form.append_with_blob_and_filename("file", file, &file.name());
     let r = c.api.upload::<Vec<UploadResult>>("/api/documents", form).await?;

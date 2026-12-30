@@ -9,10 +9,15 @@
 //! * Flachbettscanner: der Scan-Dialog von Windows (Vorschau, Farbe,
 //!   Auflösung), eine Seite je Durchgang.
 //!
+//! Eine Seite ist unkomprimiert rund 26 MB groß. Die Seiten bleiben deshalb als
+//! Dateien im Zwischenspeicher, und die Oberfläche holt sie einzeln ab: Ein
+//! ganzer Stapel auf einmal sprengt den Speicher der Webansicht (Absturz).
+//!
 //! Zuschneiden, Aufbereiten und das Zusammenfügen zur PDF übernimmt die
 //! Scan-Ansicht der Oberfläche, die Texterkennung danach der Server.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use windows::core::{BSTR, GUID, PCWSTR};
 use windows::Win32::System::Com::{
@@ -50,33 +55,37 @@ const DISP_E_EXCEPTION: i32 = 0x8002_0009_u32 as i32;
 const DISPID_PROPERTYPUT: i32 = -3;
 const LOCALE_USER_DEFAULT: u32 = 0x0400;
 
+/// So lange bleiben Seiten liegen, die die Oberfläche nicht abgeholt hat
+const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// Ergebnis eines Scan-Durchgangs
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Scanned {
-    /// Seiten als Bilddateien (meist BMP)
-    pub pages: Vec<Vec<u8>>,
+    /// Dateinamen der Seiten im Zwischenspeicher (siehe [`page_file`])
+    pub pages: Vec<String>,
     /// Hinweis, wenn der Durchgang vorzeitig endete (Seiten bis dahin sind dabei)
     pub warning: Option<String>,
     /// Weggelassene leere Seiten (beidseitig)
     pub blank: u32,
 }
 
-impl Scanned {
-    /// Für die Oberfläche: `BSCN`, Seitenzahl, je Seite Länge + Daten, dann
-    /// Anzahl leerer Seiten und der Hinweis (UTF-8). Zahlen als u32 (LE).
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.pages.iter().map(|p| p.len() + 4).sum::<usize>() + 64);
-        out.extend_from_slice(b"BSCN");
-        out.extend_from_slice(&(self.pages.len() as u32).to_le_bytes());
-        for p in &self.pages {
-            out.extend_from_slice(&(p.len() as u32).to_le_bytes());
-            out.extend_from_slice(p);
+/// Datei einer gescannten Seite; nur Namen, die [`save`] vergibt
+pub fn page_file(tmp_dir: &Path, name: &str) -> Option<PathBuf> {
+    let (nr, ext) = name.strip_prefix("scan-")?.split_once('.')?;
+    let ok = !nr.is_empty()
+        && nr.chars().all(|c| c.is_ascii_digit())
+        && !ext.is_empty()
+        && ext.chars().all(|c| c.is_ascii_alphanumeric());
+    ok.then(|| tmp_dir.join(name))
+}
+
+/// Liegengebliebene Seiten früherer Durchgänge löschen
+fn clean_up(tmp_dir: &Path, keep: Duration) {
+    for e in std::fs::read_dir(tmp_dir).into_iter().flatten().flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a >= keep));
+        if let Some(f) = e.file_name().to_str().and_then(|n| page_file(tmp_dir, n)).filter(|_| old) {
+            let _ = std::fs::remove_file(f);
         }
-        out.extend_from_slice(&self.blank.to_le_bytes());
-        let w = self.warning.as_deref().unwrap_or("").as_bytes();
-        out.extend_from_slice(&(w.len() as u32).to_le_bytes());
-        out.extend_from_slice(w);
-        out
     }
 }
 
@@ -93,10 +102,13 @@ fn plain(message: impl Into<String>) -> WiaError {
 
 /// Scannt über den Einzug (alle eingelegten Blätter) oder, bei einem
 /// Flachbettscanner, eine Seite über den Windows-Dialog.
-pub fn acquire(tmp_dir: &Path, duplex: bool) -> Result<Scanned, String> {
+///
+/// `on_page` meldet jede Seite sofort, damit die Oberfläche sie schon verarbeiten
+/// kann, während der Scanner weiterläuft; das Ergebnis nennt noch einmal alle.
+pub fn acquire(tmp_dir: &Path, duplex: bool, on_page: &dyn Fn(&str)) -> Result<Scanned, String> {
     unsafe {
         let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let res = acquire_inner(tmp_dir, duplex).map_err(|e| e.message);
+        let res = acquire_inner(tmp_dir, duplex, on_page).map_err(|e| e.message);
         if init.is_ok() {
             CoUninitialize();
         }
@@ -104,13 +116,14 @@ pub fn acquire(tmp_dir: &Path, duplex: bool) -> Result<Scanned, String> {
     }
 }
 
-unsafe fn acquire_inner(tmp_dir: &Path, duplex: bool) -> WiaResult<Scanned> {
+unsafe fn acquire_inner(tmp_dir: &Path, duplex: bool, on_page: &dyn Fn(&str)) -> WiaResult<Scanned> {
     let wide: Vec<u16> = "WIA.CommonDialog\0".encode_utf16().collect();
     let clsid = CLSIDFromProgID(PCWSTR(wide.as_ptr()))
         .map_err(|_| plain("Die Windows-Bilderfassung (WIA) ist auf diesem Rechner nicht verfügbar."))?;
     let dialog: IDispatch = CoCreateInstance(&clsid, None, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER)
         .map_err(|e| plain(format!("Windows-Bilderfassung lässt sich nicht starten: {}", e.message())))?;
     std::fs::create_dir_all(tmp_dir).map_err(|e| plain(format!("Zwischenspeicher: {e}")))?;
+    clean_up(tmp_dir, KEEP);
 
     // Scanner wählen (fragt nur nach, wenn mehrere angeschlossen sind)
     let device = invoke(&dialog, "ShowSelectDevice", DISPATCH_METHOD, vec![SCANNER.into(), false.into(), false.into()])?;
@@ -162,11 +175,22 @@ unsafe fn acquire_inner(tmp_dir: &Path, duplex: bool) -> WiaResult<Scanned> {
             }
             break;
         };
-        let data = save(&image, tmp_dir)?;
-        if select & DUPLEX != 0 && is_blank(&data) {
+        let name = match save(&image, tmp_dir) {
+            Ok(n) => n,
+            Err(e) if out.pages.is_empty() => return Err(e),
+            // z. B. Datenträger voll
+            Err(e) => {
+                out.warning = Some(format!("{} Die Seiten bis dahin sind übernommen.", e.message));
+                break;
+            }
+        };
+        let file = tmp_dir.join(&name);
+        if select & DUPLEX != 0 && std::fs::read(&file).is_ok_and(|d| is_blank(&d)) {
+            let _ = std::fs::remove_file(&file);
             out.blank += 1;
         } else {
-            out.pages.push(data);
+            on_page(&name);
+            out.pages.push(name);
         }
     }
     Ok(out)
@@ -196,8 +220,8 @@ unsafe fn flatbed(dialog: &IDispatch, tmp_dir: &Path) -> WiaResult<Scanned> {
     Ok(out)
 }
 
-/// Bild (`ImageFile`) über eine temporäre Datei einlesen
-unsafe fn save(image: &IDispatch, tmp_dir: &Path) -> WiaResult<Vec<u8>> {
+/// Bild (`ImageFile`) im Zwischenspeicher ablegen; Ergebnis: Dateiname
+unsafe fn save(image: &IDispatch, tmp_dir: &Path) -> WiaResult<String> {
     let ext = invoke(image, "FileExtension", DISPATCH_PROPERTYGET, vec![])
         .ok()
         .and_then(|v| BSTR::try_from(&v).ok())
@@ -208,11 +232,13 @@ unsafe fn save(image: &IDispatch, tmp_dir: &Path) -> WiaResult<Vec<u8>> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or_default();
-    let file = tmp_dir.join(format!("scan-{nanos}.{ext}"));
-    invoke(image, "SaveFile", DISPATCH_METHOD, vec![file.display().to_string().as_str().into()])?;
-    let data = std::fs::read(&file).map_err(|e| plain(format!("Gescanntes Bild: {e}")));
-    let _ = std::fs::remove_file(&file);
-    data
+    let name = format!("scan-{nanos}.{ext}");
+    let file = tmp_dir.join(&name);
+    if let Err(e) = invoke(image, "SaveFile", DISPATCH_METHOD, vec![file.display().to_string().as_str().into()]) {
+        let _ = std::fs::remove_file(&file);
+        return Err(e);
+    }
+    Ok(name)
 }
 
 /// `obj.Properties("id")`
@@ -376,16 +402,26 @@ mod tests {
     }
 
     #[test]
-    fn encode() {
-        let s = Scanned { pages: vec![vec![1, 2, 3], vec![]], warning: Some("ä".into()), blank: 2 };
-        let e = s.encode();
-        assert_eq!(&e[0..4], b"BSCN");
-        assert_eq!(u32::from_le_bytes(e[4..8].try_into().unwrap()), 2);
-        assert_eq!(u32::from_le_bytes(e[8..12].try_into().unwrap()), 3);
-        assert_eq!(&e[12..15], &[1, 2, 3]);
-        assert_eq!(u32::from_le_bytes(e[15..19].try_into().unwrap()), 0);
-        assert_eq!(u32::from_le_bytes(e[19..23].try_into().unwrap()), 2);
-        assert_eq!(u32::from_le_bytes(e[23..27].try_into().unwrap()), 2);
-        assert_eq!(&e[27..], "ä".as_bytes());
+    fn page_names() {
+        let dir = Path::new("x");
+        assert_eq!(page_file(dir, "scan-123.bmp"), Some(dir.join("scan-123.bmp")));
+        for bad in ["", "scan-.bmp", "scan-1", "scan-1.", "a.bmp", "scan-1.b/../c", "../scan-1.bmp", "scan-..\\1.bmp", "scan-1.bmp:x"] {
+            assert_eq!(page_file(dir, bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn clean_up_old_pages_only() {
+        let dir = std::env::temp_dir().join(format!("buero-scan-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["scan-1.bmp", "anderes.txt"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        clean_up(&dir, KEEP);
+        assert!(dir.join("scan-1.bmp").exists());
+        clean_up(&dir, Duration::ZERO);
+        assert!(!dir.join("scan-1.bmp").exists());
+        assert!(dir.join("anderes.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
