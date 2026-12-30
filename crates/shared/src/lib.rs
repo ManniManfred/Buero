@@ -342,6 +342,33 @@ pub struct SplitPage {
     pub date: String,
 }
 
+/// Suche nach Stapeln im ganzen Bestand (`/api/admin/split-scan`). Solange `running`,
+/// werden ältere PDFs neu gelesen (`done` von `total`), das Ergebnis folgt danach.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SplitScan {
+    pub running: bool,
+    pub done: i64,
+    pub total: i64,
+    /// Durchsuchte mehrseitige PDFs
+    #[serde(default)]
+    pub checked: i64,
+    /// Davon ohne Text je Seite, also nicht beurteilt
+    #[serde(default)]
+    pub unread: i64,
+    /// Neueste zuerst
+    #[serde(default)]
+    pub documents: Vec<SplitScanDocument>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SplitScanDocument {
+    pub id: i64,
+    pub title: String,
+    pub pages: i64,
+    /// Vermutete Zahl der Dokumente
+    pub split_into: usize,
+}
+
 /// PDF trennen (`POST /api/documents/{id}/split`); Antwort: die neuen Dokumente
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SplitRequest {

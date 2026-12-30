@@ -34,6 +34,17 @@ pub struct ExtractOptions {
     pub ocr_max_pages: u32,
 }
 
+impl ExtractOptions {
+    pub fn new(st: &crate::state::AppState) -> Self {
+        ExtractOptions {
+            ocr: st.config.ocr_enabled,
+            ocr_lang: st.config.ocr_lang.clone(),
+            tmp_dir: st.storage.tmp_dir(),
+            ocr_max_pages: st.config.ocr_max_pages,
+        }
+    }
+}
+
 /// Zeitlimits für die externen Programme (eine präparierte Datei darf die
 /// Verarbeitung nicht endlos blockieren)
 const T_INFO: u64 = 30;

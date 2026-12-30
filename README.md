@@ -75,7 +75,9 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   Anrede, Betreff und Datum; leere Rückseiten bleiben beim Schreiben davor. Kassenzettel
   oder Notizen ohne Briefkopf trennt man von Hand. Die neuen Dokumente übernehmen Sammlungen, Tags, Personen, Schläge
   und Tiere; das bisherige kommt auf Wunsch (Vorgabe) in den Papierkorb. Verträge, Aufgaben und
-  Freigaben bleiben am bisherigen Dokument.
+  Freigaben bleiben am bisherigen Dokument. Einstellungen → Wartung → „Stapel suchen“ (nur Verwalter)
+  findet Stapel im ganzen Bestand. Ältere PDFs werden dafür im Hintergrund einmal neu gelesen; ihr bisheriger Text
+  bleibt, falls der neue schlechter ist.
 - **Texterkennung** im Hintergrund:
   - PDF mit Textebene (`pdftotext`), gescannte PDFs und Bilder per **OCR**
     (Tesseract, Deutsch + Englisch)
@@ -1264,6 +1266,7 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `POST` | `/api/suggestions` · `/api/documents/{id}/suggestion/reject` | Vorschläge zu Dokumenten (`{ "ids": [1, 2] }`): Sammlung (nur im Eingang), Vertrag (nur Verwalter), Personen, Trennen (`split_into`: vermutete Zahl der Dokumente) · ablehnen (`{ "collection_ids": [3], "contract_id": 4, "person_ids": [5], "split": true }`); annehmen über `/api/documents/bulk` bzw. `/api/contracts/{id}/documents/{doc}` |
 | `POST` | `/api/admin/check-suggestions` | Trefferquote der Vorschläge an einsortierten Dokumenten prüfen (nur Verwalter) |
 | `POST` | `/api/admin/scan-suggestions` | Alle Dokumente nach Verträgen und Personen durchsuchen → `{ "checked", "groups" }`; ändert nichts (nur Verwalter) |
+| `GET/POST/DELETE` | `/api/admin/split-scan` | Stapel im Bestand suchen (nur Verwalter): Stand bzw. Ergebnis → `{ "running", "done", "total", "checked", "unread", "documents": [{ "id", "title", "pages", "split_into" }] }` · starten · abbrechen |
 | `GET` | `/api/trash` | Dokumente im Papierkorb |
 | `POST` | `/api/trash/restore` · `/api/trash/delete` | Wiederherstellen · endgültig löschen: `{ "ids": [1, 2] }` |
 | `GET/POST` | `/api/collections` · `PATCH/DELETE /api/collections/{id}` | Sammlungen (mit `parent_id`) |

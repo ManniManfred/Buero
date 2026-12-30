@@ -5,13 +5,14 @@
 //! [`crate::split`]), Bilder der Seiten und das Trennen selbst.
 
 use std::collections::HashSet;
+use std::sync::Mutex;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
-use shared::{DocumentSummary, SplitPage, SplitRequest, SplitSuggestion};
+use shared::{DocumentSummary, SplitPage, SplitRequest, SplitScan, SplitScanDocument, SplitSuggestion};
 
 use super::documents::{sanitize_filename, store_uploads, Upload, UploadForm};
 use super::trash::trash_docs;
@@ -43,8 +44,8 @@ pub async fn suggest(State(st): State<AppState>, rights: Rights, Path(id): Path<
         Some(t) => crate::split::suggest(t, &util::fmt_date(util::now())),
         None => (0..count).map(|i| SplitPage { start: i == 0, ..Default::default() }).collect(),
     };
-    // Ganz ohne Text (Texterkennung aus, nichts zu erkennen) hilft auch keine Wiederholung
-    let needs_text = !pending && texts.is_none() && !content.is_empty();
+    // Ganz ohne Text hilft auch keine Wiederholung; ohne Texterkennung ginge der vorhandene verloren
+    let needs_text = st.config.ocr_enabled && !pending && texts.is_none() && !content.is_empty();
     Ok(Json(SplitSuggestion { version: doc.version, pending, needs_text, pages }))
 }
 
@@ -183,6 +184,135 @@ async fn run(
     rights.summaries(&st.pool, &ids).await
 }
 
+/// Laufende Suche im Bestand: gelesen, insgesamt, abbrechen
+static SCAN: Mutex<Option<(i64, i64, bool)>> = Mutex::new(None);
+
+/// Mehrseitige PDFs mit Text, neueste zuerst
+const SCANNED: &str = "FROM active_documents WHERE lower(extension) = 'pdf' AND page_count > 1 AND extract_status = 'done' \
+     AND IFNULL(content, '') <> ''";
+
+#[derive(Deserialize)]
+pub struct ScanParams {
+    /// Nur fragen, ob eine Suche läuft, ohne den Bestand auszuwerten
+    #[serde(default, deserialize_with = "crate::util::de_flag")]
+    status: bool,
+}
+
+pub async fn scan(State(st): State<AppState>, Query(p): Query<ScanParams>) -> AppResult<Json<SplitScan>> {
+    if let Some((done, total, _)) = *SCAN.lock().unwrap() {
+        return Ok(Json(SplitScan { running: true, done, total, ..Default::default() }));
+    }
+    if p.status {
+        return Ok(Json(SplitScan::default()));
+    }
+    let rejected: HashSet<i64> =
+        sqlx::query_scalar("SELECT document_id FROM suggestion_split_rejects").fetch_all(&st.pool).await?.into_iter().collect();
+    let ids: Vec<i64> = sqlx::query_scalar(&format!("SELECT id {SCANNED} ORDER BY id DESC")).fetch_all(&st.pool).await?;
+    let mut out = SplitScan { checked: ids.len() as i64, ..Default::default() };
+    for id in ids {
+        // Einzeln, damit nicht alle Texte zugleich im Speicher liegen
+        let row: Option<(String, i64, String)> =
+            sqlx::query_as(&format!("SELECT title, page_count, content {SCANNED} AND id = ?")).bind(id).fetch_optional(&st.pool).await?;
+        let Some((title, pages, text)) = row else { continue };
+        let Some(texts) = extract::split_pages(&text, pages) else {
+            out.unread += 1;
+            continue;
+        };
+        let split_into = crate::split::starts(&texts).iter().flatten().count();
+        if split_into > 1 && !rejected.contains(&id) {
+            out.documents.push(SplitScanDocument { id, title, pages, split_into });
+        }
+    }
+    Ok(Json(out))
+}
+
+/// Ältere PDFs, deren Text sich den Seiten nicht zuordnen lässt, im Hintergrund neu lesen
+pub async fn start_scan(State(st): State<AppState>) -> AppResult<StatusCode> {
+    {
+        let mut scan = SCAN.lock().unwrap();
+        if scan.is_some() {
+            return Ok(StatusCode::ACCEPTED);
+        }
+        *scan = Some((0, 0, false));
+    }
+    tokio::spawn(async move {
+        // Auch nach einem Absturz des Auftrags wieder freigeben
+        struct Done;
+        impl Drop for Done {
+            fn drop(&mut self) {
+                *SCAN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+        }
+        let _done = Done;
+        if let Err(e) = reread(&st).await {
+            tracing::warn!("Bestand nach Stapeln durchsuchen: {e:#}");
+        }
+    });
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Bereits Gelesenes bleibt erhalten; eine neue Suche macht dort weiter
+pub async fn stop_scan() -> StatusCode {
+    if let Some(s) = SCAN.lock().unwrap().as_mut() {
+        s.2 = true;
+    }
+    StatusCode::NO_CONTENT
+}
+
+async fn reread(st: &AppState) -> anyhow::Result<()> {
+    // Seitengrenzen gleich in der Datenbank zählen
+    let ids: Vec<i64> = sqlx::query_scalar(&format!(
+        "SELECT id {SCANNED} AND length(content) - length(replace(content, char(12), '')) + 1 <> page_count ORDER BY id DESC"
+    ))
+    .fetch_all(&st.pool)
+    .await?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let task = crate::tasks::start("document", "Ältere PDFs neu lesen", "", None);
+    let opts = extract::ExtractOptions::new(st);
+    for (i, id) in ids.iter().enumerate() {
+        if let Some(s) = SCAN.lock().unwrap().as_mut() {
+            if s.2 {
+                break;
+            }
+            *s = (i as i64, ids.len() as i64, false);
+        }
+        task.phase(format!("{} von {}", i + 1, ids.len()));
+        tokio::select! {
+            _ = st.restart.cancelled() => break,
+            r = reread_doc(st, *id, &opts) => if let Err(e) = r {
+                tracing::warn!("Dokument {id} nicht neu gelesen: {e:#}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Ersetzt nur den Text, und nur durch mindestens gleichwertigen. Das Dokument bleibt währenddessen auffindbar.
+async fn reread_doc(st: &AppState, id: i64, opts: &extract::ExtractOptions) -> anyhow::Result<()> {
+    let row: Option<(String, i64, String)> =
+        sqlx::query_as(&format!("SELECT sha256, page_count, content {SCANNED} AND id = ?")).bind(id).fetch_optional(&st.pool).await?;
+    let Some((sha, pages, old)) = row else { return Ok(()) };
+    let new = extract::extract(&st.storage.file_path(&sha), "pdf", opts).await?.text;
+    let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+    if extract::split_pages(&new, pages).is_none() || letters(&new) * 10 < letters(&old) * 9 {
+        anyhow::bail!("neuer Text ist unvollständig, der bisherige bleibt");
+    }
+    // Inzwischen neue Version oder in Verarbeitung: nichts überschreiben
+    let n = sqlx::query("UPDATE documents SET content = ? WHERE id = ? AND sha256 = ? AND extract_status = 'done'")
+        .bind(new)
+        .bind(id)
+        .bind(sha)
+        .execute(&st.pool)
+        .await?
+        .rows_affected();
+    if n > 0 {
+        st.reindex(&[id]).await?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use axum::http::StatusCode;
@@ -256,6 +386,29 @@ mod tests {
         assert_eq!(v["pages"][0]["title"], "Stadtwerke GmbH – Abrechnung Strom");
         assert_eq!(v["pages"][3]["date"], "2026-02-01");
 
+        // Suche im Bestand: älteren Text neu lesen, aber nie durch schlechteren ersetzen
+        let scan = "/api/admin/split-scan";
+        let store = |text: String| sqlx::query("UPDATE documents SET content = ? WHERE id = ?").bind(text).bind(id).execute(&st.pool);
+        let text: String = sqlx::query_scalar("SELECT content FROM documents WHERE id = ?").bind(id).fetch_one(&st.pool).await.unwrap();
+        for (old, unread, found) in [(text.replace('\u{c}', ""), 0, 1), ("Viel mehr alter Text ".repeat(100), 1, 0)] {
+            store(old.clone()).await.unwrap();
+            assert_eq!(call(&app, "GET", scan, &main, json!(null)).await.1["unread"], 1);
+            assert_eq!(call(&app, "POST", scan, &main, json!(null)).await.0, StatusCode::ACCEPTED);
+            let mut v = json!(null);
+            for _ in 0..200 {
+                v = call(&app, "GET", scan, &main, json!(null)).await.1;
+                if v["running"] == false {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            assert_eq!((&v["checked"], &v["unread"]), (&json!(1), &json!(unread)), "{v}");
+            assert_eq!(v["documents"].as_array().unwrap().len(), found);
+            let now: String = sqlx::query_scalar("SELECT content FROM documents WHERE id = ?").bind(id).fetch_one(&st.pool).await.unwrap();
+            assert_eq!(now, if found == 1 { text.clone() } else { old });
+        }
+        store(text).await.unwrap();
+
         // Hinweis, abgelehnt kommt er nicht wieder
         let ask = json!({ "ids": [id] });
         assert_eq!(call(&app, "POST", "/api/suggestions", &main, ask.clone()).await.1[0]["split_into"], 2);
@@ -267,6 +420,7 @@ mod tests {
         let user = json!({ "name": "Anna", "password": "geheim-anna", "scope": { "collections": [{ "id": coll["id"], "write": false }] } });
         assert!(call(&app, "POST", "/api/users", &main, user).await.0.is_success());
         let anna = login(&app, "Anna", "geheim-anna").await.unwrap();
+        assert_eq!(call(&app, "POST", scan, &anna, json!(null)).await.0, StatusCode::FORBIDDEN);
         let good = json!({ "version": 1, "trash_original": true, "parts": [
             { "pages": [1, 2], "title": "Strom", "date": "2026-03-12" },
             { "pages": [4], "title": "" },

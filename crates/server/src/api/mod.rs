@@ -83,6 +83,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/admin/reprocess-failed", post(reprocess_failed))
         .route("/api/admin/check-suggestions", post(suggestions::check))
         .route("/api/admin/scan-suggestions", post(suggestions::scan))
+        .route("/api/admin/split-scan", get(split::scan).post(split::start_scan).delete(split::stop_scan))
         .route("/api/admin/backup", get(backup::backup))
         .route("/api/admin/restore", post(backup::restore).layer(DefaultBodyLimit::disable()))
         .route("/api/admin/backup-link", post(auth::backup_link))

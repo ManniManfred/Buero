@@ -7,7 +7,7 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::{DocumentSummary, SplitPage, SplitPart, SplitRequest, SplitSuggestion};
+use shared::{DocumentSummary, SplitPage, SplitPart, SplitRequest, SplitScan, SplitSuggestion, SuggestionReject};
 
 use crate::icons::Icon;
 use crate::state::ctx;
@@ -299,6 +299,125 @@ pub fn SplitDialog(id: i64) -> impl IntoView {
             <div class="split-large" title="Schließen" on:click=move |_| large.set(None)>
                 <img src=image(i, "&large=1") alt=format!("Seite {}", i + 1) />
             </div>
+        })}
+    }
+}
+
+/// Einstellungen → Wartung: Stapel im ganzen Bestand suchen, auch in älteren Dokumenten
+#[component]
+pub fn ScanSection() -> impl IntoView {
+    const URL: &str = "/api/admin/split-scan";
+    let c = ctx();
+    let state = RwSignal::new(None::<SplitScan>);
+    let busy = RwSignal::new(false);
+    let stopping = RwSignal::new(false);
+    // Bis zum Ergebnis nachfragen
+    let poll = move || async move {
+        loop {
+            match c.api.get::<SplitScan>(URL).await {
+                Ok(s) => {
+                    let running = s.running;
+                    // Einstellungen geschlossen: Der Server liest allein weiter
+                    if state.try_set(Some(s)).is_some() {
+                        return;
+                    }
+                    let _ = busy.try_set(running);
+                    if !running {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    if busy.try_set(false).is_none() {
+                        c.notify(e, true);
+                    }
+                    return;
+                }
+            }
+            crate::components::settings::sleep_ms(2000).await;
+        }
+    };
+    // Läuft noch eine von vorhin?
+    spawn_local(async move {
+        if c.api.get::<SplitScan>(&format!("{URL}?status=1")).await.is_ok_and(|s| s.running) {
+            poll().await;
+        }
+    });
+    // Nach dem Trennen eines Funds neu laden
+    Effect::new(move |prev: Option<u32>| {
+        let n = c.refresh.get();
+        if prev.is_some_and(|p| p != n) && !busy.get_untracked() && state.with_untracked(Option::is_some) {
+            spawn_local(poll());
+        }
+        n
+    });
+    let run = move |_| {
+        busy.set(true);
+        stopping.set(false);
+        state.set(None);
+        spawn_local(async move {
+            match c.api.send_empty::<()>("POST", URL, None).await {
+                Ok(()) => poll().await,
+                Err(e) => {
+                    c.notify(e, true);
+                    let _ = busy.try_set(false);
+                }
+            }
+        });
+    };
+    let stop = move |_| {
+        stopping.set(true);
+        spawn_local(async move {
+            if let Err(e) = c.api.send_empty::<()>("DELETE", URL, None).await {
+                c.notify(e, true);
+            }
+        });
+    };
+    let reject = move |id: i64| {
+        spawn_local(async move {
+            let body = SuggestionReject { split: true, ..Default::default() };
+            match c.api.send_empty("POST", &format!("/api/documents/{id}/suggestion/reject"), Some(&body)).await {
+                Ok(()) => {
+                    state.try_update(|s| if let Some(s) = s { s.documents.retain(|d| d.id != id) });
+                }
+                Err(e) => c.notify(e, true),
+            }
+        });
+    };
+    view! {
+        <h3>"Gescannte Stapel finden"</h3>
+        <p class="muted small">
+            "Sucht in allen mehrseitigen PDFs nach mehreren am Stück gescannten Schreiben. Ältere liest Büro dafür einmal neu ein; das kann \
+             bei vielen Scans dauern und läuft weiter, wenn du die Einstellungen schließt. Getrennt wird nichts von selbst."
+        </p>
+        <div class="button-row">
+            <button disabled=move || busy.get() on:click=run>{move || if busy.get() { "Durchsuche …" } else { "Stapel suchen" }}</button>
+            {move || busy.get().then(|| view! {
+                <button disabled=move || stopping.get() on:click=stop>{move || if stopping.get() { "Wird beendet …" } else { "Abbrechen" }}</button>
+            })}
+        </div>
+        {move || state.get().map(|s| {
+            if s.running {
+                return (s.total > 0).then(|| view! { <p class="small">{format!("{} von {} älteren PDFs neu gelesen", s.done, s.total)}</p> }).into_any();
+            }
+            let found = if s.documents.is_empty() { "keine Stapel gefunden".to_string() } else { format!("{} gefunden", count(s.documents.len(), "Stapel", "Stapel")) };
+            view! {
+                <p class="small">
+                    {format!("{} durchsucht, {found}.", count(s.checked as usize, "mehrseitige PDF", "mehrseitige PDFs"))}
+                    {(s.unread > 0).then(|| format!(" Bei {} fehlt noch der Text je Seite, sie sind nicht beurteilt.", s.unread))}
+                </p>
+                {s.documents.into_iter().map(|d| {
+                    let id = d.id;
+                    view! {
+                        <div class="suggestion">
+                            <button class="small" title="Vorschlag zum Trennen ansehen und anpassen" on:click=move |_| c.split_doc.set(Some(id))>
+                                <Icon name="scissors" class="sm" /><span class="ellipsis">{d.title}</span>
+                            </button>
+                            <button class="icon" title="Kein Stapel, nicht mehr vorschlagen" on:click=move |_| reject(id)><Icon name="x" class="sm" /></button>
+                            <span class="muted small">{format!("{} Seiten, vermutlich {} Dokumente", d.pages, d.split_into)}</span>
+                        </div>
+                    }
+                }).collect_view()}
+            }.into_any()
         })}
     }
 }

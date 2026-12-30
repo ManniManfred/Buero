@@ -70,6 +70,7 @@ const ENTRIES: &[Entry] = &[
     e(Pane::Maintenance, "Suchindex neu aufbauen", "Suche reparieren Reindex"),
     e(Pane::Maintenance, "Fehlgeschlagene erneut verarbeiten", "OCR Texterkennung Fehler wiederholen Dokumente"),
     e(Pane::Maintenance, "Vorschläge zum Einsortieren", "automatisch einordnen Eingang Sammlung Trefferquote prüfen ähnliche Dokumente"),
+    e(Pane::Maintenance, "Gescannte Stapel finden", "trennen aufteilen mehrere Schreiben Dokumente Scan PDF Bestand durchsuchen"),
     e(Pane::Maintenance, "Verträge und Personen zuordnen", "Bestand durchsuchen automatisch Vorschläge Vertragsnummer Name alle Dokumente"),
     e(Pane::Search, "Suche – Tipps", "Hilfe Suchbegriffe Phrase ausschließen OR title tags filename content Tippfehler"),
     e(Pane::About, "Über Büro", "Version Lizenz AGPL Quellcode Copyright Drittanbieter GitHub"),
