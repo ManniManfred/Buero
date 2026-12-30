@@ -145,6 +145,7 @@ pub(crate) async fn test_state() -> (AppState, tokio::sync::mpsc::UnboundedRecei
     let mut config = crate::config::Config::from_env();
     config.data_dir = dir.clone();
     config.ocr_enabled = false;
+    config.scan_tag = Some("Scan".into());
     let pool = crate::db::connect(&dir).await.unwrap();
     let storage = crate::storage::Storage::new(&dir).await.unwrap();
     let (search, _) = crate::search::SearchIndex::open(&dir.join("index")).unwrap();

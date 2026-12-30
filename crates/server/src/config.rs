@@ -11,6 +11,8 @@ pub struct Config {
     pub password: Option<String>,
     pub ocr_enabled: bool,
     pub ocr_lang: String,
+    /// Tag für PDFs, deren Text per OCR erkannt wurde; `None` = aus
+    pub scan_tag: Option<String>,
     pub max_upload_bytes: usize,
     /// Höchstgröße einer Datei beim Hochladen über einen Freigabelink
     pub share_max_upload_bytes: usize,
@@ -68,6 +70,11 @@ impl Config {
             password: env("BUERO_PASSWORD"),
             ocr_enabled: env("BUERO_OCR").map(|v| v != "0" && v != "false").unwrap_or(true),
             ocr_lang: env("BUERO_OCR_LANG").unwrap_or_else(|| "deu+eng".into()),
+            scan_tag: match env("BUERO_SCAN_TAG") {
+                Some(t) if matches!(t.trim(), "0" | "off" | "false") => None,
+                Some(t) => Some(t.trim().to_string()),
+                None => Some("Scan".into()),
+            },
             max_upload_bytes: env("BUERO_MAX_UPLOAD_MB")
                 .and_then(|v| v.parse::<usize>().ok())
                 .unwrap_or(1024)

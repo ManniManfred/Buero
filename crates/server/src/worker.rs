@@ -78,13 +78,13 @@ async fn process(state: &AppState, id: i64) -> anyhow::Result<()> {
     };
     let task = crate::tasks::start("document", &doc.title, first, Some(id));
     let path = state.storage.file_path(&doc.sha256);
-    let (text, pages, err, has_thumb) = if let Some(r) = reuse(state, &doc).await? {
+    let (text, pages, err, has_thumb, scan) = if let Some(r) = reuse(state, &doc).await? {
         r
     } else {
         let opts = ExtractOptions::new(state);
-        let (text, pages, err) = match extract::extract(&path, &doc.extension, &opts).await {
-            Ok(e) => (e.text, e.page_count, None),
-            Err(e) => (String::new(), None, Some(format!("{e:#}"))),
+        let (text, pages, err, scan) = match extract::extract(&path, &doc.extension, &opts).await {
+            Ok(e) => (e.text, e.page_count, None, e.scan),
+            Err(e) => (String::new(), None, Some(format!("{e:#}")), false),
         };
 
         task.phase("Vorschaubild");
@@ -114,7 +114,7 @@ async fn process(state: &AppState, id: i64) -> anyhow::Result<()> {
                 }
             }
         }
-        (text, pages, err, has_thumb)
+        (text, pages, err, has_thumb, scan)
     };
 
     // Datei könnte während der Verarbeitung ersetzt worden sein (neue Version)
@@ -126,6 +126,12 @@ async fn process(state: &AppState, id: i64) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // Vor dem Status: Die Oberfläche lädt nur bis „done“ nach
+    if scan {
+        if let Err(e) = tag_scan(state, id).await {
+            tracing::warn!("Scan {id} ohne Tag: {e:#}");
+        }
+    }
     sqlx::query(
         "UPDATE documents SET content = ?, page_count = ?, has_thumbnail = ?, extract_status = ?, extract_error = ? WHERE id = ?",
     )
@@ -160,13 +166,28 @@ async fn process(state: &AppState, id: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Versieht eine gescannte PDF mit dem Tag aus `BUERO_SCAN_TAG`
+async fn tag_scan(state: &AppState, id: i64) -> anyhow::Result<()> {
+    let Some(name) = &state.config.scan_tag else { return Ok(()) };
+    let before = crate::history::take(&state.pool, crate::history::Kind::Document, &[id]).await;
+    sqlx::query("INSERT OR IGNORE INTO tags (name) VALUES (?)").bind(name).execute(&state.pool).await?;
+    sqlx::query("INSERT OR IGNORE INTO document_tags (document_id, tag_id) SELECT ?, id FROM tags WHERE name = ? COLLATE NOCASE")
+        .bind(id)
+        .bind(name)
+        .execute(&state.pool)
+        .await?;
+    before.record(&state.pool).await;
+    Ok(())
+}
+
 /// Gibt es schon ein fertig verarbeitetes Dokument mit gleichem Inhalt und
 /// gleicher Dateiendung, werden dessen Text, Seitenzahl und Vorschaubild
-/// übernommen statt alles (womöglich per OCR) neu zu berechnen.
+/// übernommen statt alles (womöglich per OCR) neu zu berechnen. Zuletzt: Trägt es
+/// den Scan-Tag?
 async fn reuse(
     state: &AppState,
     doc: &crate::db::DocRow,
-) -> anyhow::Result<Option<(String, Option<i64>, Option<String>, bool)>> {
+) -> anyhow::Result<Option<(String, Option<i64>, Option<String>, bool, bool)>> {
     let other: Option<(i64, Option<String>, Option<i64>, bool)> = sqlx::query_as(
         "SELECT id, content, page_count, has_thumbnail FROM documents \
          WHERE sha256 = ? AND id <> ? AND extract_status = 'done' AND lower(extension) = lower(?) \
@@ -186,7 +207,14 @@ async fn reuse(
     let has_thumb = src_thumb
         && tokio::fs::copy(state.storage.thumb_path(src), state.storage.thumb_path(doc.id)).await.is_ok();
     tracing::info!("Dokument {}: Text und Vorschau von Dokument {src} übernommen (gleicher Inhalt)", doc.id);
-    Ok(Some((text.unwrap_or_default(), pages, None, has_thumb)))
+    let scan: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM document_tags dt JOIN tags t ON t.id = dt.tag_id WHERE dt.document_id = ? AND t.name = ? COLLATE NOCASE)",
+    )
+    .bind(src)
+    .bind(&state.config.scan_tag)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Some((text.unwrap_or_default(), pages, None, has_thumb, scan)))
 }
 
 /// Scan mit automatischem Namen: Titel und Datum aus dem Inhalt. Der Titel
@@ -300,11 +328,21 @@ mod tests {
         let src = insert(&st, "abc", "pdf", "done", "Erkannter\n\u{c}\n\u{c}Text").await;
         let new = insert(&st, "abc", "PDF", "pending", "").await;
         let doc = crate::db::get_doc(&st.pool, new).await.unwrap().unwrap();
-        let (text, pages, err, thumb) = reuse(&st, &doc).await.unwrap().expect("übernommen");
+        let (text, pages, err, thumb, scan) = reuse(&st, &doc).await.unwrap().expect("übernommen");
         assert_eq!(text, "Erkannter\n\u{c}\n\u{c}Text");
         assert_eq!(pages, Some(3));
         assert!(err.is_none());
-        assert!(!thumb);
+        assert!(!thumb && !scan);
+
+        // Scan-Tag der Quelle gilt auch hier, ein vorhandener Tag wird verwendet
+        sqlx::query("INSERT INTO tags (name) VALUES ('scan')").execute(&st.pool).await.unwrap();
+        tag_scan(&st, src).await.unwrap();
+        assert!(reuse(&st, &doc).await.unwrap().unwrap().4);
+        let tags: Vec<(i64, String)> = sqlx::query_as("SELECT dt.document_id, t.name FROM tags t LEFT JOIN document_tags dt ON dt.tag_id = t.id")
+            .fetch_all(&st.pool)
+            .await
+            .unwrap();
+        assert_eq!(tags, [(src, "scan".to_string())]);
 
         // andere Endung, anderer Inhalt oder Quelle nicht fertig: nichts übernehmen
         let other_ext = insert(&st, "abc", "txt", "pending", "").await;

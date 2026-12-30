@@ -210,6 +210,12 @@ async fn voters(st: &AppState, weights: &HashMap<i64, f32>) -> sqlx::Result<Vec<
     let ids: Vec<i64> = weights.keys().copied().collect();
     let mut colls = db::memberships(&st.pool, "document_collections", "collection_id", &ids).await?;
     let mut tags = db::memberships(&st.pool, "document_tags", "tag_id", &ids).await?;
+    // Sagt nichts über den Inhalt: Ähnliches muss nicht gescannt sein
+    let scan: Option<i64> = sqlx::query_scalar("SELECT id FROM tags WHERE name = ? COLLATE NOCASE")
+        .bind(&st.config.scan_tag)
+        .fetch_optional(&st.pool)
+        .await?;
+    tags.values_mut().for_each(|t| t.retain(|t| Some(*t) != scan));
     let mut persons = db::memberships(&st.pool, "document_persons", "person_id", &ids).await?;
     Ok(docs(st, &ids)
         .await?

@@ -81,7 +81,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   bleibt, falls der neue schlechter ist.
 - **Texterkennung** im Hintergrund:
   - PDF mit Textebene (`pdftotext`), gescannte PDFs und Bilder per **OCR**
-    (Tesseract, Deutsch + Englisch)
+    (Tesseract, Deutsch + Englisch). PDFs ohne Textebene, deren Text so erkannt wurde, bekommen
+    den Tag **„Scan“** (anderer Name oder aus: `BUERO_SCAN_TAG`)
   - Word (`.docx`), PowerPoint (`.pptx`), OpenDocument (`.odt`, `.odp`)
   - Excel / Tabellen (`.xlsx`, `.xls`, `.ods`)
   - MuseScore (`.mscz`, `.mscx`): Titel, Komponist und weitere Angaben, Texte in
@@ -597,6 +598,7 @@ Minuten und ca. 2–4 GB RAM).
 | `PORT` / `BUERO_BIND` | `80` / `0.0.0.0:$PORT` | Adresse des HTTP-Servers |
 | `BUERO_OCR` | `true` | Texterkennung für Scans/Bilder an/aus |
 | `BUERO_OCR_LANG` | `deu+eng` | Tesseract-Sprachen |
+| `BUERO_SCAN_TAG` | `Scan` | Tag für PDFs, deren Text per OCR erkannt wurde; `off` = keinen vergeben |
 | `BUERO_MAX_UPLOAD_MB` | `1024` | Maximale Dateigröße |
 | `BUERO_SHARE_MAX_UPLOAD_MB` | `100` | Maximale Dateigröße beim Hochladen über einen Freigabelink |
 | `BUERO_SHARE_UPLOADS_PER_HOUR` | `50` | Höchstens so viele Dateien pro Stunde und Freigabelink |

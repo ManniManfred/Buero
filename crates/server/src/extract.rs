@@ -24,6 +24,8 @@ pub const MAX_TEXT: usize = 4 * 1024 * 1024;
 pub struct Extracted {
     pub text: String,
     pub page_count: Option<i64>,
+    /// PDF ohne brauchbare Textebene, Text per OCR erkannt
+    pub scan: bool,
 }
 
 pub struct ExtractOptions {
@@ -76,9 +78,9 @@ pub async fn extract(path: &Path, ext: &str, opts: &ExtractOptions) -> Result<Ex
         "pdf" => extract_pdf(path, opts).await?,
         "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "gif" | "webp" => {
             if opts.ocr {
-                Extracted { text: ocr_image(path, &opts.ocr_lang).await?, page_count: Some(1) }
+                Extracted { text: ocr_image(path, &opts.ocr_lang).await?, page_count: Some(1), scan: false }
             } else {
-                Extracted { text: String::new(), page_count: Some(1) }
+                Extracted { text: String::new(), page_count: Some(1), scan: false }
             }
         }
         "docx" | "docm" | "dotx" => blocking_zip(path, |z| zip_xml(z, &["word/document.xml"], "word/")).await?,
@@ -106,20 +108,20 @@ pub async fn extract(path: &Path, ext: &str, opts: &ExtractOptions) -> Result<Ex
                 crate::musescore::text(&xml)
             })
             .await??;
-            Extracted { text, page_count: None }
+            Extracted { text, page_count: None, scan: false }
         }
-        "html" | "htm" => Extracted { text: strip_html(&read_text(path).await?), page_count: None },
-        "rtf" => Extracted { text: strip_rtf(&read_text(path).await?), page_count: None },
+        "html" | "htm" => Extracted { text: strip_html(&read_text(path).await?), page_count: None, scan: false },
+        "rtf" => Extracted { text: strip_rtf(&read_text(path).await?), page_count: None, scan: false },
         "eml" => {
             let raw = tokio::fs::read(path).await?;
             let text = crate::email::parse(&raw).map(|p| crate::email::text(&p)).unwrap_or_default();
-            Extracted { text, page_count: None }
+            Extracted { text, page_count: None, scan: false }
         }
         _ => {
             if is_probably_text(path).await {
-                Extracted { text: read_text(path).await?, page_count: None }
+                Extracted { text: read_text(path).await?, page_count: None, scan: false }
             } else {
-                Extracted { text: String::new(), page_count: None }
+                Extracted { text: String::new(), page_count: None, scan: false }
             }
         }
     };
@@ -239,13 +241,13 @@ async fn extract_pdf(path: &Path, opts: &ExtractOptions) -> Result<Extracted> {
     if opts.ocr && per_page < 30 {
         match ocr_pdf(path, opts, pages).await {
             Ok(ocr) if ocr.trim().len() > text.trim().len() => {
-                return Ok(Extracted { text: ocr, page_count: pages });
+                return Ok(Extracted { text: ocr, page_count: pages, scan: true });
             }
             Ok(_) => {}
             Err(e) => tracing::warn!("OCR fehlgeschlagen für {}: {e:#}", path.display()),
         }
     }
-    Ok(Extracted { text, page_count: pages })
+    Ok(Extracted { text, page_count: pages, scan: false })
 }
 
 /// Text aller Seiten, hinter jeder ein [`PAGE_BREAK`]; `count`: Seitenzahl der PDF
@@ -348,7 +350,7 @@ where
         let file = std::io::BufReader::new(std::fs::File::open(&p)?);
         let mut z = zip::ZipArchive::new(file).context("Ungültige Datei (kein lesbares ZIP-Archiv)")?;
         check_zip(&mut z)?;
-        Ok(Extracted { text: f(&mut z)?, page_count: None })
+        Ok(Extracted { text: f(&mut z)?, page_count: None, scan: false })
     })
     .await?
 }
@@ -492,7 +494,7 @@ fn spreadsheet(path: &Path) -> Result<Extracted> {
         }
         text.push('\n');
     }
-    Ok(Extracted { text, page_count: Some(sheets.len() as i64) })
+    Ok(Extracted { text, page_count: Some(sheets.len() as i64), scan: false })
 }
 
 pub fn strip_html(html: &str) -> String {
