@@ -131,6 +131,17 @@ pub struct DocumentDetail {
     pub versions: Vec<VersionInfo>,
 }
 
+/// Gescannte PDF durchsuchbar machen (`GET`/`POST /api/documents/{id}/searchable`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SearchableStatus {
+    /// Die PDF hat keine Textebene und ließe sich umwandeln
+    pub available: bool,
+    pub running: bool,
+    /// Warum der letzte Durchgang gescheitert ist
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ListResponse {
     pub total: u64,

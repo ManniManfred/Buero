@@ -361,6 +361,7 @@ fn DetailBody(
                 <button title="Mehrere am Stück gescannte Schreiben in einzelne Dokumente trennen"
                     on:click=move |_| c.split_doc.set(Some(id))><Icon name="scissors" />"Trennen"</button>
             })}
+            {(!ro && is_pdf && s.extract_status == "done").then(|| view! { <crate::components::searchable::SearchableButton id=id /> })}
             {
                 let o = crate::offline::offline();
                 o.supported.then(|| {

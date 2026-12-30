@@ -44,6 +44,7 @@ mod projects;
 mod push;
 mod shares;
 mod shelly;
+mod searchable;
 mod split;
 mod suggestions;
 mod sync;
@@ -149,6 +150,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/documents/{id}/split", get(split::suggest).post(split::split))
         .route("/api/documents/{id}/text", get(documents::text))
         .route("/api/documents/{id}/versions", post(documents::new_version))
+        .route("/api/documents/{id}/searchable", get(searchable::status).post(searchable::start))
         .route("/api/trash", get(trash::list))
         .route("/api/trash/restore", post(trash::restore))
         .route("/api/trash/delete", post(trash::purge))

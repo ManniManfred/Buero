@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{bail, Context, Result};
+use futures_util::{StreamExt, TryStreamExt};
 use quick_xml::events::Event;
 use tokio::process::Command;
 
@@ -351,6 +352,101 @@ pub async fn split_pdf(path: &Path, parts: &[Vec<u32>], dir: &Path) -> Result<Ve
         out.push(target);
     }
     Ok(out)
+}
+
+/// Fehlt der PDF eine Textebene? Auch bei wenig Text nicht noch einmal, wenn sie
+/// schon eine aus der Texterkennung hat (Tesseract, OCRmyPDF).
+pub async fn needs_text_layer(path: &Path) -> Result<bool> {
+    if !lacks_text(&pdf_text(path).await?, pdf_page_count(path).await) {
+        return Ok(false);
+    }
+    let fonts = run(Command::new("pdffonts").arg(path), T_INFO).await?;
+    Ok(!String::from_utf8_lossy(&fonts).contains("GlyphLessFont"))
+}
+
+/// Legt über die Seiten ohne Text eine unsichtbare Textebene aus der OCR; das Original
+/// darunter bleibt, wie es ist. Ergebnis liegt in `dir`, `progress` bekommt fertige und alle Seiten.
+pub async fn add_text_layer(path: &Path, opts: &ExtractOptions, dir: &Path, progress: impl Fn(usize, usize)) -> Result<PathBuf> {
+    let count = pdf_page_count(path).await.filter(|n| *n > 0).context("Die PDF lässt sich nicht lesen")?;
+    let text = pdf_text(path).await?;
+    let texts: Vec<&str> = text.split(PAGE_BREAK).collect();
+    let pages: Vec<i64> = (1..=count).filter(|p| texts.get(*p as usize - 1).is_none_or(|t| letters(t) < 30)).collect();
+    if pages.is_empty() {
+        bail!("Alle Seiten haben schon Text");
+    }
+
+    let layers = pages.clone().into_iter().map(|page| async move {
+        let (n, base) = (page.to_string(), dir.join(format!("s{page}")));
+        run(
+            Command::new("pdftoppm")
+                .args(["-cropbox", "-r", "300", "-gray", "-png", "-singlefile", "-f", &n, "-l", &n])
+                .arg(path)
+                .arg(&base),
+            T_OCR_PAGE,
+        )
+        .await?;
+        let image = base.with_extension("png");
+        run(
+            Command::new("tesseract")
+                .arg(&image)
+                .arg(&base)
+                .args(["-l", &opts.ocr_lang, "--dpi", "300", "-c", "textonly_pdf=1", "pdf"])
+                .env("OMP_THREAD_LIMIT", "1"),
+            T_OCR_PAGE,
+        )
+        .await?;
+        tokio::fs::remove_file(&image).await?;
+        Ok::<_, anyhow::Error>(base.with_extension("pdf"))
+    });
+    let mut layers = futures_util::stream::iter(layers).buffered(num_cpus::get().clamp(1, 4));
+    let mut files = Vec::with_capacity(pages.len());
+    while let Some(f) = layers.next().await {
+        files.push(f?);
+        progress(files.len(), pages.len());
+    }
+
+    let (layer, out) = (dir.join("text.pdf"), dir.join("fertig.pdf"));
+    run(Command::new("qpdf").args(["--warning-exit-0", "--empty", "--pages"]).args(&files).arg("--").arg(&layer), T_SPLIT).await?;
+    if letters(&pdf_text(&layer).await?) == 0 {
+        bail!("Es wurde kein Text erkannt");
+    }
+    let to = pages.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    run(
+        Command::new("qpdf")
+            .arg("--warning-exit-0")
+            .arg(path)
+            .arg("--overlay")
+            .arg(&layer)
+            .arg(format!("--to={to}"))
+            .arg("--from=1-z")
+            .arg("--")
+            .arg(&out),
+        T_SPLIT,
+    )
+    .await?;
+
+    if pdf_page_count(&out).await != Some(count) {
+        bail!("Das Ergebnis hat nicht alle Seiten");
+    }
+    // qpdf verschiebt z. B. beschnittene Seiten (CropBox): lieber abbrechen als das Original verändern
+    let checks = pages.clone().into_iter().map(|page| {
+        let out = &out;
+        async move {
+            let (a, b) = tokio::try_join!(render_page(path, page as u32, 800), render_page(out, page as u32, 800))?;
+            let same = tokio::task::spawn_blocking(move || same_image(&a, &b)).await??;
+            anyhow::ensure!(same, "Seite {page} sähe danach anders aus, das Dokument bleibt unverändert");
+            Ok(())
+        }
+    });
+    futures_util::stream::iter(checks).buffered(4).try_collect::<()>().await?;
+    Ok(out)
+}
+
+/// Gleich bis auf Rundungsfehler an Kanten: höchstens ein Tausendstel der Punkte weicht deutlich ab
+fn same_image(a: &[u8], b: &[u8]) -> Result<bool> {
+    let (a, b) = (image::load_from_memory(a)?.into_luma8(), image::load_from_memory(b)?.into_luma8());
+    let off = a.iter().zip(b.iter()).filter(|(x, y)| x.abs_diff(**y) > 64).count();
+    Ok(a.dimensions() == b.dimensions() && off * 1000 <= a.len())
 }
 
 type Zip = zip::ZipArchive<std::io::BufReader<std::fs::File>>;

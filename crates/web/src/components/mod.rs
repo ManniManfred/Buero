@@ -32,6 +32,7 @@ pub mod pull;
 pub mod results;
 pub mod scan;
 pub mod scan_store;
+pub mod searchable;
 pub mod settings;
 mod settings_search;
 pub mod share;

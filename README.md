@@ -89,6 +89,10 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   - MuseScore (`.mscz`, `.mscx`): Titel, Komponist und weitere Angaben, Texte in
     den Noten, Instrumente und Liedtext (Silben zu Wörtern zusammengesetzt)
   - Markdown, Text, CSV, HTML, RTF, JSON, …
+- **Durchsuchbar machen**: Bei gescannten PDFs legt der gleichnamige Knopf in der Detailansicht den erkannten Text
+  unsichtbar über den Scan. Danach lässt er sich auch außerhalb von Büro suchen, markieren und kopieren. Das Ergebnis ist
+  eine neue Version, der ursprüngliche Scan bleibt als vorige erhalten. Digital signierte PDFs lässt Büro unverändert,
+  ebenso solche, deren Seiten danach anders aussähen (z. B. nachträglich beschnittene).
 - **Suche** (Tantivy, typischerweise wenige Millisekunden):
   - Suche während der Eingabe (letztes Wort als Wortanfang)
   - Deutsche Wortstämme (`Rechnungen` findet `Rechnung`), Umlaute egal (`kundigung` = `Kündigung`, `kuendigung` = `Kündigung`)
@@ -1224,7 +1228,7 @@ rustup target add wasm32-unknown-unknown
 cargo install trunk --locked
 
 # Server (http://localhost:8080) – Text-/OCR-Werkzeuge optional:
-#   apt install poppler-utils tesseract-ocr tesseract-ocr-deu
+#   apt install poppler-utils qpdf tesseract-ocr tesseract-ocr-deu
 cargo run -p buero-server
 
 # Oberfläche mit Live-Reload (http://localhost:8081, API wird an :8080 weitergeleitet)
@@ -1356,7 +1360,7 @@ cargo install cargo-about --locked --features cli
 cargo about generate --offline about.hbs -o crates/web/licenses.html
 ```
 
-Das Docker-Image enthält zusätzlich `poppler-utils` (GPL) und Tesseract
-(Apache-2.0) aus den Debian-Paketen; sie werden als eigenständige Programme
+Das Docker-Image enthält zusätzlich `poppler-utils` (GPL), `qpdf` und Tesseract
+(beide Apache-2.0) aus den Debian-Paketen; sie werden als eigenständige Programme
 aufgerufen. Die Lizenzen der verwendeten Rust-Bibliotheken (überwiegend
 MIT/Apache-2.0) sind mit der AGPL vereinbar.
