@@ -325,8 +325,8 @@ fn error_text(code: u32) -> Option<&'static str> {
 }
 
 /// Leere Seite (z. B. unbedruckte Rückseite)? Nur für unkomprimierte
-/// 24/32-Bit-BMP; alles andere gilt als nicht leer. Zählt dunkle Punkte
-/// abseits der Ränder.
+/// 24/32-Bit-BMP; alles andere gilt als nicht leer. Entscheidet wie der Server,
+/// siehe [`shared::is_blank_page`].
 fn is_blank(bmp: &[u8]) -> bool {
     let u32_at = |o: usize| bmp.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     let i32_at = |o: usize| u32_at(o).map(|v| v as i32);
@@ -348,21 +348,25 @@ fn is_blank(bmp: &[u8]) -> bool {
     if bmp.len() < off as usize + stride * h {
         return false;
     }
-    // 5 % Rand weglassen (Schatten der Blattkanten), jeden 2. Punkt prüfen
-    let (mx, my) = (w / 20, h / 20);
-    let (mut dark, mut total) = (0usize, 0usize);
-    for y in (my..h - my).step_by(2) {
-        let row = off as usize + y * stride;
-        for x in (mx..w - mx).step_by(2) {
-            let p = row + x * px;
-            let lum = (bmp[p] as u32 * 114 + bmp[p + 1] as u32 * 587 + bmp[p + 2] as u32 * 299) / 1000;
-            if lum < 140 {
-                dark += 1;
+    // Wie auf dem Server auf höchstens 1000 Punkte verkleinern (Mittelwert je Feld)
+    let long = w.max(h);
+    let size = long.min(1000);
+    let (sw, sh) = ((w * size / long).max(1), (h * size / long).max(1));
+    let mut small = vec![0u8; sw * sh];
+    for (i, out) in small.iter_mut().enumerate() {
+        let (sx, sy) = (i % sw, i / sw);
+        let (mut sum, mut n) = (0u64, 0u64);
+        for y in sy * h / sh..(sy + 1) * h / sh {
+            let row = off as usize + y * stride;
+            for x in sx * w / sw..(sx + 1) * w / sw {
+                let p = &bmp[row + x * px..];
+                sum += p[0] as u64 * 722 + p[1] as u64 * 7152 + p[2] as u64 * 2126;
+                n += 10_000;
             }
-            total += 1;
         }
+        *out = (sum / n) as u8;
     }
-    total > 0 && dark * 1000 < total * 2
+    shared::is_blank_page(sw as u32, sh as u32, |x, y| small[y as usize * sw + x as usize])
 }
 
 #[cfg(test)]
@@ -397,6 +401,22 @@ mod tests {
         // Text: eine Zeile dunkler Punkte
         let text: Vec<_> = (10..90).flat_map(|x| [(x, 70), (x, 71), (x, 72)]).collect();
         assert!(!is_blank(&bmp(100, 140, &text)));
+        // Dünne Kulli-Schrift: helles Blau, wenige Striche auf einem großen Blatt
+        let (w, h) = (1240, 1754);
+        let mut pen = bmp(w, h, &[]);
+        let stride = (w * 3).div_ceil(4) * 4;
+        for line in 0..4 {
+            for x in 300..700 {
+                for y in 0..3 {
+                    let p = 54 + (300 + line * 100 + y) * stride + x * 3;
+                    pen[p..p + 3].copy_from_slice(&[210, 150, 150]);
+                }
+            }
+        }
+        assert!(!is_blank(&pen), "Kulli");
+        // Lochung am Rand zählt nicht
+        let hole: Vec<_> = (0..20).flat_map(|i| [(3 + i % 4, 50 + i / 4), (3 + i % 4, 90 + i / 4)]).collect();
+        assert!(is_blank(&bmp(100, 140, &hole)), "Lochung");
         // keine BMP: nie leer
         assert!(!is_blank(b"\x89PNG"));
     }

@@ -190,28 +190,9 @@ pub fn maybe_blank(text: &str) -> bool {
     text.chars().filter(|c| c.is_alphanumeric()).count() <= 10
 }
 
-/// Ist auf dem Bild einer Seite nichts zu sehen? Im Zweifel nein: Schwache Bleistiftschrift
-/// und Fotos zählen als Inhalt, Staub und leicht durchscheinende Vorderseiten nicht.
+/// Siehe [`shared::is_blank_page`]; das Bild ist höchstens 1000 Punkte hoch
 pub fn is_blank(img: &image::GrayImage) -> bool {
-    // Rand auslassen: Schatten vom Scannen, seitlich auch die Lochung
-    let (w, h) = img.dimensions();
-    let (mx, my) = (w * 8 / 100, h * 4 / 100);
-    let mut hist = [0u64; 256];
-    for y in my..h - my {
-        for x in mx..w - mx {
-            hist[img.get_pixel(x, y).0[0] as usize] += 1;
-        }
-    }
-    let total: u64 = hist.iter().sum();
-    // Papier: der mittlere Helligkeitswert, auch bei farbigem
-    let mut sum = 0;
-    let paper = hist.iter().position(|n| {
-        sum += n;
-        sum * 2 >= total
-    });
-    let Some(paper) = paper.filter(|p| total > 0 && *p >= 120) else { return false };
-    let differing = |by: usize| hist.iter().enumerate().filter(|(v, _)| v.abs_diff(paper) > by).map(|(_, n)| n).sum::<u64>();
-    differing(40) * 10_000 < total * 3 && differing(20) * 1000 < total * 3
+    shared::is_blank_page(img.width(), img.height(), |x, y| img.get_pixel(x, y).0[0])
 }
 
 #[cfg(test)]

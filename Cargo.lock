@@ -659,6 +659,7 @@ dependencies = [
  "buero-vfs",
  "serde",
  "serde_json",
+ "shared",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

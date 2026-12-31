@@ -20,6 +20,32 @@ pub const KINDS: &[(&str, &str)] = &[
     ("other", "Sonstige"),
 ];
 
+/// Ist auf dem Bild einer Seite nichts zu sehen? Im Zweifel nein: Schwache Bleistiftschrift
+/// und Fotos zählen als Inhalt, Staub und leicht durchscheinende Vorderseiten nicht.
+///
+/// `lum` liefert die Helligkeit eines Punkts. Das Bild muss auf etwa 1000 Punkte Höhe
+/// verkleinert sein, sonst zählt das Rauschen des Scanners mit.
+pub fn is_blank_page(w: u32, h: u32, lum: impl Fn(u32, u32) -> u8) -> bool {
+    // Rand auslassen: Schatten vom Scannen, seitlich auch die Lochung
+    let (mx, my) = (w * 8 / 100, h * 4 / 100);
+    let mut hist = [0u64; 256];
+    for y in my..h - my {
+        for x in mx..w - mx {
+            hist[lum(x, y) as usize] += 1;
+        }
+    }
+    let total: u64 = hist.iter().sum();
+    // Papier: der mittlere Helligkeitswert, auch bei farbigem
+    let mut sum = 0;
+    let paper = hist.iter().position(|n| {
+        sum += n;
+        sum * 2 >= total
+    });
+    let Some(paper) = paper.filter(|p| total > 0 && *p >= 120) else { return false };
+    let differing = |by: usize| hist.iter().enumerate().filter(|(v, _)| v.abs_diff(paper) > by).map(|(_, n)| n).sum::<u64>();
+    differing(40) * 10_000 < total * 3 && differing(20) * 1000 < total * 3
+}
+
 pub fn kind_for(extension: &str, mime: &str) -> &'static str {
     match extension.to_ascii_lowercase().as_str() {
         "pdf" => "pdf",
