@@ -3,11 +3,13 @@
 
 //! Scannen über die Windows-Bilderfassung (WIA).
 //!
-//! * Scanner mit Einzug (Dokumentenscanner): Büro holt alle Blätter in einem
-//!   Durchgang, bis der Einzug leer ist – auf Wunsch beidseitig, leere Seiten
-//!   fallen dann weg. Der Treiber des Brother ADS-1300 kehrt mitunter minutenlang
-//!   nicht zurück (beobachtet bei leerem Einzug), meldet dabei Papier und beachtet
-//!   kein Abbrechen. Büro wartet deshalb höchstens [`QUIET`] auf neue Daten.
+//! * Scanner mit Einzug (Dokumentenscanner): Büro holt Seite für Seite ab,
+//!   bis der Einzug leer ist – auf Wunsch beidseitig, leere Seiten fallen dann
+//!   weg. Bewusst nicht alles in einem Abruf: Beim Brother ADS-1300 zog der
+//!   Scanner dann einen größeren Stapel ein, der Treiber lieferte aber kein Bild.
+//!   Dieser Treiber kehrt außerdem mitunter minutenlang nicht zurück (beobachtet
+//!   bei leerem Einzug), meldet dabei Papier und beachtet kein Abbrechen. Büro
+//!   wartet deshalb höchstens [`QUIET`] auf neue Daten.
 //! * Flachbettscanner: der Scan-Dialog von Windows (Vorschau, Farbe,
 //!   Auflösung), eine Seite je Durchgang.
 //!
@@ -185,7 +187,7 @@ enum Event {
     Done(WiaResult<()>),
 }
 
-/// Einzug: alle Blätter in einem Durchgang. Der Treiber läuft in einem eigenen
+/// Einzug: alle Blätter nacheinander. Der Treiber läuft in einem eigenen
 /// Thread, damit er Büro nicht mit aufhält, wenn er hängt.
 unsafe fn feeder(id: String, duplex: bool, tmp_dir: &Path, on_page: &dyn Fn(&str)) -> WiaResult<Scanned> {
     let (tx, rx) = mpsc::channel();
@@ -240,12 +242,15 @@ fn collect(
     poll: &dyn Fn(u32) -> bool,
 ) -> WiaResult<Scanned> {
     const SILENT: &str = "Der Scanner liefert nichts mehr. Liegt Papier im Einzug? Bitte in zwei Minuten noch einmal versuchen oder den Scanner aus- und wieder einschalten.";
+    const CUT_OFF: &str = "Der Scanner hat mindestens eine Seite unvollständig geliefert.";
     const KEPT: &str = "Die Seiten bis dahin sind übernommen.";
     let mut out = Scanned::default();
     let mut last = Instant::now();
     // Seit wann und warum abgebrochen wird (`None`: vom Benutzer)
     let mut stopped: Option<(Instant, Option<WiaError>)> = None;
     let mut end = Ok(());
+    // Eine Seite kam ohne (vollständiges) Bild
+    let mut lost = false;
     loop {
         let seen = out.pages.len() as u32 + out.blank;
         if stopped.is_none() {
@@ -273,6 +278,10 @@ fn collect(
             Ok(Event::Image(data)) => {
                 last = Instant::now();
                 if stopped.is_some() {
+                    continue;
+                }
+                if is_cut_off(&data) {
+                    lost = true;
                     continue;
                 }
                 if drop_blank && is_blank(&data) {
@@ -309,7 +318,9 @@ fn collect(
             return Ok(out);
         }
         (Some((_, Some(e))), _) => e,
-        // So melden manche Treiber das Ende des Stapels
+        (None, Ok(())) if lost => plain(CUT_OFF),
+        (None, Err(e)) if lost && e.code == WIA_ERROR_PAPER_EMPTY => plain(CUT_OFF),
+        // So endet der Stapel üblicherweise
         (None, Err(e)) if e.code == WIA_ERROR_PAPER_EMPTY && (!out.pages.is_empty() || out.blank > 0) => return Ok(out),
         (None, Err(e)) => e,
         (None, Ok(())) => return Ok(out),
@@ -333,8 +344,8 @@ unsafe fn transfer(id: &str, duplex: bool, tx: &Sender<Event>, cancel: &Arc<Atom
     } else if write_prop(&item, DOCUMENT_HANDLING_SELECT, FRONT_ONLY).is_err() {
         let _ = write_prop(&item, DOCUMENT_HANDLING_SELECT, FEEDER);
     }
-    // 0: alle Seiten im Einzug
-    let all = write_prop(&item, PAGES, 0).is_ok();
+    // Je Abruf eine Seite (nicht 0 für alle, siehe oben)
+    let _ = write_prop(&item, PAGES, 1);
     // Farbe und Auflösung (die Absicht setzt die Auflösung zurück, daher zuerst)
     let _ = write_prop(&item, CURRENT_INTENT, INTENT_COLOR);
     let _ = write_prop(&item, HORIZONTAL_RESOLUTION, FEEDER_DPI);
@@ -352,8 +363,8 @@ unsafe fn transfer(id: &str, duplex: bool, tx: &Sender<Event>, cancel: &Arc<Atom
         if !cancel.load(Ordering::SeqCst) {
             i.finish()?;
         }
-        // Kann der Treiber nur einzelne Seiten, meldet er zuletzt einen leeren Einzug
-        if all || i.count == before || cancel.load(Ordering::SeqCst) {
+        // Üblich ist am Ende die Meldung „kein Papier“, siehe [`collect`]
+        if i.count == before || cancel.load(Ordering::SeqCst) {
             return Ok(());
         }
     }
@@ -543,6 +554,10 @@ unsafe fn invoke(obj: &IDispatch, name: &str, flags: DISPATCH_FLAGS, mut args: V
 fn error_text(code: u32) -> Option<&'static str> {
     Some(match code {
         0x8021_0015 => "Kein Scanner gefunden. Ist er eingeschaltet und angeschlossen?",
+        // Ohne Angabe von Gründen; der Brother ADS-1300 meldet auch die offene Abdeckung als E_FAIL
+        0x8021_0001 | 0x8000_4005 => {
+            "Der Scanner hat abgebrochen. Bitte Papier und Abdeckung prüfen. Hilft das nicht, den Scanner aus- und wieder einschalten."
+        }
         0x8021_0002 => "Papierstau im Scanner.",
         0x8021_0003 => "Kein Papier im Einzug.",
         0x8021_0004 => "Problem mit dem Papier im Scanner.",
@@ -557,30 +572,41 @@ fn error_text(code: u32) -> Option<&'static str> {
     })
 }
 
+/// Aufbau einer unkomprimierten 24/32-Bit-BMP
+struct Bmp {
+    /// Beginn der Bildpunkte
+    off: usize,
+    w: usize,
+    h: usize,
+    /// Bytes je Bildpunkt und je Zeile
+    px: usize,
+    stride: usize,
+}
+
+/// `None` bei allen anderen Formaten
+fn bmp_layout(bmp: &[u8]) -> Option<Bmp> {
+    let u32_at = |o: usize| bmp.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let i32_at = |o: usize| u32_at(o).map(|v| v as i32);
+    let bpp = bmp.get(28..30).map(|b| u16::from_le_bytes([b[0], b[1]]))?;
+    let (off, w, h) = (u32_at(10)? as usize, i32_at(18)?, i32_at(22)?);
+    if !bmp.starts_with(b"BM") || u32_at(30)? != 0 || !(bpp == 24 || bpp == 32) || w <= 0 || h == 0 {
+        return None;
+    }
+    let (w, h, px) = (w as usize, h.unsigned_abs() as usize, bpp as usize / 8);
+    Some(Bmp { off, w, h, px, stride: (w * px).div_ceil(4) * 4 })
+}
+
+/// Fehlen Bildpunkte? Bricht der Treiber des Brother ADS-1300 ab, liefert er
+/// nur den Kopf der Datei; als Seite sähe das leer aus.
+fn is_cut_off(bmp: &[u8]) -> bool {
+    bmp_layout(bmp).is_some_and(|b| bmp.len() < b.off + b.stride * b.h)
+}
+
 /// Leere Seite (z. B. unbedruckte Rückseite)? Nur für unkomprimierte
 /// 24/32-Bit-BMP; alles andere gilt als nicht leer. Entscheidet wie der Server,
 /// siehe [`shared::is_blank_page`].
 fn is_blank(bmp: &[u8]) -> bool {
-    let u32_at = |o: usize| bmp.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    let i32_at = |o: usize| u32_at(o).map(|v| v as i32);
-    let u16_at = |o: usize| bmp.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-    if bmp.get(0..2) != Some(b"BM") {
-        return false;
-    }
-    let (Some(off), Some(w), Some(h), Some(bpp), Some(comp)) =
-        (u32_at(10), i32_at(18), i32_at(22), u16_at(28), u32_at(30))
-    else {
-        return false;
-    };
-    if comp != 0 || !(bpp == 24 || bpp == 32) || w <= 0 || h == 0 {
-        return false;
-    }
-    let (w, h) = (w as usize, h.unsigned_abs() as usize);
-    let px = bpp as usize / 8;
-    let stride = (w * px).div_ceil(4) * 4;
-    if bmp.len() < off as usize + stride * h {
-        return false;
-    }
+    let Some(Bmp { off, w, h, px, stride }) = bmp_layout(bmp).filter(|_| !is_cut_off(bmp)) else { return false };
     // Wie auf dem Server auf höchstens 1000 Punkte verkleinern (Mittelwert je Feld)
     let long = w.max(h);
     let size = long.min(1000);
@@ -590,7 +616,7 @@ fn is_blank(bmp: &[u8]) -> bool {
         let (sx, sy) = (i % sw, i / sw);
         let (mut sum, mut n) = (0u64, 0u64);
         for y in sy * h / sh..(sy + 1) * h / sh {
-            let row = off as usize + y * stride;
+            let row = off + y * stride;
             for x in sx * w / sw..(sx + 1) * w / sw {
                 let p = &bmp[row + x * px..];
                 sum += p[0] as u64 * 722 + p[1] as u64 * 7152 + p[2] as u64 * 2126;
@@ -689,6 +715,20 @@ mod tests {
         assert_eq!(r.err().as_deref(), Some("Kein Papier im Einzug."));
     }
 
+    /// Beobachtet beim Brother ADS-1300: nur der Kopf der Datei, dann ein Fehler
+    #[test]
+    fn page_without_pixels() {
+        let head = || Event::Image(bmp(100, 140, &[])[..54].to_vec());
+        let r = run(vec![head(), Event::Done(Err(failed(0x8021_0001, String::new())))], false, None).0;
+        assert!(r.is_err_and(|e| e.contains("hat abgebrochen")));
+        assert!(run(vec![head(), Event::Done(Ok(()))], false, None).0.is_err_and(|e| e.contains("unvollständig")));
+        for end in [Ok(()), Err(failed(WIA_ERROR_PAPER_EMPTY, String::new()))] {
+            let r = run(vec![sheet(false), head(), Event::Done(end)], false, None).0.unwrap();
+            assert_eq!((r.pages.len(), r.blank), (1, 0));
+            assert!(r.warning.is_some_and(|w| w.contains("unvollständig") && w.contains("übernommen")));
+        }
+    }
+
     #[test]
     fn silent_scanner_is_given_up() {
         let (r, cancelled, took) = run(vec![], true, None);
@@ -707,14 +747,16 @@ mod tests {
     }
 
     /// Mit echtem Scanner und eingelegtem Papier: `cargo test -p buero-desktop real_feeder -- --ignored --nocapture`.
-    /// Mit `BUERO_SCAN_KEEP=<Ordner>` bleiben die Bilder zum Ansehen dort liegen.
+    /// Mit `BUERO_SCAN_KEEP=<Ordner>` bleiben die Bilder zum Ansehen dort liegen,
+    /// mit `BUERO_SCAN_SIMPLEX=1` wird nur einseitig gescannt.
     #[test]
     #[ignore = "braucht einen Scanner"]
     fn real_feeder() {
         let keep = std::env::var_os("BUERO_SCAN_KEEP").map(PathBuf::from);
         let dir = keep.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("buero-scan-real-{}", std::process::id())));
         let start = Instant::now();
-        let r = acquire(&dir, true, &|n| println!("Seite {n}"));
+        let duplex = std::env::var_os("BUERO_SCAN_SIMPLEX").is_none();
+        let r = acquire(&dir, duplex, &|n| println!("Seite {n}"));
         println!("{:?}, {:.1?}", r.map(|r| (r.pages.len(), r.blank, r.warning)), start.elapsed());
         if keep.is_none() {
             std::fs::remove_dir_all(&dir).unwrap();
