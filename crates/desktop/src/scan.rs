@@ -3,9 +3,11 @@
 
 //! Scannen über die Windows-Bilderfassung (WIA).
 //!
-//! * Scanner mit Einzug (Dokumentenscanner): Büro holt Blatt für Blatt ab,
-//!   bis der Einzug leer ist – auf Wunsch beidseitig, leere Rückseiten fallen
-//!   dann weg. Fortschritt und Abbrechen zeigt Windows an.
+//! * Scanner mit Einzug (Dokumentenscanner): Büro holt alle Blätter in einem
+//!   Durchgang, bis der Einzug leer ist – auf Wunsch beidseitig, leere Seiten
+//!   fallen dann weg. Der Treiber des Brother ADS-1300 kehrt mitunter minutenlang
+//!   nicht zurück (beobachtet bei leerem Einzug), meldet dabei Papier und beachtet
+//!   kein Abbrechen. Büro wartet deshalb höchstens [`QUIET`] auf neue Daten.
 //! * Flachbettscanner: der Scan-Dialog von Windows (Vorschau, Farbe,
 //!   Auflösung), eine Seite je Durchgang.
 //!
@@ -17,15 +19,26 @@
 //! Scan-Ansicht der Oberfläche, die Texterkennung danach der Server.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use windows::core::{BSTR, GUID, PCWSTR};
+use windows::core::{implement, Interface, BSTR, GUID, HSTRING, PCWSTR};
+use windows::Win32::Devices::ImageAcquisition::{
+    IWiaDevMgr2, IWiaItem2, IWiaPropertyStorage, IWiaTransfer, IWiaTransferCallback, IWiaTransferCallback_Impl, WiaDevMgr2,
+    WiaTransferParams, WIA_CATEGORY_FEEDER, WIA_TRANSFER_MSG_END_OF_STREAM,
+};
+use windows::Win32::Foundation::{HGLOBAL, S_FALSE};
+use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, PROPSPEC, PROPSPEC_0, PROPVARIANT, PRSPEC_PROPID};
 use windows::Win32::System::Com::{
-    CLSIDFromProgID, CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch, CLSCTX_INPROC_SERVER,
-    CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET,
-    DISPATCH_PROPERTYPUT, DISPPARAMS, EXCEPINFO,
+    CLSIDFromProgID, CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch, IStream, CLSCTX_INPROC_SERVER,
+    CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, STREAM_SEEK_END, STREAM_SEEK_SET, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET,
+    DISPPARAMS, EXCEPINFO,
 };
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Shell::{IProgressDialog, PROGDLG_MARQUEEPROGRESS, PROGDLG_NOMINIMIZE, PROGDLG_NOTIME};
+use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
 
 /// `WiaDeviceType.ScannerDeviceType`
 const SCANNER: i32 = 1;
@@ -42,17 +55,28 @@ const FEEDER_DPI: i32 = 300;
 
 // WIA-Eigenschaften
 const DOCUMENT_HANDLING_CAPABILITIES: &str = "3086";
-const DOCUMENT_HANDLING_SELECT: &str = "3088";
-const PAGES: &str = "3096";
-const CURRENT_INTENT: &str = "6146";
-const HORIZONTAL_RESOLUTION: &str = "6147";
-const VERTICAL_RESOLUTION: &str = "6148";
+const DOCUMENT_HANDLING_SELECT: u32 = 3088;
+const PAGES: u32 = 3096;
+const CURRENT_INTENT: u32 = 6146;
+const HORIZONTAL_RESOLUTION: u32 = 6147;
+const VERTICAL_RESOLUTION: u32 = 6148;
 const FEEDER: i32 = 1;
 const DUPLEX: i32 = 4;
+const FRONT_ONLY: i32 = 32;
 
+/// So lange darf der Scanner nichts Neues liefern (Aufwärmen, Einziehen)
+const QUIET: Duration = Duration::from_secs(30);
+/// So lange hat er danach Zeit, auf das Abbrechen zu reagieren
+const GRACE: Duration = Duration::from_secs(5);
+/// Größer wird keine Seite: Der Treiber liefert sonst endlos
+const MAX_PAGE: u64 = 256 * 1024 * 1024;
+/// Mehr Seiten liefert kein Einzug am Stück
+const MAX_PAGES: u32 = 1000;
+
+/// `CLSID_ProgressDialog`: Fortschrittsfenster von Windows
+const PROGRESS_DIALOG: GUID = GUID::from_u128(0xf8383852_fcd3_11d1_a6b9_006097df5bd4);
 const WIA_ERROR_PAPER_EMPTY: u32 = 0x8021_0003;
 const DISP_E_EXCEPTION: i32 = 0x8002_0009_u32 as i32;
-const DISPID_PROPERTYPUT: i32 = -3;
 const LOCALE_USER_DEFAULT: u32 = 0x0400;
 
 /// So lange bleiben Seiten liegen, die die Oberfläche nicht abgeholt hat
@@ -92,6 +116,18 @@ fn clean_up(tmp_dir: &Path, keep: Duration) {
 struct WiaError {
     code: u32,
     message: String,
+}
+
+impl From<windows::core::Error> for WiaError {
+    fn from(e: windows::core::Error) -> Self {
+        failed(e.code().0 as u32, e.message())
+    }
+}
+
+/// Fehlercode mit verständlicher Meldung
+fn failed(code: u32, detail: String) -> WiaError {
+    let message = error_text(code).map_or_else(|| format!("Scannen fehlgeschlagen: {detail} (0x{code:08X})"), str::to_string);
+    WiaError { code, message }
 }
 
 type WiaResult<T> = Result<T, WiaError>;
@@ -134,66 +170,275 @@ unsafe fn acquire_inner(tmp_dir: &Path, duplex: bool, on_page: &dyn Fn(&str)) ->
     if caps & FEEDER == 0 {
         return flatbed(&dialog, tmp_dir);
     }
+    let id = invoke(&device, "DeviceID", DISPATCH_PROPERTYGET, vec![])?;
+    let id = BSTR::try_from(&id).map_err(|_| plain("Der Scanner nennt keine Kennung."))?.to_string();
+    drop(device);
+    feeder(id, duplex && caps & DUPLEX != 0, tmp_dir, on_page)
+}
 
-    // Einzug: Gerät einstellen, dann Blatt für Blatt abholen
-    let select = if duplex && caps & DUPLEX != 0 { FEEDER | DUPLEX } else { FEEDER };
-    set_prop(&device, DOCUMENT_HANDLING_SELECT, select)?;
-    let _ = set_prop(&device, PAGES, 1);
-    let items = invoke(&device, "Items", DISPATCH_PROPERTYGET, vec![])?;
-    let items = IDispatch::try_from(&items).map_err(|_| plain("Der Scanner meldet keinen Scanbereich."))?;
-    let item = invoke(&items, "Item", DISPATCH_METHOD | DISPATCH_PROPERTYGET, vec![1i32.into()])?;
-    let item = IDispatch::try_from(&item).map_err(|_| plain("Der Scanner meldet keinen Scanbereich."))?;
-    // Farbe und Auflösung (die Absicht setzt die Auflösung zurück, daher zuerst)
-    let _ = set_prop(&item, CURRENT_INTENT, INTENT_COLOR);
-    let _ = set_prop(&item, HORIZONTAL_RESOLUTION, FEEDER_DPI);
-    let _ = set_prop(&item, VERTICAL_RESOLUTION, FEEDER_DPI);
+/// Meldungen aus dem laufenden Durchgang
+enum Event {
+    /// Es kommen Daten
+    Progress,
+    /// Fertige Seite (BMP)
+    Image(Vec<u8>),
+    Done(WiaResult<()>),
+}
 
+/// Einzug: alle Blätter in einem Durchgang. Der Treiber läuft in einem eigenen
+/// Thread, damit er Büro nicht mit aufhält, wenn er hängt.
+unsafe fn feeder(id: String, duplex: bool, tmp_dir: &Path, on_page: &dyn Fn(&str)) -> WiaResult<Scanned> {
+    let (tx, rx) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = cancel.clone();
+    std::thread::spawn(move || {
+        let init = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let res = transfer(&id, duplex, &tx, &stop);
+        let _ = tx.send(Event::Done(res));
+        if init.is_ok() {
+            CoUninitialize();
+        }
+    });
+    // Ohne Fenster geht es auch, dann fehlt nur das Abbrechen
+    let window: Option<IProgressDialog> = CoCreateInstance(&PROGRESS_DIALOG, None, CLSCTX_INPROC_SERVER).ok();
+    if let Some(w) = &window {
+        let _ = w.SetTitle(&HSTRING::from("Scannen"));
+        let _ = w.SetLine(1, &HSTRING::from("Scanner läuft …"), false, None);
+        let _ = w.SetCancelMsg(&HSTRING::from("Scan wird abgebrochen …"), None);
+        let _ = w.StartProgressDialog(None, None, PROGDLG_MARQUEEPROGRESS | PROGDLG_NOTIME | PROGDLG_NOMINIMIZE, None);
+    }
+    let res = collect(&rx, &cancel, (QUIET, GRACE), duplex, tmp_dir, on_page, &|n| {
+        // Dieser Thread besitzt COM-Fenster, deren Nachrichten nicht liegen bleiben dürfen
+        let mut m = MSG::default();
+        while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        window.as_ref().is_some_and(|w| {
+            if n > 0 {
+                let _ = w.SetLine(2, &HSTRING::from(format!("Gescannte Seiten: {n}")), false, None);
+            }
+            w.HasUserCancelled().as_bool()
+        })
+    });
+    if let Some(w) = &window {
+        let _ = w.StopProgressDialog();
+    }
+    res
+}
+
+/// Seiten entgegennehmen, bis der Durchgang endet, abgebrochen wird oder der
+/// Scanner sich nicht mehr meldet. `limits`: siehe [`QUIET`] und [`GRACE`];
+/// `poll` bekommt die Seitenzahl und meldet, ob der Benutzer abbricht.
+fn collect(
+    rx: &Receiver<Event>,
+    cancel: &AtomicBool,
+    limits: (Duration, Duration),
+    drop_blank: bool,
+    tmp_dir: &Path,
+    on_page: &dyn Fn(&str),
+    poll: &dyn Fn(u32) -> bool,
+) -> WiaResult<Scanned> {
+    const SILENT: &str = "Der Scanner liefert nichts mehr. Liegt Papier im Einzug? Bitte in zwei Minuten noch einmal versuchen oder den Scanner aus- und wieder einschalten.";
+    const KEPT: &str = "Die Seiten bis dahin sind übernommen.";
     let mut out = Scanned::default();
-    // Sicherheitsgrenze gegen Endlosschleifen fehlerhafter Treiber
-    for _ in 0..500 {
-        // ShowTransfer(Item, FormatID, CancelError): zeigt den Fortschritt an
-        let image = match invoke(&dialog, "ShowTransfer", DISPATCH_METHOD, vec![item.clone().into(), FORMAT_BMP.into(), false.into()]) {
-            Ok(v) => v,
-            Err(e) if e.code == WIA_ERROR_PAPER_EMPTY => {
-                if out.pages.is_empty() && out.blank == 0 {
-                    return Err(e);
-                }
-                break;
+    let mut last = Instant::now();
+    // Seit wann und warum abgebrochen wird (`None`: vom Benutzer)
+    let mut stopped: Option<(Instant, Option<WiaError>)> = None;
+    let mut end = Ok(());
+    loop {
+        let seen = out.pages.len() as u32 + out.blank;
+        if stopped.is_none() {
+            let why = if poll(seen) {
+                Some(None)
+            } else if last.elapsed() >= limits.0 {
+                Some(Some(plain(SILENT)))
+            } else if seen >= MAX_PAGES {
+                Some(Some(plain(format!("Nach {MAX_PAGES} Seiten angehalten."))))
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                cancel.store(true, Ordering::SeqCst);
+                stopped = Some((Instant::now(), why));
             }
-            Err(e) => {
-                if out.pages.is_empty() {
-                    return Err(e);
-                }
-                out.warning = Some(format!("{} Die Seiten bis dahin sind übernommen.", e.message));
-                break;
-            }
-        };
-        // Abbrechen im Fortschrittsfenster liefert „Nothing“
-        let Ok(image) = IDispatch::try_from(&image) else {
-            if !out.pages.is_empty() {
-                out.warning = Some("Scan abgebrochen. Die Seiten bis dahin sind übernommen.".into());
-            }
-            break;
-        };
-        let name = match save(&image, tmp_dir) {
-            Ok(n) => n,
-            Err(e) if out.pages.is_empty() => return Err(e),
-            // z. B. Datenträger voll
-            Err(e) => {
-                out.warning = Some(format!("{} Die Seiten bis dahin sind übernommen.", e.message));
-                break;
-            }
-        };
-        let file = tmp_dir.join(&name);
-        if select & DUPLEX != 0 && std::fs::read(&file).is_ok_and(|d| is_blank(&d)) {
-            let _ = std::fs::remove_file(&file);
-            out.blank += 1;
         } else {
-            on_page(&name);
-            out.pages.push(name);
+            poll(seen);
+        }
+        if stopped.as_ref().is_some_and(|(at, _)| at.elapsed() >= limits.1) {
+            break;
+        }
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(Event::Progress) => last = Instant::now(),
+            Ok(Event::Image(data)) => {
+                last = Instant::now();
+                if stopped.is_some() {
+                    continue;
+                }
+                if drop_blank && is_blank(&data) {
+                    out.blank += 1;
+                    continue;
+                }
+                let name = new_name("bmp");
+                if let Err(e) = std::fs::write(tmp_dir.join(&name), &data) {
+                    // z. B. Datenträger voll
+                    let _ = std::fs::remove_file(tmp_dir.join(&name));
+                    cancel.store(true, Ordering::SeqCst);
+                    stopped = Some((Instant::now(), Some(plain(format!("Zwischenspeicher: {e}")))));
+                    continue;
+                }
+                on_page(&name);
+                out.pages.push(name);
+            }
+            Ok(Event::Done(r)) => {
+                end = r;
+                break;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                end = Err(plain("Scannen unerwartet beendet."));
+                break;
+            }
         }
     }
+    let error = match (stopped, end) {
+        (Some((_, None)), _) => {
+            if !out.pages.is_empty() {
+                out.warning = Some(format!("Scan abgebrochen. {KEPT}"));
+            }
+            return Ok(out);
+        }
+        (Some((_, Some(e))), _) => e,
+        // So melden manche Treiber das Ende des Stapels
+        (None, Err(e)) if e.code == WIA_ERROR_PAPER_EMPTY && (!out.pages.is_empty() || out.blank > 0) => return Ok(out),
+        (None, Err(e)) => e,
+        (None, Ok(())) => return Ok(out),
+    };
+    if out.pages.is_empty() {
+        return Err(error);
+    }
+    out.warning = Some(format!("{} {KEPT}", error.message));
     Ok(out)
+}
+
+/// Einzug einstellen und alles abholen
+unsafe fn transfer(id: &str, duplex: bool, tx: &Sender<Event>, cancel: &Arc<AtomicBool>) -> WiaResult<()> {
+    let manager: IWiaDevMgr2 = CoCreateInstance(&WiaDevMgr2, None, CLSCTX_LOCAL_SERVER)?;
+    let root = manager.CreateDevice(0, &BSTR::from(id))?;
+    let item = child(&root, Some(&WIA_CATEGORY_FEEDER))
+        .or_else(|| child(&root, None))
+        .ok_or_else(|| plain("Der Scanner meldet keinen Scanbereich."))?;
+    if duplex {
+        write_prop(&item, DOCUMENT_HANDLING_SELECT, DUPLEX)?;
+    } else if write_prop(&item, DOCUMENT_HANDLING_SELECT, FRONT_ONLY).is_err() {
+        let _ = write_prop(&item, DOCUMENT_HANDLING_SELECT, FEEDER);
+    }
+    // 0: alle Seiten im Einzug
+    let all = write_prop(&item, PAGES, 0).is_ok();
+    // Farbe und Auflösung (die Absicht setzt die Auflösung zurück, daher zuerst)
+    let _ = write_prop(&item, CURRENT_INTENT, INTENT_COLOR);
+    let _ = write_prop(&item, HORIZONTAL_RESOLUTION, FEEDER_DPI);
+    let _ = write_prop(&item, VERTICAL_RESOLUTION, FEEDER_DPI);
+
+    let job: IWiaTransfer = item.cast()?;
+    // WIA ruft aus anderen Threads derselben COM-Umgebung (MTA) zurück, dort ist das erlaubt
+    #[allow(clippy::arc_with_non_send_sync)]
+    let images = Arc::new(Mutex::new(Images { tx: tx.clone(), open: None, count: 0 }));
+    let callback: IWiaTransferCallback = Callback { images: images.clone(), cancel: cancel.clone(), progress: AtomicU64::new(0) }.into();
+    loop {
+        let before = images.lock().unwrap().count;
+        job.Download(0, &callback)?;
+        let mut i = images.lock().unwrap();
+        if !cancel.load(Ordering::SeqCst) {
+            i.finish()?;
+        }
+        // Kann der Treiber nur einzelne Seiten, meldet er zuletzt einen leeren Einzug
+        if all || i.count == before || cancel.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+    }
+}
+
+unsafe fn child(root: &IWiaItem2, category: Option<&GUID>) -> Option<IWiaItem2> {
+    let items = root.EnumChildItems(category.map(|c| c as *const _)).ok()?;
+    let (mut item, mut n) = (None, 0);
+    items.Next(1, &mut item, &mut n).ok()?;
+    item
+}
+
+unsafe fn write_prop(item: &IWiaItem2, id: u32, value: i32) -> windows::core::Result<()> {
+    let spec = PROPSPEC { ulKind: PRSPEC_PROPID, Anonymous: PROPSPEC_0 { propid: id } };
+    item.cast::<IWiaPropertyStorage>()?.WriteMultiple(1, &spec, &PROPVARIANT::from(value), 2)
+}
+
+/// Seite, die gerade ankommt; fertige gehen an [`collect`]
+struct Images {
+    tx: Sender<Event>,
+    open: Option<IStream>,
+    count: u32,
+}
+
+impl Images {
+    fn finish(&mut self) -> windows::core::Result<()> {
+        let Some(stream) = self.open.take() else { return Ok(()) };
+        let data = unsafe { read_all(&stream)? };
+        if !data.is_empty() {
+            self.count += 1;
+            let _ = self.tx.send(Event::Image(data));
+        }
+        Ok(())
+    }
+}
+
+unsafe fn read_all(stream: &IStream) -> windows::core::Result<Vec<u8>> {
+    let mut size = 0;
+    stream.Seek(0, STREAM_SEEK_END, Some(&mut size))?;
+    stream.Seek(0, STREAM_SEEK_SET, None)?;
+    let mut data = vec![0u8; size as usize];
+    let mut n = 0;
+    stream.Read(data.as_mut_ptr().cast(), data.len() as u32, Some(&mut n)).ok()?;
+    data.truncate(n as usize);
+    Ok(data)
+}
+
+#[implement(IWiaTransferCallback)]
+struct Callback {
+    images: Arc<Mutex<Images>>,
+    cancel: Arc<AtomicBool>,
+    /// zuletzt gemeldete Bytes
+    progress: AtomicU64,
+}
+
+impl IWiaTransferCallback_Impl for Callback_Impl {
+    fn TransferCallback(&self, _: i32, params: *const WiaTransferParams) -> windows::core::Result<()> {
+        let p = unsafe { params.as_ref() };
+        let mut i = self.images.lock().unwrap();
+        // `S_FALSE` bricht den Durchgang ab
+        if self.cancel.load(Ordering::SeqCst) || p.is_some_and(|p| p.ulTransferredBytes > MAX_PAGE) {
+            i.open = None;
+            return Err(S_FALSE.into());
+        }
+        let Some(p) = p else { return Ok(()) };
+        if p.lMessage == WIA_TRANSFER_MSG_END_OF_STREAM as i32 {
+            return i.finish();
+        }
+        // Nur echte Daten zählen: Ein hängender Treiber meldet endlos denselben Stand
+        if self.progress.swap(p.ulTransferredBytes, Ordering::SeqCst) != p.ulTransferredBytes {
+            let _ = i.tx.send(Event::Progress);
+        }
+        Ok(())
+    }
+
+    fn GetNextStream(&self, _: i32, _: &BSTR, _: &BSTR) -> windows::core::Result<IStream> {
+        let mut i = self.images.lock().unwrap();
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(S_FALSE.into());
+        }
+        i.finish()?;
+        let stream = unsafe { CreateStreamOnHGlobal(HGLOBAL::default(), true)? };
+        i.open = Some(stream.clone());
+        Ok(stream)
+    }
 }
 
 /// Flachbett: Scan-Dialog von Windows, eine Seite
@@ -220,6 +465,12 @@ unsafe fn flatbed(dialog: &IDispatch, tmp_dir: &Path) -> WiaResult<Scanned> {
     Ok(out)
 }
 
+/// Dateiname einer neuen Seite (siehe [`page_file`])
+fn new_name(ext: &str) -> String {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+    format!("scan-{nanos}.{ext}")
+}
+
 /// Bild (`ImageFile`) im Zwischenspeicher ablegen; Ergebnis: Dateiname
 unsafe fn save(image: &IDispatch, tmp_dir: &Path) -> WiaResult<String> {
     let ext = invoke(image, "FileExtension", DISPATCH_PROPERTYGET, vec![])
@@ -228,11 +479,7 @@ unsafe fn save(image: &IDispatch, tmp_dir: &Path) -> WiaResult<String> {
         .map(|b| b.to_string())
         .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()))
         .unwrap_or_else(|| "bmp".into());
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let name = format!("scan-{nanos}.{ext}");
+    let name = new_name(&ext);
     let file = tmp_dir.join(&name);
     if let Err(e) = invoke(image, "SaveFile", DISPATCH_METHOD, vec![file.display().to_string().as_str().into()]) {
         let _ = std::fs::remove_file(&file);
@@ -254,18 +501,9 @@ unsafe fn get_prop(obj: &IDispatch, id: &str) -> WiaResult<i32> {
     i32::try_from(&v).map_err(|_| plain(format!("WIA: Eigenschaft {id} ist keine Zahl")))
 }
 
-unsafe fn set_prop(obj: &IDispatch, id: &str, value: i32) -> WiaResult<()> {
-    let p = property(obj, id)?;
-    call(&p, "Value", DISPATCH_PROPERTYPUT, vec![value.into()], true).map(|_| ())
-}
-
 /// Methode oder Eigenschaft eines Automatisierungsobjekts aufrufen
 /// (`args` in der üblichen Reihenfolge)
-unsafe fn invoke(obj: &IDispatch, name: &str, flags: DISPATCH_FLAGS, args: Vec<VARIANT>) -> WiaResult<VARIANT> {
-    call(obj, name, flags, args, false)
-}
-
-unsafe fn call(obj: &IDispatch, name: &str, flags: DISPATCH_FLAGS, mut args: Vec<VARIANT>, put: bool) -> WiaResult<VARIANT> {
+unsafe fn invoke(obj: &IDispatch, name: &str, flags: DISPATCH_FLAGS, mut args: Vec<VARIANT>) -> WiaResult<VARIANT> {
     let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     let names = [PCWSTR(wide.as_ptr())];
     let mut id = 0i32;
@@ -273,12 +511,11 @@ unsafe fn call(obj: &IDispatch, name: &str, flags: DISPATCH_FLAGS, mut args: Vec
         .map_err(|e| plain(format!("WIA: {name} fehlt ({})", e.message())))?;
     // IDispatch erwartet die Argumente in umgekehrter Reihenfolge
     args.reverse();
-    let mut named = DISPID_PROPERTYPUT;
     let params = DISPPARAMS {
         rgvarg: if args.is_empty() { std::ptr::null_mut() } else { args.as_mut_ptr() },
-        rgdispidNamedArgs: if put { &mut named } else { std::ptr::null_mut() },
+        rgdispidNamedArgs: std::ptr::null_mut(),
         cArgs: args.len() as u32,
-        cNamedArgs: u32::from(put),
+        cNamedArgs: 0,
     };
     let mut result = VARIANT::default();
     let mut excep = EXCEPINFO::default();
@@ -289,7 +526,7 @@ unsafe fn call(obj: &IDispatch, name: &str, flags: DISPATCH_FLAGS, mut args: Vec
         LOCALE_USER_DEFAULT,
         flags,
         &params,
-        if put { None } else { Some(&mut result) },
+        Some(&mut result),
         Some(&mut excep),
         Some(&mut arg_err),
     ) {
@@ -297,11 +534,7 @@ unsafe fn call(obj: &IDispatch, name: &str, flags: DISPATCH_FLAGS, mut args: Vec
         Err(e) => {
             let code = if e.code().0 == DISP_E_EXCEPTION && excep.scode != 0 { excep.scode } else { e.code().0 } as u32;
             let detail = excep.bstrDescription.to_string();
-            let message = error_text(code).map(str::to_string).unwrap_or_else(|| {
-                let d = if detail.is_empty() { e.message() } else { detail };
-                format!("Scannen fehlgeschlagen: {d} (0x{code:08X})")
-            });
-            Err(WiaError { code, message })
+            Err(failed(code, if detail.is_empty() { e.message() } else { detail }))
         }
     }
 }
@@ -419,6 +652,73 @@ mod tests {
         assert!(is_blank(&bmp(100, 140, &hole)), "Lochung");
         // keine BMP: nie leer
         assert!(!is_blank(b"\x89PNG"));
+    }
+
+    /// [`collect`] mit kurzen Fristen; `keep`: Der Treiber lebt weiter, sagt aber nichts mehr
+    fn run(events: Vec<Event>, keep: bool, cancel_at: Option<u32>) -> (Result<Scanned, String>, bool, Duration) {
+        let dir = std::env::temp_dir().join(format!("buero-scan-collect-{}-{}", std::process::id(), new_name("x")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, rx) = mpsc::channel();
+        events.into_iter().for_each(|e| tx.send(e).unwrap());
+        let tx = keep.then_some(tx);
+        let (cancel, start) = (AtomicBool::new(false), Instant::now());
+        let limits = (Duration::from_millis(300), Duration::from_millis(200));
+        let res = collect(&rx, &cancel, limits, true, &dir, &|_| {}, &|n| cancel_at == Some(n)).map_err(|e| e.message);
+        if let Ok(r) = &res {
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), r.pages.len());
+        }
+        drop(tx);
+        std::fs::remove_dir_all(&dir).unwrap();
+        (res, cancel.into_inner(), start.elapsed())
+    }
+
+    fn sheet(blank: bool) -> Event {
+        let text: Vec<_> = (20..80).flat_map(|x| [(x, 50), (x, 51)]).collect();
+        Event::Image(bmp(100, 140, if blank { &[] } else { &text }))
+    }
+
+    #[test]
+    fn only_blank_pages_end() {
+        for end in [Ok(()), Err(failed(WIA_ERROR_PAPER_EMPTY, String::new()))] {
+            let (r, cancelled, _) = run(vec![sheet(true), sheet(true), Event::Done(end)], false, None);
+            let r = r.unwrap();
+            assert_eq!((r.pages.len(), r.blank, r.warning, cancelled), (0, 2, None, false));
+        }
+        // Gar kein Papier
+        let r = run(vec![Event::Done(Err(failed(WIA_ERROR_PAPER_EMPTY, String::new())))], false, None).0;
+        assert_eq!(r.err().as_deref(), Some("Kein Papier im Einzug."));
+    }
+
+    #[test]
+    fn silent_scanner_is_given_up() {
+        let (r, cancelled, took) = run(vec![], true, None);
+        assert!(r.is_err_and(|e| e.contains("liefert nichts")) && cancelled);
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        let r = run(vec![sheet(false), sheet(true)], true, None).0.unwrap();
+        assert_eq!((r.pages.len(), r.blank), (1, 1));
+        assert!(r.warning.is_some_and(|w| w.contains("liefert nichts") && w.contains("übernommen")));
+    }
+
+    #[test]
+    fn cancelled_by_user() {
+        let (r, cancelled, _) = run(vec![sheet(false), sheet(false), Event::Done(Ok(()))], false, Some(1));
+        let r = r.unwrap();
+        assert!(cancelled && r.pages.len() == 1 && r.warning.is_some_and(|w| w.starts_with("Scan abgebrochen")));
+    }
+
+    /// Mit echtem Scanner und eingelegtem Papier: `cargo test -p buero-desktop real_feeder -- --ignored --nocapture`.
+    /// Mit `BUERO_SCAN_KEEP=<Ordner>` bleiben die Bilder zum Ansehen dort liegen.
+    #[test]
+    #[ignore = "braucht einen Scanner"]
+    fn real_feeder() {
+        let keep = std::env::var_os("BUERO_SCAN_KEEP").map(PathBuf::from);
+        let dir = keep.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("buero-scan-real-{}", std::process::id())));
+        let start = Instant::now();
+        let r = acquire(&dir, true, &|n| println!("Seite {n}"));
+        println!("{:?}, {:.1?}", r.map(|r| (r.pages.len(), r.blank, r.warning)), start.elapsed());
+        if keep.is_none() {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

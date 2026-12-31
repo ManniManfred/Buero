@@ -669,6 +669,7 @@ dependencies = [
  "tokio",
  "webkit2gtk",
  "windows",
+ "windows-core",
 ]
 
 [[package]]
