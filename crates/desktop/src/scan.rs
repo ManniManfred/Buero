@@ -53,7 +53,7 @@ const MAXIMIZE_QUALITY: i32 = 131072;
 /// BMP: das Format, das jeder WIA-Treiber liefern muss
 const FORMAT_BMP: &str = "{B96B3CAB-0728-11D3-9D7B-0000F81EF32E}";
 /// Auflösung beim Scannen über den Einzug (gut für die Texterkennung)
-const FEEDER_DPI: i32 = 300;
+pub const FEEDER_DPI: i32 = 300;
 
 // WIA-Eigenschaften
 const DOCUMENT_HANDLING_CAPABILITIES: &str = "3086";
@@ -143,10 +143,10 @@ fn plain(message: impl Into<String>) -> WiaError {
 ///
 /// `on_page` meldet jede Seite sofort, damit die Oberfläche sie schon verarbeiten
 /// kann, während der Scanner weiterläuft; das Ergebnis nennt noch einmal alle.
-pub fn acquire(tmp_dir: &Path, duplex: bool, on_page: &dyn Fn(&str)) -> Result<Scanned, String> {
+pub fn acquire(tmp_dir: &Path, duplex: bool, dpi: i32, on_page: &dyn Fn(&str)) -> Result<Scanned, String> {
     unsafe {
         let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let res = acquire_inner(tmp_dir, duplex, on_page).map_err(|e| e.message);
+        let res = acquire_inner(tmp_dir, duplex, dpi, on_page).map_err(|e| e.message);
         if init.is_ok() {
             CoUninitialize();
         }
@@ -154,7 +154,7 @@ pub fn acquire(tmp_dir: &Path, duplex: bool, on_page: &dyn Fn(&str)) -> Result<S
     }
 }
 
-unsafe fn acquire_inner(tmp_dir: &Path, duplex: bool, on_page: &dyn Fn(&str)) -> WiaResult<Scanned> {
+unsafe fn acquire_inner(tmp_dir: &Path, duplex: bool, dpi: i32, on_page: &dyn Fn(&str)) -> WiaResult<Scanned> {
     let wide: Vec<u16> = "WIA.CommonDialog\0".encode_utf16().collect();
     let clsid = CLSIDFromProgID(PCWSTR(wide.as_ptr()))
         .map_err(|_| plain("Die Windows-Bilderfassung (WIA) ist auf diesem Rechner nicht verfügbar."))?;
@@ -175,7 +175,7 @@ unsafe fn acquire_inner(tmp_dir: &Path, duplex: bool, on_page: &dyn Fn(&str)) ->
     let id = invoke(&device, "DeviceID", DISPATCH_PROPERTYGET, vec![])?;
     let id = BSTR::try_from(&id).map_err(|_| plain("Der Scanner nennt keine Kennung."))?.to_string();
     drop(device);
-    feeder(id, duplex && caps & DUPLEX != 0, tmp_dir, on_page)
+    feeder(id, duplex && caps & DUPLEX != 0, dpi, tmp_dir, on_page)
 }
 
 /// Meldungen aus dem laufenden Durchgang
@@ -189,13 +189,13 @@ enum Event {
 
 /// Einzug: alle Blätter nacheinander. Der Treiber läuft in einem eigenen
 /// Thread, damit er Büro nicht mit aufhält, wenn er hängt.
-unsafe fn feeder(id: String, duplex: bool, tmp_dir: &Path, on_page: &dyn Fn(&str)) -> WiaResult<Scanned> {
+unsafe fn feeder(id: String, duplex: bool, dpi: i32, tmp_dir: &Path, on_page: &dyn Fn(&str)) -> WiaResult<Scanned> {
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
     std::thread::spawn(move || {
         let init = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let res = transfer(&id, duplex, &tx, &stop);
+        let res = transfer(&id, duplex, dpi, &tx, &stop);
         let _ = tx.send(Event::Done(res));
         if init.is_ok() {
             CoUninitialize();
@@ -333,7 +333,7 @@ fn collect(
 }
 
 /// Einzug einstellen und alles abholen
-unsafe fn transfer(id: &str, duplex: bool, tx: &Sender<Event>, cancel: &Arc<AtomicBool>) -> WiaResult<()> {
+unsafe fn transfer(id: &str, duplex: bool, dpi: i32, tx: &Sender<Event>, cancel: &Arc<AtomicBool>) -> WiaResult<()> {
     let manager: IWiaDevMgr2 = CoCreateInstance(&WiaDevMgr2, None, CLSCTX_LOCAL_SERVER)?;
     let root = manager.CreateDevice(0, &BSTR::from(id))?;
     let item = child(&root, Some(&WIA_CATEGORY_FEEDER))
@@ -348,8 +348,12 @@ unsafe fn transfer(id: &str, duplex: bool, tx: &Sender<Event>, cancel: &Arc<Atom
     let _ = write_prop(&item, PAGES, 1);
     // Farbe und Auflösung (die Absicht setzt die Auflösung zurück, daher zuerst)
     let _ = write_prop(&item, CURRENT_INTENT, INTENT_COLOR);
-    let _ = write_prop(&item, HORIZONTAL_RESOLUTION, FEEDER_DPI);
-    let _ = write_prop(&item, VERTICAL_RESOLUTION, FEEDER_DPI);
+    // Nicht jeder Scanner kann jede Auflösung
+    for dpi in [dpi, FEEDER_DPI] {
+        if write_prop(&item, HORIZONTAL_RESOLUTION, dpi).is_ok() && write_prop(&item, VERTICAL_RESOLUTION, dpi).is_ok() {
+            break;
+        }
+    }
 
     let job: IWiaTransfer = item.cast()?;
     // WIA ruft aus anderen Threads derselben COM-Umgebung (MTA) zurück, dort ist das erlaubt
@@ -748,7 +752,7 @@ mod tests {
 
     /// Mit echtem Scanner und eingelegtem Papier: `cargo test -p buero-desktop real_feeder -- --ignored --nocapture`.
     /// Mit `BUERO_SCAN_KEEP=<Ordner>` bleiben die Bilder zum Ansehen dort liegen,
-    /// mit `BUERO_SCAN_SIMPLEX=1` wird nur einseitig gescannt.
+    /// mit `BUERO_SCAN_SIMPLEX=1` wird nur einseitig gescannt, `BUERO_SCAN_DPI` setzt die Auflösung.
     #[test]
     #[ignore = "braucht einen Scanner"]
     fn real_feeder() {
@@ -756,7 +760,8 @@ mod tests {
         let dir = keep.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("buero-scan-real-{}", std::process::id())));
         let start = Instant::now();
         let duplex = std::env::var_os("BUERO_SCAN_SIMPLEX").is_none();
-        let r = acquire(&dir, duplex, &|n| println!("Seite {n}"));
+        let dpi = std::env::var("BUERO_SCAN_DPI").ok().and_then(|d| d.parse().ok()).unwrap_or(FEEDER_DPI);
+        let r = acquire(&dir, duplex, dpi, &|n| println!("Seite {n}"));
         println!("{:?}, {:.1?}", r.map(|r| (r.pages.len(), r.blank, r.warning)), start.elapsed());
         if keep.is_none() {
             std::fs::remove_dir_all(&dir).unwrap();

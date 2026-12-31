@@ -509,14 +509,22 @@ async fn document_open(
 /// beidseitig, leere Rückseiten fallen weg), beim Flachbett eine Seite über
 /// den Scan-Dialog von Windows. Liefert nur die Namen der Seiten; die Bilder
 /// holt die Oberfläche einzeln mit `scan_page` und gibt sie mit `scan_drop` frei.
-/// `on_page` nennt jede Seite schon, während der Scanner weiterläuft.
+/// `on_page` nennt jede Seite schon, während der Scanner weiterläuft. `dpi` gilt
+/// nur für den Einzug; eine ältere Oberfläche nennt keine.
 #[tauri::command]
-async fn scan_acquire(app: tauri::AppHandle, duplex: bool, on_page: tauri::ipc::Channel<String>) -> Result<serde_json::Value, String> {
+async fn scan_acquire(
+    app: tauri::AppHandle,
+    duplex: bool,
+    dpi: Option<i32>,
+    on_page: tauri::ipc::Channel<String>,
+) -> Result<serde_json::Value, String> {
     #[cfg(windows)]
     {
         let dir = scan_dir(&app)?;
+        // Mehr als 600 dpi sprengt den Speicher der Oberfläche
+        let dpi = dpi.unwrap_or(scan::FEEDER_DPI).clamp(100, 600);
         let scanned = tauri::async_runtime::spawn_blocking(move || {
-            scan::acquire(&dir, duplex, &|name| {
+            scan::acquire(&dir, duplex, dpi, &|name| {
                 let _ = on_page.send(name.to_string());
             })
         })
@@ -526,7 +534,7 @@ async fn scan_acquire(app: tauri::AppHandle, duplex: bool, on_page: tauri::ipc::
     }
     #[cfg(not(windows))]
     {
-        let _ = (app, duplex, on_page);
+        let _ = (app, duplex, dpi, on_page);
         Err("Scannen mit dem Scanner ist nur unter Windows möglich.".into())
     }
 }

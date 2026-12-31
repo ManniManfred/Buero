@@ -82,7 +82,8 @@ Standardprogramm des Systems, Sammlungen als Sync-Ordner bzw. Laufwerk – `crat
   **Schon beim Scannen** im Desktop-Client: Während der Scanner läuft, liest der Server die Seiten (gespeichert wird dabei
   nichts), und die Übersicht zeigt, wo ein neues Schreiben beginnt, samt Titel und Datum. Trennstellen lassen sich mit der
   Schere setzen und wieder aufheben; gespeichert wird je Schreiben eine PDF. „Nicht trennen“ macht daraus eine einzige.
-  Ohne Verbindung zum Server fehlt nur der Vorschlag.
+  Ohne Verbindung zum Server fehlt nur der Vorschlag. Bei Scannern mit Einzug lassen sich „Beidseitig“ und die Auflösung
+  (150 bis 600 dpi, Vorgabe 300) einstellen; das Gerät merkt sich beides.
 - **Texterkennung** im Hintergrund:
   - PDF mit Textebene (`pdftotext`), gescannte PDFs und Bilder per **OCR**
     (Tesseract, Deutsch + Englisch). PDFs ohne Textebene, deren Text so erkannt wurde, bekommen

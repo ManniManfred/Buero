@@ -27,6 +27,28 @@ use crate::state::{ctx, Ctx};
 const VIDEO_ID: &str = "scan-video";
 /// Merkt sich „Beidseitig“ (Desktop-Client, Scanner mit Einzug)
 const KEY_DUPLEX: &str = "buero.scan.duplex";
+/// Merkt sich die Auflösung (Desktop-Client, Scanner mit Einzug)
+const KEY_DPI: &str = "buero.scan.dpi";
+const DPI: u32 = 300;
+/// Auflösungen zur Auswahl
+const DPIS: [(u32, &str); 5] = [
+    (150, "150 dpi (klein)"),
+    (200, "200 dpi"),
+    (300, "300 dpi (Standard)"),
+    (400, "400 dpi"),
+    (600, "600 dpi (langsam)"),
+];
+
+/// Gemerkte Auflösung, sonst der Standard
+fn dpi_from(stored: Option<&str>) -> u32 {
+    stored.and_then(|s| s.parse().ok()).filter(|d| DPIS.iter().any(|(v, _)| v == d)).unwrap_or(DPI)
+}
+
+/// So lang (Pixel) wird eine fertige Seite höchstens. Vom Scanner bleibt die gewählte
+/// Auflösung erhalten, auch bei 14 Zoll langem Papier; Fotos gewinnen über A4 mit 210 dpi nichts.
+fn max_len(dpi: u32) -> u32 {
+    (dpi * 14).max(2480)
+}
 
 /// Antwort des Desktop-Clients auf `scan_acquire`; die Seiten liefert `scan_next`
 #[derive(Deserialize)]
@@ -323,11 +345,11 @@ function enhance(img, w, h, mode) {
 }
 
 // Seite entzerren, aufbereiten, drehen: [url, breite, höhe]
-export async function scan_render(url, corners, rot, mode) {
+export async function scan_render(url, corners, rot, mode, max) {
   const img = await loadImage(url);
   let W = img.naturalWidth, H = img.naturalHeight;
   let q = Array.from(corners);
-  const lim = 4096 / Math.max(W, H);
+  const lim = Math.max(4096, max) / Math.max(W, H);
   if (lim < 1) { W = Math.round(W * lim); H = Math.round(H * lim); q = q.map((v) => v * lim); }
   const sc = document.createElement("canvas");
   sc.width = W; sc.height = H;
@@ -338,7 +360,7 @@ export async function scan_render(url, corners, rot, mode) {
 
   let ow = Math.max(dist(q[0], q[1], q[2], q[3]), dist(q[6], q[7], q[4], q[5]));
   let oh = Math.max(dist(q[0], q[1], q[6], q[7]), dist(q[2], q[3], q[4], q[5]));
-  const s = Math.min(1, 2480 / Math.max(ow, oh, 1));
+  const s = Math.min(1, max / Math.max(ow, oh, 1));
   ow = Math.max(1, Math.round(ow * s)); oh = Math.max(1, Math.round(oh * s));
   const [a, b, c, d, e, f, g, h] = homography(q);
   const out = new ImageData(ow, oh);
@@ -420,7 +442,7 @@ export async function scan_pdf(pages, name) {
 }
 
 // Vom Scanner holen (Desktop-Client): Seiten kommen einzeln, während er weiterläuft
-export function scan_start(duplex) {
+export function scan_start(duplex, dpi) {
   const { invoke, Channel } = window.__TAURI__.core;
   const run = { names: [], seen: new Set(), end: false, wake: () => {} };
   const add = (n) => {
@@ -431,7 +453,7 @@ export function scan_start(duplex) {
   };
   const onPage = new Channel();
   onPage.onmessage = add;
-  run.result = invoke("scan_acquire", { duplex, onPage });
+  run.result = invoke("scan_acquire", { duplex, dpi, onPage });
   const end = () => { run.end = true; run.wake(); };
   // Das Ergebnis kann eine Meldung überholen, nennt aber alle Seiten
   run.result.then((r) => { r.pages.forEach(add); end(); }, end);
@@ -462,11 +484,11 @@ extern "C" {
     fn scan_camera_stop();
     fn scan_grab(video_id: &str) -> js_sys::Promise;
     fn scan_prepare(blob: &web_sys::Blob) -> js_sys::Promise;
-    fn scan_render(url: &str, corners: &[f64], rot: u32, mode: &str) -> js_sys::Promise;
+    fn scan_render(url: &str, corners: &[f64], rot: u32, mode: &str, max: u32) -> js_sys::Promise;
     fn scan_pdf(pages: &js_sys::Array, name: &str) -> js_sys::Promise;
     fn scan_free(url: &str);
     #[wasm_bindgen(catch)]
-    fn scan_start(duplex: bool) -> Result<JsValue, JsValue>;
+    fn scan_start(duplex: bool, dpi: u32) -> Result<JsValue, JsValue>;
     fn scan_next(run: &JsValue) -> js_sys::Promise;
     fn scan_result(run: &JsValue) -> js_sys::Promise;
     fn scan_file(url: &str) -> js_sys::Promise;
@@ -535,6 +557,9 @@ struct Page {
     /// Drehung in Vierteldrehungen im Uhrzeigersinn
     rot: u32,
     filter: String,
+    /// Auflösung vom Scanner; 0: Foto
+    #[serde(default)]
+    dpi: u32,
     /// fertige Seite (Object-URL, Breite, Höhe)
     #[serde(skip)]
     out: Option<(String, f64, f64)>,
@@ -719,13 +744,13 @@ struct Scan {
 }
 
 impl Scan {
-    /// Neues Bild als Seite übernehmen
-    async fn add(self, blob: web_sys::Blob) {
-        self.add_stored(blob, None).await;
+    /// Neues Bild als Seite übernehmen; `dpi`: siehe [`Page::dpi`]
+    async fn add(self, blob: web_sys::Blob, dpi: u32) {
+        self.add_stored(blob, None, dpi).await;
     }
 
     /// `key`: Aufnahme liegt schon auf dem Gerät
-    async fn add_stored(self, blob: web_sys::Blob, key: Option<f64>) {
+    async fn add_stored(self, blob: web_sys::Blob, key: Option<f64>, dpi: u32) {
         match call(scan_prepare(&blob)).await {
             Ok(v) => {
                 let a: js_sys::Array = v.unchecked_into();
@@ -752,6 +777,7 @@ impl Scan {
                     auto: q,
                     rot: 0,
                     filter: self.filter.get_untracked(),
+                    dpi,
                     ..Default::default()
                 };
                 if self.pages.try_update(|p| p.push(page)).is_none() {
@@ -813,7 +839,7 @@ impl Scan {
         }
         for key in rest {
             if let Some(blob) = scan_store::load_page(self.c, key).await {
-                self.add_stored(blob, Some(key)).await;
+                self.add_stored(blob, Some(key), 0).await;
                 n += 1;
             }
         }
@@ -828,11 +854,11 @@ impl Scan {
         else {
             return;
         };
-        let mut done = call(scan_render(&p.src, &p.q, p.rot, &p.filter)).await;
+        let mut done = call(scan_render(&p.src, &p.q, p.rot, &p.filter, max_len(p.dpi))).await;
         if done.is_err() {
             // Klappt vereinzelt nicht; ohne zweiten Versuch ließe sich der ganze Scan nicht speichern
             crate::components::settings::sleep_ms(500).await;
-            done = call(scan_render(&p.src, &p.q, p.rot, &p.filter)).await;
+            done = call(scan_render(&p.src, &p.q, p.rot, &p.filter, max_len(p.dpi))).await;
         }
         match done {
             Ok(v) => {
@@ -953,7 +979,7 @@ impl Scan {
         self.busy.update(|b| *b += 1);
         spawn_local(async move {
             for f in files {
-                self.add(f.into()).await;
+                self.add(f.into(), 0).await;
             }
             self.busy.try_update(|b| *b = b.saturating_sub(1));
         });
@@ -1159,7 +1185,7 @@ pub fn Scanner() -> impl IntoView {
         s.busy.update(|b| *b += 1);
         spawn_local(async move {
             match call(scan_grab(VIDEO_ID)).await {
-                Ok(b) => s.add(b.unchecked_into()).await,
+                Ok(b) => s.add(b.unchecked_into(), 0).await,
                 Err(e) => c.notify(e, true),
             }
             s.busy.try_update(|b| *b = b.saturating_sub(1));
@@ -1169,15 +1195,16 @@ pub fn Scanner() -> impl IntoView {
     // Vom Scanner (Desktop-Client): Einzug Blatt für Blatt, Flachbett über
     // den Scan-Dialog von Windows
     let duplex = RwSignal::new(crate::api::load(KEY_DUPLEX).as_deref() == Some("1"));
+    let dpi = RwSignal::new(dpi_from(crate::api::load(KEY_DPI).as_deref()));
     let from_scanner = move || {
         if scanning.get_untracked() {
             return;
         }
         scanning.set(true);
         s.busy.update(|b| *b += 1);
-        let duplex = duplex.get_untracked();
+        let (duplex, dpi) = (duplex.get_untracked(), dpi.get_untracked());
         spawn_local(async move {
-            let run = match scan_start(duplex) {
+            let run = match scan_start(duplex, dpi) {
                 Ok(run) => run,
                 Err(_) => {
                     c.notify("Nur im Desktop-Client verfügbar", true);
@@ -1198,7 +1225,7 @@ pub fn Scanner() -> impl IntoView {
                 }
                 match fetch_page(&name).await {
                     Ok(b) => {
-                        s.add(b).await;
+                        s.add(b, dpi).await;
                         drop_page(&name).await;
                     }
                     Err(e) => failed = Some(format!("Seite {nr} fehlt: {e}")),
@@ -1451,6 +1478,17 @@ pub fn Scanner() -> impl IntoView {
                                             } />
                                         "Beidseitig"
                                     </label>
+                                    <select aria-label="Auflösung" disabled=move || scanning.get()
+                                        title="Auflösung bei Scannern mit Einzug; beim Flachbett stellt man sie im Scan-Dialog von Windows ein"
+                                        on:change=move |ev| {
+                                            let v = dpi_from(Some(&event_target_value(&ev)));
+                                            dpi.set(v);
+                                            crate::api::save(KEY_DPI, Some(&v.to_string()));
+                                        }>
+                                        {DPIS.iter().map(|(v, l)| view! {
+                                            <option value=v.to_string() selected=move || dpi.get() == *v>{*l}</option>
+                                        }).collect_view()}
+                                    </select>
                                     <button on:click=move |_| mode.set(Mode::Camera)><Icon name="camera" />"Kamera"</button>
                                     <button on:click=move |_| { if let Some(i) = gallery.get() { i.click(); } }><Icon name="image-plus" />"Bilder wählen"</button>
                                 </div>
@@ -1666,6 +1704,14 @@ fn CropEditor(page: Page, on_done: Callback<Option<[f64; 8]>>) -> impl IntoView 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolution() {
+        assert_eq!([None, Some("600"), Some("1200"), Some("x")].map(dpi_from), [300, 600, 300, 300]);
+        // A4 bleibt in der gewählten Auflösung, Fotos wie bisher
+        assert!(DPIS.iter().all(|(d, _)| max_len(*d) >= d * 1170 / 100));
+        assert_eq!(max_len(0), 2480);
+    }
 
     #[test]
     fn draft_order_and_missing() {
