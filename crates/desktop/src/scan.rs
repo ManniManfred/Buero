@@ -164,16 +164,20 @@ unsafe fn acquire_inner(tmp_dir: &Path, duplex: bool, dpi: i32, on_page: &dyn Fn
     clean_up(tmp_dir, KEEP);
 
     // Scanner wählen (fragt nur nach, wenn mehrere angeschlossen sind)
-    let device = invoke(&dialog, "ShowSelectDevice", DISPATCH_METHOD, vec![SCANNER.into(), false.into(), false.into()])?;
-    let Ok(device) = IDispatch::try_from(&device) else {
+    let chosen = invoke(&dialog, "ShowSelectDevice", DISPATCH_METHOD, vec![SCANNER.into(), false.into(), false.into()])?;
+    let Ok(device) = IDispatch::try_from(&chosen) else {
         return Ok(Scanned::default());
     };
+    // Zählt als eigener Verweis: Sonst bliebe die Verbindung zum Scanner offen
+    drop(chosen);
     let caps = get_prop(&device, DOCUMENT_HANDLING_CAPABILITIES).unwrap_or(0);
     if caps & FEEDER == 0 {
         return flatbed(&dialog, tmp_dir);
     }
     let id = invoke(&device, "DeviceID", DISPATCH_PROPERTYGET, vec![])?;
     let id = BSTR::try_from(&id).map_err(|_| plain("Der Scanner nennt keine Kennung."))?.to_string();
+    // Der Einzug bekommt seine eigene Verbindung. Mit zweien zugleich brach der
+    // Treiber des Brother ADS-1300 bei 600 dpi ab, danach hing der Scanner.
     drop(device);
     feeder(id, duplex && caps & DUPLEX != 0, dpi, tmp_dir, on_page)
 }
