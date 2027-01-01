@@ -27,7 +27,7 @@ tokio = { version = "1", features = ["sync"] }
 
 [target.'cfg(windows)'.dependencies]
 # Scannen über die Windows-Bilderfassung (WIA)
-windows = { version = "0.62", features = ["Win32_Devices_ImageAcquisition", "Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Devices_ImageAcquisition", "Win32_Devices_Usb", "Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_IO", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-core = "0.62"
 
 [target.'cfg(target_os = "linux")'.dependencies]

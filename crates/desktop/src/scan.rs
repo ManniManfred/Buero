@@ -9,7 +9,12 @@
 //!   Scanner dann einen größeren Stapel ein, der Treiber lieferte aber kein Bild.
 //!   Dieser Treiber kehrt außerdem mitunter minutenlang nicht zurück (beobachtet
 //!   bei leerem Einzug), meldet dabei Papier und beachtet kein Abbrechen. Büro
-//!   wartet deshalb höchstens [`QUIET`] auf neue Daten.
+//!   wartet deshalb höchstens [`QUIET`] auf neue Daten und gibt den Treiber dann
+//!   frei, sonst wäre der Scanner noch minutenlang „beschäftigt“ ([`release`]).
+//!   Nach einem Papierstau lässt der Treiber die schon gescannten Bilder im Gerät
+//!   liegen und hält sie beim nächsten Mal für dessen Antwort: Jeder Scan brach
+//!   dann sofort ab, bis man den Scanner neu startete. Büro holt sie ab, siehe
+//!   [`drain`].
 //! * Flachbettscanner: der Scan-Dialog von Windows (Vorschau, Farbe,
 //!   Auflösung), eine Seite je Durchgang.
 //!
@@ -20,10 +25,12 @@
 //! Zuschneiden, Aufbereiten und das Zusammenfügen zur PDF übernimmt die
 //! Scan-Ansicht der Oberfläche, die Texterkennung danach der Server.
 
+use std::io::Read;
+use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::core::{implement, Interface, BSTR, GUID, HSTRING, PCWSTR};
@@ -31,7 +38,8 @@ use windows::Win32::Devices::ImageAcquisition::{
     IWiaDevMgr2, IWiaItem2, IWiaPropertyStorage, IWiaTransfer, IWiaTransferCallback, IWiaTransferCallback_Impl, WiaDevMgr2,
     WiaTransferParams, WIA_CATEGORY_FEEDER, WIA_TRANSFER_MSG_END_OF_STREAM,
 };
-use windows::Win32::Foundation::{HGLOBAL, S_FALSE};
+use windows::Win32::Devices::Usb::{IOCTL_CANCEL_IO, IOCTL_SET_TIMEOUT, READ_DATA_PIPE, USBSCAN_TIMEOUT};
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, S_FALSE};
 use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, PROPSPEC, PROPSPEC_0, PROPVARIANT, PRSPEC_PROPID};
 use windows::Win32::System::Com::{
     CLSIDFromProgID, CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch, IStream, CLSCTX_INPROC_SERVER,
@@ -39,6 +47,7 @@ use windows::Win32::System::Com::{
     DISPPARAMS, EXCEPINFO,
 };
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::UI::Shell::{IProgressDialog, PROGDLG_MARQUEEPROGRESS, PROGDLG_NOMINIMIZE, PROGDLG_NOTIME};
 use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
 
@@ -57,6 +66,8 @@ pub const FEEDER_DPI: i32 = 300;
 
 // WIA-Eigenschaften
 const DOCUMENT_HANDLING_CAPABILITIES: &str = "3086";
+const PORT_NAME: u32 = 6;
+const PNP_ID: u32 = 16;
 const DOCUMENT_HANDLING_SELECT: u32 = 3088;
 const PAGES: u32 = 3096;
 const CURRENT_INTENT: u32 = 6146;
@@ -70,6 +81,10 @@ const FRONT_ONLY: i32 = 32;
 const QUIET: Duration = Duration::from_secs(30);
 /// So lange hat er danach Zeit, auf das Abbrechen zu reagieren
 const GRACE: Duration = Duration::from_secs(5);
+/// Scheitert ein Abruf schneller, hat der Scanner noch kein Blatt eingezogen
+const AT_ONCE: Duration = Duration::from_secs(1);
+/// So lange darf das Abholen liegengebliebener Daten dauern
+const DRAIN: Duration = Duration::from_secs(20);
 /// Größer wird keine Seite: Der Treiber liefert sonst endlos
 const MAX_PAGE: u64 = 256 * 1024 * 1024;
 /// Mehr Seiten liefert kein Einzug am Stück
@@ -197,9 +212,11 @@ unsafe fn feeder(id: String, duplex: bool, dpi: i32, tmp_dir: &Path, on_page: &d
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
-    std::thread::spawn(move || {
+    let port = Arc::new(OnceLock::new());
+    let found = port.clone();
+    let driver = std::thread::spawn(move || {
         let init = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let res = transfer(&id, duplex, dpi, &tx, &stop);
+        let res = transfer(&id, duplex, dpi, &tx, &stop, &found);
         let _ = tx.send(Event::Done(res));
         if init.is_ok() {
             CoUninitialize();
@@ -230,6 +247,12 @@ unsafe fn feeder(id: String, duplex: bool, dpi: i32, tmp_dir: &Path, on_page: &d
     if let Some(w) = &window {
         let _ = w.StopProgressDialog();
     }
+    // Aufgegeben, aber der Treiber hängt noch
+    if cancel.load(Ordering::SeqCst) && !driver.is_finished() {
+        if let Some(p) = port.get() {
+            let _ = release(p);
+        }
+    }
     res
 }
 
@@ -245,8 +268,9 @@ fn collect(
     on_page: &dyn Fn(&str),
     poll: &dyn Fn(u32) -> bool,
 ) -> WiaResult<Scanned> {
-    const SILENT: &str = "Der Scanner liefert nichts mehr. Liegt Papier im Einzug? Bitte in zwei Minuten noch einmal versuchen oder den Scanner aus- und wieder einschalten.";
+    const SILENT: &str = "Der Scanner liefert nichts mehr. Liegt Papier im Einzug? Bitte noch einmal versuchen. Hilft das nicht, den Scanner aus- und wieder einschalten.";
     const CUT_OFF: &str = "Der Scanner hat mindestens eine Seite unvollständig geliefert.";
+    const NOTHING: &str = "Der Scanner hat kein Bild geliefert. Bitte das Papier neu einlegen und noch einmal versuchen. Hilft das nicht, den Scanner aus- und wieder einschalten.";
     const KEPT: &str = "Die Seiten bis dahin sind übernommen.";
     let mut out = Scanned::default();
     let mut last = Instant::now();
@@ -327,6 +351,8 @@ fn collect(
         // So endet der Stapel üblicherweise
         (None, Err(e)) if e.code == WIA_ERROR_PAPER_EMPTY && (!out.pages.is_empty() || out.blank > 0) => return Ok(out),
         (None, Err(e)) => e,
+        // Beobachtet beim Brother ADS-1300 nach einem Papierstau
+        (None, Ok(())) if out.pages.is_empty() && out.blank == 0 => plain(NOTHING),
         (None, Ok(())) => return Ok(out),
     };
     if out.pages.is_empty() {
@@ -337,9 +363,12 @@ fn collect(
 }
 
 /// Einzug einstellen und alles abholen
-unsafe fn transfer(id: &str, duplex: bool, dpi: i32, tx: &Sender<Event>, cancel: &Arc<AtomicBool>) -> WiaResult<()> {
+unsafe fn transfer(id: &str, duplex: bool, dpi: i32, tx: &Sender<Event>, cancel: &Arc<AtomicBool>, port: &OnceLock<String>) -> WiaResult<()> {
     let manager: IWiaDevMgr2 = CoCreateInstance(&WiaDevMgr2, None, CLSCTX_LOCAL_SERVER)?;
     let root = manager.CreateDevice(0, &BSTR::from(id))?;
+    if let Some(p) = usb_port(&root) {
+        let _ = port.set(p);
+    }
     let item = child(&root, Some(&WIA_CATEGORY_FEEDER))
         .or_else(|| child(&root, None))
         .ok_or_else(|| plain("Der Scanner meldet keinen Scanbereich."))?;
@@ -364,9 +393,34 @@ unsafe fn transfer(id: &str, duplex: bool, dpi: i32, tx: &Sender<Event>, cancel:
     #[allow(clippy::arc_with_non_send_sync)]
     let images = Arc::new(Mutex::new(Images { tx: tx.clone(), open: None, count: 0 }));
     let callback: IWiaTransferCallback = Callback { images: images.clone(), cancel: cancel.clone(), progress: AtomicU64::new(0) }.into();
+    let mut retried = false;
     loop {
         let before = images.lock().unwrap().count;
-        job.Download(0, &callback)?;
+        let start = Instant::now();
+        if let Err(e) = job.Download(0, &callback) {
+            let at_once = start.elapsed() < AT_ONCE;
+            let mut e = WiaError::from(e);
+            // Nach dem Abbrechen nicht: Da kann schon der nächste Durchgang laufen
+            if e.code == WIA_ERROR_PAPER_EMPTY || cancel.load(Ordering::SeqCst) {
+                return Err(e);
+            }
+            let left = port.get().and_then(|p| open_port(p).ok()).map_or(0, |mut p| drain(&mut p, DRAIN, tx, cancel));
+            if left == 0 || cancel.load(Ordering::SeqCst) {
+                return Err(e);
+            }
+            // Reste vom letzten Mal: Jetzt antwortet der Scanner wieder richtig
+            if at_once && before == 0 && !retried {
+                retried = true;
+                images.lock().unwrap().open = None;
+                continue;
+            }
+            // Reste aus diesem Durchgang. Nicht von selbst weitermachen: Die
+            // Blätter dazu sind schon durchgelaufen und fehlten sonst unbemerkt.
+            if !at_once {
+                e.message.push_str(" Blätter, die schon durchgelaufen sind, aber hier fehlen, bitte noch einmal einlegen.");
+            }
+            return Err(e);
+        }
         let mut i = images.lock().unwrap();
         if !cancel.load(Ordering::SeqCst) {
             i.finish()?;
@@ -388,6 +442,55 @@ unsafe fn child(root: &IWiaItem2, category: Option<&GUID>) -> Option<IWiaItem2> 
 unsafe fn write_prop(item: &IWiaItem2, id: u32, value: i32) -> windows::core::Result<()> {
     let spec = PROPSPEC { ulKind: PRSPEC_PROPID, Anonymous: PROPSPEC_0 { propid: id } };
     item.cast::<IWiaPropertyStorage>()?.WriteMultiple(1, &spec, &PROPVARIANT::from(value), 2)
+}
+
+unsafe fn read_text(item: &IWiaItem2, id: u32) -> Option<String> {
+    let spec = PROPSPEC { ulKind: PRSPEC_PROPID, Anonymous: PROPSPEC_0 { propid: id } };
+    let mut value = PROPVARIANT::default();
+    item.cast::<IWiaPropertyStorage>().ok()?.ReadMultiple(1, &spec, &mut value).ok()?;
+    BSTR::try_from(&value).ok().map(|b| b.to_string())
+}
+
+/// USB-Anschluss des Scanners (z. B. `\\.\Usbscan0`). Nur bei Brother: Andere Treiber
+/// lassen nach bisheriger Kenntnis nichts liegen.
+unsafe fn usb_port(root: &IWiaItem2) -> Option<String> {
+    let brother = read_text(root, PNP_ID)?.to_ascii_lowercase().contains("vid_04f9");
+    read_text(root, PORT_NAME).filter(|p| brother && p.to_ascii_lowercase().starts_with(r"\\.\usbscan"))
+}
+
+/// Anschluss zum Lesen öffnen; wo nichts liegt, kehrt das Lesen nach kurzer Zeit zurück
+unsafe fn open_port(port: &str) -> std::io::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new().read(true).write(true).share_mode(3).open(port)?;
+    // Sekunden; ohne diese Grenze wartete das Lesen womöglich endlos
+    control(&file, IOCTL_SET_TIMEOUT, &USBSCAN_TIMEOUT { TimeoutRead: 1, TimeoutWrite: 1, TimeoutEvent: 1 })?;
+    Ok(file)
+}
+
+/// Wartendes Lesen des Treibers abbrechen: Er meldet dann „Verbindung unterbrochen“ und gibt den Scanner frei
+unsafe fn release(port: &str) -> std::io::Result<()> {
+    control(&open_port(port)?, IOCTL_CANCEL_IO, &READ_DATA_PIPE)
+}
+
+/// Anweisung an den USB-Scannertreiber von Windows (usbscan.sys)
+unsafe fn control<T>(port: &std::fs::File, code: u32, input: &T) -> std::io::Result<()> {
+    let mut n = 0;
+    DeviceIoControl(HANDLE(port.as_raw_handle()), code, Some(std::ptr::from_ref(input).cast()), std::mem::size_of::<T>() as u32, None, 0, Some(&mut n), None)?;
+    Ok(())
+}
+
+/// Liegengebliebene Daten abholen und verwerfen; Ergebnis: Anzahl Bytes
+fn drain(port: &mut dyn Read, limit: Duration, tx: &Sender<Event>, cancel: &AtomicBool) -> u64 {
+    let (start, mut sum) = (Instant::now(), 0);
+    let mut buf = vec![0u8; 64 * 1024];
+    while start.elapsed() < limit && !cancel.load(Ordering::SeqCst) {
+        match port.read(&mut buf) {
+            Ok(n) if n > 0 => sum += n as u64,
+            // Nichts mehr da (Zeitgrenze)
+            _ => break,
+        }
+        let _ = tx.send(Event::Progress);
+    }
+    sum
 }
 
 /// Seite, die gerade ankommt; fertige gehen an [`collect`]
@@ -718,6 +821,8 @@ mod tests {
             let r = r.unwrap();
             assert_eq!((r.pages.len(), r.blank, r.warning, cancelled), (0, 2, None, false));
         }
+        // Fertig gemeldet, aber nichts geliefert
+        assert!(run(vec![Event::Done(Ok(()))], false, None).0.is_err_and(|e| e.contains("kein Bild")));
         // Gar kein Papier
         let r = run(vec![Event::Done(Err(failed(WIA_ERROR_PAPER_EMPTY, String::new())))], false, None).0;
         assert_eq!(r.err().as_deref(), Some("Kein Papier im Einzug."));
@@ -770,6 +875,34 @@ mod tests {
         if keep.is_none() {
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    /// Liefert die Stücke nacheinander, danach die Zeitgrenze wie der USB-Anschluss
+    struct Port(Vec<usize>);
+
+    impl Read for Port {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            Ok(self.0.remove(0).min(buf.len()))
+        }
+    }
+
+    #[test]
+    fn leftovers_are_drained() {
+        let (tx, rx) = mpsc::channel();
+        let go = AtomicBool::new(false);
+        assert_eq!(drain(&mut Port(vec![]), DRAIN, &tx, &go), 0);
+        assert_eq!(rx.try_iter().count(), 0);
+        let mut port = Port(vec![60_000, 10, 1]);
+        assert_eq!(drain(&mut port, DRAIN, &tx, &go), 60_011);
+        assert!(port.0.is_empty());
+        // Zählt als Lebenszeichen, sonst gäbe [`collect`] inzwischen auf
+        assert_eq!(rx.try_iter().count(), 3);
+        // Endlose Daten und Abbrechen
+        assert!(drain(&mut std::io::repeat(1), Duration::from_millis(50), &tx, &go) > 0);
+        assert_eq!(drain(&mut std::io::repeat(1), DRAIN, &tx, &AtomicBool::new(true)), 0);
     }
 
     #[test]
