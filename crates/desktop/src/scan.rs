@@ -25,7 +25,7 @@
 //! Zuschneiden, Aufbereiten und das Zusammenfügen zur PDF übernimmt die
 //! Scan-Ansicht der Oberfläche, die Texterkennung danach der Server.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -96,6 +96,8 @@ const WIA_ERROR_PAPER_EMPTY: u32 = 0x8021_0003;
 const DISP_E_EXCEPTION: i32 = 0x8002_0009_u32 as i32;
 const LOCALE_USER_DEFAULT: u32 = 0x0400;
 
+/// Endung der Rohdaten, die ein gescheiterter Durchgang im Scanner hinterließ (siehe [`drain`])
+const LEFTOVER: &str = "rest";
 /// So lange bleiben Seiten liegen, die die Oberfläche nicht abgeholt hat
 const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -214,9 +216,10 @@ unsafe fn feeder(id: String, duplex: bool, dpi: i32, tmp_dir: &Path, on_page: &d
     let stop = cancel.clone();
     let port = Arc::new(OnceLock::new());
     let found = port.clone();
+    let dir = tmp_dir.to_path_buf();
     let driver = std::thread::spawn(move || {
         let init = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let res = transfer(&id, duplex, dpi, &tx, &stop, &found);
+        let res = transfer(&id, duplex, dpi, &tx, &stop, &found, &dir);
         let _ = tx.send(Event::Done(res));
         if init.is_ok() {
             CoUninitialize();
@@ -363,7 +366,7 @@ fn collect(
 }
 
 /// Einzug einstellen und alles abholen
-unsafe fn transfer(id: &str, duplex: bool, dpi: i32, tx: &Sender<Event>, cancel: &Arc<AtomicBool>, port: &OnceLock<String>) -> WiaResult<()> {
+unsafe fn transfer(id: &str, duplex: bool, dpi: i32, tx: &Sender<Event>, cancel: &Arc<AtomicBool>, port: &OnceLock<String>, tmp_dir: &Path) -> WiaResult<()> {
     let manager: IWiaDevMgr2 = CoCreateInstance(&WiaDevMgr2, None, CLSCTX_LOCAL_SERVER)?;
     let root = manager.CreateDevice(0, &BSTR::from(id))?;
     if let Some(p) = usb_port(&root) {
@@ -404,7 +407,17 @@ unsafe fn transfer(id: &str, duplex: bool, dpi: i32, tx: &Sender<Event>, cancel:
             if e.code == WIA_ERROR_PAPER_EMPTY || cancel.load(Ordering::SeqCst) {
                 return Err(e);
             }
-            let left = port.get().and_then(|p| open_port(p).ok()).map_or(0, |mut p| drain(&mut p, DRAIN, tx, cancel));
+            let left = port.get().and_then(|p| open_port(p).ok()).map_or(0, |mut p| {
+                // Zur Fehlersuche aufheben, was der Scanner geschickt hat
+                let file = tmp_dir.join(new_name(LEFTOVER));
+                let mut keep = std::fs::File::create(&file).ok();
+                let n = drain(&mut p, keep.as_mut().map(|f| f as &mut dyn Write), DRAIN, tx, cancel);
+                if n == 0 {
+                    drop(keep);
+                    let _ = std::fs::remove_file(&file);
+                }
+                n
+            });
             if left == 0 || cancel.load(Ordering::SeqCst) {
                 return Err(e);
             }
@@ -478,13 +491,19 @@ unsafe fn control<T>(port: &std::fs::File, code: u32, input: &T) -> std::io::Res
     Ok(())
 }
 
-/// Liegengebliebene Daten abholen und verwerfen; Ergebnis: Anzahl Bytes
-fn drain(port: &mut dyn Read, limit: Duration, tx: &Sender<Event>, cancel: &AtomicBool) -> u64 {
+/// Liegengebliebene Daten abholen und nach `keep` schreiben; Ergebnis: Anzahl Bytes
+fn drain(port: &mut dyn Read, mut keep: Option<&mut dyn Write>, limit: Duration, tx: &Sender<Event>, cancel: &AtomicBool) -> u64 {
     let (start, mut sum) = (Instant::now(), 0);
     let mut buf = vec![0u8; 64 * 1024];
     while start.elapsed() < limit && !cancel.load(Ordering::SeqCst) {
         match port.read(&mut buf) {
-            Ok(n) if n > 0 => sum += n as u64,
+            Ok(n) if n > 0 => {
+                sum += n as u64;
+                // Abholen ist wichtiger als Aufheben (z. B. Datenträger voll)
+                if keep.as_mut().is_some_and(|k| k.write_all(&buf[..n]).is_err()) {
+                    keep = None;
+                }
+            }
             // Nichts mehr da (Zeitgrenze)
             _ => break,
         }
@@ -541,6 +560,9 @@ impl IWiaTransferCallback_Impl for Callback_Impl {
             return Err(S_FALSE.into());
         }
         let Some(p) = p else { return Ok(()) };
+        if cfg!(test) {
+            println!("  Meldung {} {} % {} Bytes 0x{:08X}", p.lMessage, p.lPercentComplete, p.ulTransferredBytes, p.hrErrorStatus.0);
+        }
         if p.lMessage == WIA_TRANSFER_MSG_END_OF_STREAM as i32 {
             return i.finish();
         }
@@ -862,16 +884,27 @@ mod tests {
     /// Mit echtem Scanner und eingelegtem Papier: `cargo test -p buero-desktop real_feeder -- --ignored --nocapture`.
     /// Mit `BUERO_SCAN_KEEP=<Ordner>` bleiben die Bilder zum Ansehen dort liegen,
     /// mit `BUERO_SCAN_SIMPLEX=1` wird nur einseitig gescannt, `BUERO_SCAN_DPI` setzt die Auflösung.
+    /// `BUERO_SCAN_AGAIN=<Sekunden>` scannt nach dieser Pause im selben Programm noch einmal.
     #[test]
     #[ignore = "braucht einen Scanner"]
     fn real_feeder() {
         let keep = std::env::var_os("BUERO_SCAN_KEEP").map(PathBuf::from);
         let dir = keep.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("buero-scan-real-{}", std::process::id())));
-        let start = Instant::now();
         let duplex = std::env::var_os("BUERO_SCAN_SIMPLEX").is_none();
         let dpi = std::env::var("BUERO_SCAN_DPI").ok().and_then(|d| d.parse().ok()).unwrap_or(FEEDER_DPI);
-        let r = acquire(&dir, duplex, dpi, &|n| println!("Seite {n}"));
-        println!("{:?}, {:.1?}", r.map(|r| (r.pages.len(), r.blank, r.warning)), start.elapsed());
+        let again = std::env::var("BUERO_SCAN_AGAIN").ok().and_then(|s| s.parse().ok()).map(Duration::from_secs);
+        for pause in std::iter::once(None).chain(again.map(Some)) {
+            std::thread::sleep(pause.unwrap_or_default());
+            // Wie im Programm: jeder Durchgang in seinem eigenen Thread
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                let start = Instant::now();
+                let r = acquire(&dir, duplex, dpi, &|n| println!("Seite {n}"));
+                println!("{:?}, {:.1?}", r.map(|r| (r.pages.len(), r.blank, r.warning)), start.elapsed());
+            })
+            .join()
+            .unwrap();
+        }
         if keep.is_none() {
             std::fs::remove_dir_all(&dir).unwrap();
         }
@@ -893,16 +926,18 @@ mod tests {
     fn leftovers_are_drained() {
         let (tx, rx) = mpsc::channel();
         let go = AtomicBool::new(false);
-        assert_eq!(drain(&mut Port(vec![]), DRAIN, &tx, &go), 0);
+        assert_eq!(drain(&mut Port(vec![]), None, DRAIN, &tx, &go), 0);
         assert_eq!(rx.try_iter().count(), 0);
         let mut port = Port(vec![60_000, 10, 1]);
-        assert_eq!(drain(&mut port, DRAIN, &tx, &go), 60_011);
+        let mut kept = Vec::new();
+        assert_eq!(drain(&mut port, Some(&mut kept), DRAIN, &tx, &go), 60_011);
+        assert_eq!(kept.len(), 60_011);
         assert!(port.0.is_empty());
         // Zählt als Lebenszeichen, sonst gäbe [`collect`] inzwischen auf
         assert_eq!(rx.try_iter().count(), 3);
         // Endlose Daten und Abbrechen
-        assert!(drain(&mut std::io::repeat(1), Duration::from_millis(50), &tx, &go) > 0);
-        assert_eq!(drain(&mut std::io::repeat(1), DRAIN, &tx, &AtomicBool::new(true)), 0);
+        assert!(drain(&mut std::io::repeat(1), None, Duration::from_millis(50), &tx, &go) > 0);
+        assert_eq!(drain(&mut std::io::repeat(1), None, DRAIN, &tx, &AtomicBool::new(true)), 0);
     }
 
     #[test]
