@@ -1414,9 +1414,9 @@ pub fn Scanner() -> impl IntoView {
                 </div>
             </div>
 
-            // Seitenübersicht
-            <Show when=move || mode.get() == Mode::Pages>
-                <div class="scan-view">
+            // Seitenübersicht; bleibt beim Zuschneiden unsichtbar stehen, damit die Scrollposition erhalten bleibt
+            <Show when=move || mode.get() != Mode::Camera>
+                <div class="scan-view" style:visibility=move || if mode.get() == Mode::Pages { "visible" } else { "hidden" }>
                     <div class="scan-bar">
                         <button class="icon" title="Schließen" aria-label="Schließen" on:click=move |_| close()><Icon name="x" /></button>
                         <span class="grow"><b>{move || match page_count() { 1 => "1 Seite".to_string(), n => format!("{n} Seiten") }}</b></span>
@@ -1670,7 +1670,7 @@ fn CropEditor(page: Page, on_done: Callback<Option<[f64; 8]>>) -> impl IntoView 
     };
 
     view! {
-        <div class="scan-view">
+        <div class="scan-view scan-over">
             <div class="scan-bar">
                 <button class="icon" title="Abbrechen" aria-label="Abbrechen" on:click=move |_| on_done.run(None)><Icon name="x" /></button>
                 <span class="grow"><b>"Zuschneiden"</b></span>
