@@ -2678,6 +2678,54 @@ pub struct PersonAttribute {
 pub struct PersonField {
     pub id: i64,
     pub name: String,
+    pub kind: FieldKind,
+    /// Werte zur Auswahl, nur bei [`FieldKind::Choice`]
+    pub options: Vec<String>,
+}
+
+/// Typ eines [`PersonField`]. Gespeichert wird immer Text: Datum als `YYYY-MM-DD`, „Ja“ bzw. „Nein“, Zahlen wie eingegeben.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldKind {
+    #[default]
+    Text,
+    Multiline,
+    Number,
+    Date,
+    Bool,
+    Choice,
+}
+
+impl FieldKind {
+    pub const ALL: [FieldKind; 6] =
+        [FieldKind::Text, FieldKind::Multiline, FieldKind::Number, FieldKind::Date, FieldKind::Bool, FieldKind::Choice];
+
+    /// Wie in der API und der Datenbank
+    pub fn key(self) -> &'static str {
+        match self {
+            FieldKind::Text => "text",
+            FieldKind::Multiline => "multiline",
+            FieldKind::Number => "number",
+            FieldKind::Date => "date",
+            FieldKind::Bool => "bool",
+            FieldKind::Choice => "choice",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FieldKind::Text => "Text",
+            FieldKind::Multiline => "Mehrzeiliger Text",
+            FieldKind::Number => "Zahl",
+            FieldKind::Date => "Datum",
+            FieldKind::Bool => "Ja/Nein",
+            FieldKind::Choice => "Auswahl",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        Self::ALL.into_iter().find(|k| k.key() == key).unwrap_or_default()
+    }
 }
 
 /// Statt eines Benutzers: die Arbeitszeiten aller (nur Verwalter)

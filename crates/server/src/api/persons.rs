@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
-use shared::{assignee_of, Person, PersonAttribute, PersonField, PersonInput, PersonLink, MAIN_ASSIGNEE};
+use shared::{assignee_of, FieldKind, Person, PersonAttribute, PersonField, PersonInput, PersonLink, MAIN_ASSIGNEE};
 
 use crate::auth::CurrentUser;
 use crate::db;
@@ -21,7 +21,7 @@ use crate::error::{AppError, AppResult};
 use crate::history::{self, Kind};
 use crate::rights::Rights;
 use crate::state::AppState;
-use crate::util::{now, valid_date};
+use crate::util::{date_to_ts, fmt_date, now, valid_date};
 
 #[derive(sqlx::FromRow)]
 struct Row {
@@ -72,7 +72,7 @@ pub async fn list(State(st): State<AppState>, rights: Rights, Extension(me): Ext
         )
         .await?;
     }
-    let fields: Vec<String> = load_fields(&st).await?.into_iter().map(|f| f.name.to_lowercase()).collect();
+    let fields: Vec<String> = load_fields(&st.pool).await?.into_iter().map(|f| f.name.to_lowercase()).collect();
     let persons = rows.into_iter().map(|r| {
         let user_id = if r.for_main { Some(MAIN_ASSIGNEE) } else { r.user_id };
         let own = user_id == Some(assignee_of(me.id));
@@ -124,11 +124,18 @@ fn check(mut i: PersonInput) -> AppResult<PersonInput> {
 /// `id`: vorhandene ändern; liefert `None`, wenn es sie nicht gibt.
 /// War der Benutzer schon mit einer anderen Person gekoppelt, gilt nur noch die neue Kopplung.
 async fn save(st: &AppState, id: Option<i64>, i: PersonInput) -> AppResult<Option<i64>> {
-    let i = check(i)?;
-    let attributes = serde_json::to_string(&i.attributes).map_err(anyhow::Error::from)?;
+    let mut i = check(i)?;
     let for_main = i.user_id == Some(MAIN_ASSIGNEE);
     let user = i.user_id.filter(|_| !for_main);
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let fields = load_fields(&mut *tx).await?;
+    for a in &mut i.attributes {
+        if let Some(f) = fields.iter().find(|f| f.name.to_lowercase() == a.name.to_lowercase()) {
+            a.value = normalize(f, &a.value)
+                .ok_or_else(|| AppError::bad_request(format!("{}: „{}“ passt nicht zum Typ „{}“", f.name, a.value, f.kind.label())))?;
+        }
+    }
+    let attributes = serde_json::to_string(&i.attributes).map_err(anyhow::Error::from)?;
     if let Some(u) = user {
         let found: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = ?)").bind(u).fetch_one(&mut *tx).await?;
         if !found {
@@ -208,50 +215,124 @@ pub async fn delete(State(st): State<AppState>, Path(id): Path<i64>) -> AppResul
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn load_fields(st: &AppState) -> AppResult<Vec<PersonField>> {
-    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM person_fields ORDER BY id").fetch_all(&st.pool).await?;
-    Ok(rows.into_iter().map(|(id, name)| PersonField { id, name }).collect())
+async fn load_fields(db: impl sqlx::SqliteExecutor<'_>) -> AppResult<Vec<PersonField>> {
+    let rows: Vec<(i64, String, String, String)> = sqlx::query_as("SELECT id, name, kind, options FROM person_fields ORDER BY id").fetch_all(db).await?;
+    let field = |(id, name, kind, options): (i64, String, String, String)| PersonField {
+        id,
+        name,
+        kind: FieldKind::from_key(&kind),
+        options: serde_json::from_str(&options).unwrap_or_default(),
+    };
+    Ok(rows.into_iter().map(field).collect())
+}
+
+/// Wert in der Schreibweise des Feldtyps; `None`, wenn er nicht dazu passt. Leer passt immer.
+fn normalize(f: &PersonField, value: &str) -> Option<String> {
+    let v = value.trim();
+    if v.is_empty() {
+        return Some(String::new());
+    }
+    match f.kind {
+        FieldKind::Text | FieldKind::Multiline => Some(v.to_string()),
+        FieldKind::Number => {
+            let digits = v.strip_prefix(['-', '+']).unwrap_or(v);
+            let ok = digits.starts_with(|c: char| c.is_ascii_digit())
+                && digits.ends_with(|c: char| c.is_ascii_digit())
+                && digits.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+                && digits.matches(',').count() <= 1;
+            ok.then(|| v.to_string())
+        }
+        FieldKind::Date => {
+            let parts: Option<Vec<u32>> = v.split('.').map(|p| p.trim().parse().ok()).collect();
+            let date = match parts.as_deref() {
+                Some([d, m, y]) => format!("{y:04}-{m:02}-{d:02}"),
+                _ => v.to_string(),
+            };
+            // Auch kein 30. Februar
+            date_to_ts(&date).is_some_and(|t| fmt_date(t) == date).then_some(date)
+        }
+        FieldKind::Bool => match v.to_lowercase().as_str() {
+            "ja" | "true" => Some("Ja".into()),
+            "nein" | "false" => Some("Nein".into()),
+            _ => None,
+        },
+        FieldKind::Choice => f.options.iter().find(|o| o.to_lowercase() == v.to_lowercase()).cloned(),
+    }
 }
 
 /// Angaben, die es bei allen Personen gibt
 pub async fn fields(State(st): State<AppState>) -> AppResult<Json<Vec<PersonField>>> {
-    Ok(Json(load_fields(&st).await?))
+    Ok(Json(load_fields(&st.pool).await?))
 }
 
-/// Feld anlegen bzw. umbenennen. Vorhandene Angaben, die (ohne Rücksicht auf Groß-/Kleinschreibung)
-/// wie das Feld heißen oder bisher hießen, bekommen seinen Namen.
-async fn save_field(st: &AppState, id: Option<i64>, name: &str) -> AppResult<i64> {
-    let name = name.trim();
-    if name.is_empty() {
+fn check_field(mut f: PersonField) -> AppResult<PersonField> {
+    f.name = f.name.trim().to_string();
+    if f.name.is_empty() {
         return Err(AppError::bad_request("Das Feld braucht eine Bezeichnung"));
     }
+    let mut options: Vec<String> = Vec::new();
+    if f.kind == FieldKind::Choice {
+        for o in f.options.iter().map(|o| o.trim()).filter(|o| !o.is_empty()) {
+            if !options.iter().any(|x| x.to_lowercase() == o.to_lowercase()) {
+                options.push(o.to_string());
+            }
+        }
+        if options.is_empty() {
+            return Err(AppError::bad_request("Eine Auswahl braucht mindestens einen Wert"));
+        }
+    }
+    f.options = options;
+    Ok(f)
+}
+
+/// Feld anlegen bzw. ändern. Vorhandene Angaben, die (ohne Rücksicht auf Groß-/Kleinschreibung)
+/// wie das Feld heißen oder bisher hießen, bekommen seinen Namen. Passt eine davon nicht zum Typ,
+/// bleibt alles, wie es war.
+async fn save_field(st: &AppState, id: Option<i64>, f: PersonField) -> AppResult<i64> {
+    let f = check_field(f)?;
     let persons: Vec<i64> = sqlx::query_scalar("SELECT id FROM persons").fetch_all(&st.pool).await?;
     let before = history::take(&st.pool, Kind::Person, &persons).await;
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let all: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM person_fields").fetch_all(&mut *tx).await?;
-    if all.iter().any(|f| Some(f.0) != id && f.1.to_lowercase() == name.to_lowercase()) {
-        return Err(AppError::bad_request(format!("Das Feld „{name}“ gibt es schon")));
+    let all = load_fields(&mut *tx).await?;
+    if all.iter().any(|x| Some(x.id) != id && x.name.to_lowercase() == f.name.to_lowercase()) {
+        return Err(AppError::bad_request(format!("Das Feld „{}“ gibt es schon", f.name)));
     }
-    let mut names = vec![name.to_lowercase()];
-    let id = match id {
-        Some(id) => {
-            let old = all.into_iter().find(|f| f.0 == id).ok_or_else(AppError::not_found)?;
-            names.push(old.1.to_lowercase());
-            sqlx::query("UPDATE person_fields SET name = ? WHERE id = ?").bind(name).bind(id).execute(&mut *tx).await?;
-            id
-        }
-        None => sqlx::query_scalar("INSERT INTO person_fields (name) VALUES (?) RETURNING id").bind(name).fetch_one(&mut *tx).await?,
+    let options = serde_json::to_string(&f.options).map_err(anyhow::Error::from)?;
+    let mut names = vec![f.name.to_lowercase()];
+    if let Some(id) = id {
+        let old = all.into_iter().find(|x| x.id == id).ok_or_else(AppError::not_found)?;
+        names.push(old.name.to_lowercase());
+    }
+    let sql = match id {
+        Some(_) => "UPDATE person_fields SET name = ?1, kind = ?2, options = ?3 WHERE id = ?4 RETURNING id",
+        None => "INSERT INTO person_fields (name, kind, options) VALUES (?1, ?2, ?3) RETURNING id",
     };
-    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, attributes FROM persons WHERE attributes <> '[]'").fetch_all(&mut *tx).await?;
-    for (person, json) in rows {
+    let mut q = sqlx::query_scalar(sql).bind(&f.name).bind(f.kind.key()).bind(options);
+    if let Some(id) = id {
+        q = q.bind(id);
+    }
+    let id = q.fetch_one(&mut *tx).await?;
+    let rows: Vec<(i64, String, String)> =
+        sqlx::query_as("SELECT id, name, attributes FROM persons WHERE attributes <> '[]' ORDER BY name COLLATE NOCASE").fetch_all(&mut *tx).await?;
+    let mut unfit = Vec::new();
+    for (person, person_name, json) in rows {
         let mut list: Vec<PersonAttribute> = serde_json::from_str(&json).map_err(anyhow::Error::from)?;
         for a in list.iter_mut().filter(|a| names.contains(&a.name.to_lowercase())) {
-            a.name = name.to_string();
+            a.name = f.name.clone();
+            match normalize(&f, &a.value) {
+                Some(v) => a.value = v,
+                None => unfit.push(format!("„{}“ bei {person_name}", a.value)),
+            }
         }
         let new = serde_json::to_string(&list).map_err(anyhow::Error::from)?;
         if new != json {
             sqlx::query("UPDATE persons SET attributes = ? WHERE id = ?").bind(new).bind(person).execute(&mut *tx).await?;
         }
+    }
+    if !unfit.is_empty() {
+        let more = if unfit.len() > 3 { format!(" und {} weitere", unfit.len() - 3) } else { String::new() };
+        unfit.truncate(3);
+        return Err(AppError::bad_request(format!("Vorhandene Werte passen nicht zu „{}“: {}{more}. Bitte erst dort ändern.", f.kind.label(), unfit.join(", "))));
     }
     tx.commit().await?;
     before.record(&st.pool).await;
@@ -259,11 +340,11 @@ async fn save_field(st: &AppState, id: Option<i64>, name: &str) -> AppResult<i64
 }
 
 pub async fn create_field(State(st): State<AppState>, Json(f): Json<PersonField>) -> AppResult<Json<i64>> {
-    Ok(Json(save_field(&st, None, &f.name).await?))
+    Ok(Json(save_field(&st, None, f).await?))
 }
 
-pub async fn rename_field(State(st): State<AppState>, Path(id): Path<i64>, Json(f): Json<PersonField>) -> AppResult<StatusCode> {
-    save_field(&st, Some(id), &f.name).await?;
+pub async fn update_field(State(st): State<AppState>, Path(id): Path<i64>, Json(f): Json<PersonField>) -> AppResult<StatusCode> {
+    save_field(&st, Some(id), f).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -348,6 +429,34 @@ mod tests {
         assert_eq!(admin("DELETE", format!("/api/person-fields/{id}"), Value::Null).await.0, StatusCode::NOT_FOUND);
         assert_eq!(shown().await.as_array().unwrap().len(), 2);
         assert_eq!(admin("GET", "/api/person-fields".into(), Value::Null).await.1.as_array().unwrap().len(), 1);
+
+        // Typen: Vorhandenes wird umgeschrieben; passt etwas nicht, ändert sich nichts
+        let list = json!([{ "name": "Hobby", "value": "Chor" }, { "name": "geimpft", "value": "1.2.2024" }]);
+        let person = admin("POST", "/api/persons".into(), json!({ "name": "Bernd", "attributes": list })).await.1;
+        let values = || async { admin("GET", "/api/persons".into(), Value::Null).await.1[1]["attributes"].clone() };
+        let (status, e) = admin("POST", "/api/person-fields".into(), json!({ "name": "Hobby", "kind": "number" })).await;
+        assert!(status == StatusCode::BAD_REQUEST && e.to_string().contains("„Chor“ bei Anna, „Chor“ bei Bernd"), "{e}");
+        let d = admin("POST", "/api/person-fields".into(), json!({ "name": "Geimpft", "kind": "date" })).await.1;
+        assert_eq!(values().await[0], json!({ "name": "Geimpft", "value": "2024-02-01" }));
+        assert_eq!(admin("PUT", format!("/api/person-fields/{d}"), json!({ "name": "Impfung", "kind": "bool" })).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(values().await[0]["name"], "Geimpft");
+        for bad in [json!({ "name": "x", "kind": "choice", "options": [" "] }), json!({ "name": "Hobby", "kind": "choice", "options": ["Sport"] })] {
+            assert_eq!(admin("POST", "/api/person-fields".into(), bad).await.0, StatusCode::BAD_REQUEST);
+        }
+        let choice = json!({ "name": "Hobby", "kind": "choice", "options": [" Chor ", "chor", "Sport"] });
+        assert_eq!(admin("POST", "/api/person-fields".into(), choice).await.0, OK);
+        admin("POST", "/api/person-fields".into(), json!({ "name": "Zahl", "kind": "number" })).await;
+        admin("POST", "/api/person-fields".into(), json!({ "name": "Ja", "kind": "bool" })).await;
+        let (_, f) = admin("GET", "/api/person-fields".into(), Value::Null).await;
+        assert_eq!((&f[2]["kind"], &f[2]["options"]), (&json!("choice"), &json!(["Chor", "Sport"])));
+        for (name, value, ok) in [
+            ("Hobby", "sport", true), ("Hobby", "Lesen", false), ("Geimpft", "2024-02-30", false), ("Geimpft", "", true), ("Zahl", "-1.234,5", true),
+            ("Zahl", "1,2,3", false), ("Zahl", "44 cm", false), ("Ja", "ja", true), ("Ja", "vielleicht", false),
+        ] {
+            let status = admin("PUT", format!("/api/persons/{person}"), json!({ "name": "Bernd", "attributes": [{ "name": name, "value": value }] })).await.0;
+            assert_eq!(status, if ok { NO_CONTENT } else { StatusCode::BAD_REQUEST }, "{name}: {value}");
+        }
+        assert_eq!(values().await, json!([{ "name": "Ja", "value": "Ja" }]));
 
         // Nur Verwalter
         admin("POST", "/api/users".into(), json!({ "name": "anna", "password": "geheim-anna" })).await;

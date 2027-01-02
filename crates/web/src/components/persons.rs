@@ -7,7 +7,7 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::{BankOverview, BulkUpdate, Contract, DocumentDetail, DocumentUpdate, Person, PersonAttribute, PersonField, PersonInput, PersonLink, MAIN_ASSIGNEE};
+use shared::{BankOverview, BulkUpdate, Contract, DocumentDetail, DocumentUpdate, FieldKind, Person, PersonAttribute, PersonField, PersonInput, PersonLink, MAIN_ASSIGNEE};
 
 use crate::dialog;
 use crate::icons::Icon;
@@ -271,6 +271,12 @@ struct Options {
     fields: RwSignal<Vec<PersonField>>,
 }
 
+/// Wert zum Anzeigen: Datum in deutscher Schreibweise
+fn shown(value: &str) -> String {
+    let date = value.len() == 10 && value.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
+    if date { format_date(value) } else { value.to_string() }
+}
+
 async fn load_fields(c: Ctx, fields: RwSignal<Vec<PersonField>>) {
     match c.api.get("/api/person-fields").await {
         Ok(v) => {
@@ -314,7 +320,7 @@ pub fn PersonsView() -> impl IntoView {
         let q = query.get().to_lowercase();
         let hit = |p: &Person| {
             let d = &p.data;
-            let fields = [&d.name, &d.email, &d.phone, &d.address, &d.note].into_iter().chain(d.attributes.iter().flat_map(|a| [&a.name, &a.value]));
+            let fields = [&d.name, &d.email, &d.phone, &d.address, &d.note].into_iter().cloned().chain(d.attributes.iter().flat_map(|a| [a.name.clone(), shown(&a.value)]));
             let fields: Vec<String> = fields.map(|s| s.to_lowercase()).collect();
             q.split_whitespace().all(|w| fields.iter().any(|s| s.contains(w)))
         };
@@ -429,7 +435,7 @@ fn PersonDetail(id: i64, item: Memo<Person>, editing: RwSignal<Option<Edit>>, op
             {line("Telefon", |d| d.phone.clone())}
             {line("Anschrift", |d| d.address.clone())}
             {move || item.with(|p| p.data.attributes.clone()).into_iter().map(|a| view! {
-                <p class="contract-note small"><span class="muted">{a.name}": "</span>{if a.value.is_empty() { "–".into() } else { a.value }}</p>
+                <p class="contract-note small"><span class="muted">{a.name}": "</span>{if a.value.is_empty() { "–".into() } else { shown(&a.value) }}</p>
             }).collect_view()}
             {line("Notiz", |d| d.note.clone())}
             <div class="button-row">
@@ -508,67 +514,117 @@ fn Linked(person: i64, item: Memo<Person>, kind: &'static str, options: RwSignal
 #[component]
 fn FieldsDialog(open: RwSignal<bool>, fields: RwSignal<Vec<PersonField>>) -> impl IntoView {
     let c = ctx();
-    let change = move |method: &'static str, path: String, name: String| async move {
-        let body = (method != "DELETE").then_some(PersonField { name, ..Default::default() });
-        if let Err(e) = c.api.send_empty(method, &path, body.as_ref()).await {
-            c.notify(e, true);
-        }
-        load_fields(c, fields).await;
-        c.load_persons().await;
+    // Feld in Bearbeitung (Nummer 0: neues) und der Text mit den Werten zur Auswahl
+    let editing = RwSignal::new(None::<PersonField>);
+    let options = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let edit = move |f: PersonField| {
+        options.set(f.options.join("\n"));
+        editing.set(Some(f));
     };
-    let add = move |_| spawn_local(async move {
-        if let Some(name) = dialog::prompt("Neues Feld für alle Personen", "").placeholder("z. B. Steuer-ID").ok("Anlegen").ask_text().await {
-            change("POST", "/api/person-fields".into(), name).await;
-        }
-    });
-    let rename = move |f: PersonField| spawn_local(async move {
-        if let Some(name) = dialog::prompt("Feld umbenennen", "Gilt für alle Personen.").value(f.name).ok("Umbenennen").ask_text().await {
-            change("PUT", format!("/api/person-fields/{}", f.id), name).await;
-        }
-    });
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let Some(mut f) = editing.get_untracked() else { return };
+        f.options = options.get_untracked().lines().map(str::to_string).collect();
+        busy.set(true);
+        spawn_local(async move {
+            let (method, path) = if f.id == 0 { ("POST", "/api/person-fields".to_string()) } else { ("PUT", format!("/api/person-fields/{}", f.id)) };
+            match c.api.send_empty(method, &path, Some(&f)).await {
+                Ok(()) => {
+                    load_fields(c, fields).await;
+                    c.load_persons().await;
+                    let _ = editing.try_set(None);
+                }
+                Err(e) => c.notify(e, true),
+            }
+            let _ = busy.try_set(false);
+        });
+    };
     let remove = move |f: PersonField| dialog::confirm_then(
         dialog::confirm(format!("Feld „{}“ entfernen?", f.name), "Schon ausgefüllte Werte bleiben als einzelne Angaben bei den Personen stehen.").ok("Entfernen").danger(),
-        move || spawn_local(change("DELETE", format!("/api/person-fields/{}", f.id), String::new())),
+        move || spawn_local(async move {
+            send(c, "DELETE", format!("/api/person-fields/{}", f.id)).await;
+            load_fields(c, fields).await;
+        }),
     );
+    let name_input = NodeRef::<leptos::html::Input>::new();
+    Effect::new(move |_| {
+        if let Some(i) = name_input.get() {
+            request_animation_frame(move || { let _ = i.focus(); });
+        }
+    });
+    let is_editing = Memo::new(move |_| editing.with(Option::is_some));
+    let form = move || view! {
+        <form class="contract-editor person-field-form" on:submit=submit>
+            <label>"Bezeichnung"
+                <input type="text" autocomplete="off" placeholder="z. B. Steuer-ID" node_ref=name_input
+                    prop:value=move || editing.with(|f| f.as_ref().map(|f| f.name.clone()).unwrap_or_default())
+                    on:input=move |ev| editing.update(|f| if let Some(f) = f { f.name = event_target_value(&ev) }) />
+            </label>
+            <label>"Typ"
+                <select on:change=move |ev| editing.update(|f| if let Some(f) = f { f.kind = FieldKind::from_key(&event_target_value(&ev)) })>
+                    {FieldKind::ALL.map(|k| view! {
+                        <option value=k.key() selected=editing.with_untracked(|f| f.as_ref().is_some_and(|f| f.kind == k))>{k.label()}</option>
+                    }).collect_view()}
+                </select>
+            </label>
+            <Show when=move || editing.with(|f| f.as_ref().is_some_and(|f| f.kind == FieldKind::Choice))>
+                <label>"Werte zur Auswahl (einer je Zeile)"
+                    <textarea rows="4" prop:value=move || options.get() on:input=move |ev| options.set(event_target_value(&ev))></textarea>
+                </label>
+            </Show>
+            <div class="dialog-actions">
+                <button type="button" on:click=move |_| editing.set(None)>"Abbrechen"</button>
+                <button type="submit" class="primary" disabled=move || busy.get() || editing.with(|f| f.as_ref().is_none_or(|f| f.name.trim().is_empty()))>"Speichern"</button>
+            </div>
+        </form>
+    };
     let handle = window_event_listener(leptos::ev::keydown, move |ev| {
         if ev.key() == "Escape" && !dialog::is_open() {
             ev.prevent_default();
-            open.set(false);
+            if is_editing.get_untracked() { editing.set(None) } else { open.set(false) }
         }
     });
     on_cleanup(move || handle.remove());
     view! {
-        <div class="modal-bg dialog-bg person-fields" on:click=move |_| open.set(false)>
+        <div class="modal-bg dialog-bg person-fields" on:click=move |_| if !is_editing.get_untracked() { open.set(false) }>
             <div class="card modal dialog" role="dialog" aria-modal="true" on:click=|ev| ev.stop_propagation()>
                 <div class="dialog-head">
-                    <h3>"Felder für alle Personen"</h3>
+                    <h3>{move || match editing.with(|f| f.as_ref().map(|f| f.id)) {
+                        None => "Felder für alle Personen",
+                        Some(0) => "Neues Feld für alle Personen",
+                        Some(_) => "Feld bearbeiten",
+                    }}</h3>
                     <button type="button" class="icon" title="Schließen" aria-label="Schließen" on:click=move |_| open.set(false)><Icon name="x" /></button>
                 </div>
-                <p class="muted small">"Diese Felder stehen bei jeder Person zum Ausfüllen bereit. Angaben, die schon so heißen, gehören dann dazu."</p>
-                <ul class="contract-rules">
-                    {move || fields.get().into_iter().map(|f| {
-                        let (to_rename, to_remove) = (f.clone(), f.clone());
-                        view! {
-                            <li>
-                                <span class="grow">{f.name}</span>
-                                <button type="button" class="icon" title="Umbenennen" aria-label="Umbenennen" on:click=move |_| rename(to_rename.clone())><Icon name="pencil" class="sm" /></button>
-                                <button type="button" class="icon" title="Entfernen" aria-label="Entfernen" on:click=move |_| remove(to_remove.clone())><Icon name="x" class="sm" /></button>
-                            </li>
-                        }
-                    }).collect_view()}
-                </ul>
-                <div class="dialog-actions">
-                    <button type="button" class="primary" on:click=add><Icon name="plus" class="sm" />"Feld hinzufügen"</button>
-                </div>
+                <Show when=move || !is_editing.get() fallback=form>
+                    <p class="muted small">"Diese Felder stehen bei jeder Person zum Ausfüllen bereit. Angaben, die schon so heißen, gehören dann dazu."</p>
+                    <ul class="contract-rules">
+                        {move || fields.get().into_iter().map(|f| {
+                            let (to_edit, to_remove) = (f.clone(), f.clone());
+                            view! {
+                                <li>
+                                    <span class="grow">{f.name}" "<span class="muted small">{f.kind.label()}</span></span>
+                                    <button type="button" class="icon" title="Bearbeiten" aria-label="Bearbeiten" on:click=move |_| edit(to_edit.clone())><Icon name="pencil" class="sm" /></button>
+                                    <button type="button" class="icon" title="Entfernen" aria-label="Entfernen" on:click=move |_| remove(to_remove.clone())><Icon name="x" class="sm" /></button>
+                                </li>
+                            }
+                        }).collect_view()}
+                    </ul>
+                    <div class="dialog-actions">
+                        <button type="button" class="primary" on:click=move |_| edit(PersonField::default())><Icon name="plus" class="sm" />"Feld hinzufügen"</button>
+                    </div>
+                </Show>
             </div>
         </div>
     }
 }
 
-/// Weitere Angaben: zuerst die Felder aller Personen (`shared` Stück, Bezeichnung fest),
+/// Weitere Angaben: zuerst die Felder aller Personen (Bezeichnung fest, Eingabe je nach Typ),
 /// dann eigene mit frei gewählter Bezeichnung; leere Zeilen lässt der Server weg
 #[component]
-fn AttributeEditor(form: RwSignal<PersonInput>, shared: usize) -> impl IntoView {
+fn AttributeEditor(form: RwSignal<PersonInput>, fields: Vec<PersonField>) -> impl IntoView {
+    let shared = fields.len();
     let c = ctx();
     let count = Memo::new(move |_| form.with(|f| f.attributes.len()));
     // Schon verwendete Bezeichnungen, damit sie bei allen Personen gleich heißen
@@ -592,7 +648,7 @@ fn AttributeEditor(form: RwSignal<PersonInput>, shared: usize) -> impl IntoView 
     };
     let input = move |i: usize, label: &'static str, names: Option<&'static str>, get: fn(&mut PersonAttribute) -> &mut String| {
         view! {
-            <input type="text" autocomplete="off" placeholder=label aria-label=Some(label).filter(|l| !l.is_empty()) list=names
+            <input type="text" autocomplete="off" placeholder=label aria-label=label list=names
                 prop:value=move || form.get().attributes.get_mut(i).map(|a| get(a).clone()).unwrap_or_default()
                 on:input=move |ev| form.update(|f| if let Some(a) = f.attributes.get_mut(i) { *get(a) = event_target_value(&ev) }) />
         }
@@ -600,9 +656,7 @@ fn AttributeEditor(form: RwSignal<PersonInput>, shared: usize) -> impl IntoView 
     view! {
         <div class="person-attributes" node_ref=list>
             <div class="field-label">"Weitere Angaben"</div>
-            {(0..shared).map(|i| view! {
-                <label>{form.with_untracked(|f| f.attributes[i].name.clone())}{input(i, "", None, |a| &mut a.value)}</label>
-            }).collect_view()}
+            {fields.into_iter().enumerate().map(|(i, f)| view! { <label>{f.name.clone()}<FieldInput form=form index=i field=f /></label> }).collect_view()}
             <For each=move || shared..count.get() key=|i| *i let:i>
                 <div class="person-attribute">
                     {input(i, "Bezeichnung", Some("person-attribute-names"), |a| &mut a.name)}
@@ -619,16 +673,40 @@ fn AttributeEditor(form: RwSignal<PersonInput>, shared: usize) -> impl IntoView 
     }
 }
 
+/// Eingabe für ein Feld aller Personen; `index`: Stelle in den Angaben
+#[component]
+fn FieldInput(form: RwSignal<PersonInput>, index: usize, field: PersonField) -> impl IntoView {
+    let value = move || form.with(|f| f.attributes.get(index).map(|a| a.value.clone()).unwrap_or_default());
+    let set = move |ev: leptos::ev::Event| form.update(|f| if let Some(a) = f.attributes.get_mut(index) { a.value = event_target_value(&ev) });
+    let select = move |options: Vec<String>| {
+        let now = untrack(value);
+        view! {
+            <select on:change=set>
+                <option value="" selected=now.is_empty()>"–"</option>
+                {options.into_iter().map(|o| view! { <option value=o.clone() selected=o == now>{o.clone()}</option> }).collect_view()}
+            </select>
+        }.into_any()
+    };
+    match field.kind {
+        FieldKind::Text => view! { <input type="text" autocomplete="off" prop:value=value on:input=set /> }.into_any(),
+        FieldKind::Number => view! { <input type="text" inputmode="decimal" autocomplete="off" prop:value=value on:input=set /> }.into_any(),
+        FieldKind::Multiline => view! { <textarea rows="2" prop:value=value on:input=set></textarea> }.into_any(),
+        FieldKind::Date => view! { <input type="date" prop:value=value on:change=set /> }.into_any(),
+        FieldKind::Bool => select(vec!["Ja".into(), "Nein".into()]),
+        FieldKind::Choice => select(field.options),
+    }
+}
+
 #[component]
 fn Editor(editing: RwSignal<Option<Edit>>, edit: Edit, fields: Vec<PersonField>) -> impl IntoView {
     let c = ctx();
     let (id, mut data) = edit;
     // Felder aller Personen vorn, auch noch leere
     let shared = fields.len();
-    for (i, f) in fields.into_iter().enumerate() {
+    for (i, f) in fields.iter().enumerate() {
         let found = data.attributes.iter().skip(i).position(|a| a.name.to_lowercase() == f.name.to_lowercase());
         let value = found.map(|n| data.attributes.remove(i + n).value).unwrap_or_default();
-        data.attributes.insert(i, PersonAttribute { name: f.name, value });
+        data.attributes.insert(i, PersonAttribute { name: f.name.clone(), value });
     }
     let user = data.user_id;
     let form = RwSignal::new(data);
@@ -710,7 +788,7 @@ fn Editor(editing: RwSignal<Option<Edit>>, edit: Edit, fields: Vec<PersonField>)
                     {input("Telefon", "tel", |f| &mut f.phone)}
                 </div>
                 {area("Anschrift", |f| &mut f.address)}
-                <AttributeEditor form=form shared=shared />
+                <AttributeEditor form=form fields=fields />
                 {area("Notiz (nur für Verwalter sichtbar)", |f| &mut f.note)}
                 <label>"Gekoppelter Benutzer"
                     <select on:change=move |ev| form.update(|f| f.user_id = event_target_value(&ev).parse().ok())>

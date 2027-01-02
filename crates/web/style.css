@@ -1348,6 +1348,7 @@ button.danger-solid:hover { filter: brightness(1.08); border-color: var(--danger
 .bank-persons { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; }
 .person-attributes { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .person-attributes > label { width: 100%; }
+.person-field-form { display: flex; flex-direction: column; gap: 12px; }
 .person-attribute { display: flex; align-items: center; gap: 6px; width: 100%; }
 .person-attribute input { flex: 3; min-width: 0; }
 .person-attribute input:first-child { flex-grow: 2; }

@@ -119,7 +119,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/contracts/{id}/documents/{doc}", axum::routing::put(contracts::add_document).delete(contracts::remove_document))
         .route("/api/persons", post(persons::create))
         .route("/api/person-fields", get(persons::fields).post(persons::create_field))
-        .route("/api/person-fields/{id}", axum::routing::put(persons::rename_field).delete(persons::delete_field))
+        .route("/api/person-fields/{id}", axum::routing::put(persons::update_field).delete(persons::delete_field))
         .route("/api/persons/{id}", axum::routing::put(persons::update).delete(persons::delete))
         .route("/api/persons/{id}/{kind}/{target}", axum::routing::put(persons::add_link).delete(persons::remove_link))
         .route("/api/projects", post(projects::create))
