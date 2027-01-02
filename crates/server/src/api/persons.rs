@@ -32,6 +32,8 @@ struct Row {
     phone: String,
     address: String,
     note: String,
+    /// JSON
+    attributes: String,
     user_id: Option<i64>,
     for_main: bool,
     document_count: i64,
@@ -75,7 +77,8 @@ pub async fn list(State(st): State<AppState>, rights: Rights, Extension(me): Ext
         let own = user_id == Some(assignee_of(me.id));
         let mut data = PersonInput { name: r.name, ..Default::default() };
         if me.admin || own {
-            data = PersonInput { birth_date: r.birth_date, email: r.email, phone: r.phone, address: r.address, user_id, ..data };
+            let attributes = serde_json::from_str(&r.attributes).unwrap_or_default();
+            data = PersonInput { birth_date: r.birth_date, email: r.email, phone: r.phone, address: r.address, attributes, user_id, ..data };
         }
         if me.admin {
             data.note = r.note;
@@ -103,6 +106,15 @@ fn check(mut i: PersonInput) -> AppResult<PersonInput> {
     if i.birth_date.as_deref().is_some_and(|d| !valid_date(d)) {
         return Err(AppError::bad_request("Ungültiges Datum"));
     }
+    for a in &mut i.attributes {
+        a.name = a.name.trim().to_string();
+        a.value = a.value.trim().to_string();
+    }
+    // Leer gebliebene Zeilen
+    i.attributes.retain(|a| !a.name.is_empty() || !a.value.is_empty());
+    if let Some(a) = i.attributes.iter().find(|a| a.name.is_empty()) {
+        return Err(AppError::bad_request(format!("Die Angabe „{}“ braucht eine Bezeichnung", a.value)));
+    }
     Ok(i)
 }
 
@@ -110,6 +122,7 @@ fn check(mut i: PersonInput) -> AppResult<PersonInput> {
 /// War der Benutzer schon mit einer anderen Person gekoppelt, gilt nur noch die neue Kopplung.
 async fn save(st: &AppState, id: Option<i64>, i: PersonInput) -> AppResult<Option<i64>> {
     let i = check(i)?;
+    let attributes = serde_json::to_string(&i.attributes).map_err(anyhow::Error::from)?;
     let for_main = i.user_id == Some(MAIN_ASSIGNEE);
     let user = i.user_id.filter(|_| !for_main);
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -124,11 +137,11 @@ async fn save(st: &AppState, id: Option<i64>, i: PersonInput) -> AppResult<Optio
         sqlx::query("UPDATE persons SET for_main = 0 WHERE for_main AND id IS NOT ?").bind(id).execute(&mut *tx).await?;
     }
     let sql = if id.is_some() {
-        "UPDATE persons SET name = ?1, birth_date = ?2, email = ?3, phone = ?4, address = ?5, note = ?6, user_id = ?7, for_main = ?8 \
-         WHERE id = ?9 RETURNING id"
+        "UPDATE persons SET name = ?1, birth_date = ?2, email = ?3, phone = ?4, address = ?5, note = ?6, user_id = ?7, for_main = ?8, \
+         attributes = ?9 WHERE id = ?10 RETURNING id"
     } else {
-        "INSERT INTO persons (name, birth_date, email, phone, address, note, user_id, for_main, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id"
+        "INSERT INTO persons (name, birth_date, email, phone, address, note, user_id, for_main, attributes, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING id"
     };
     let found = sqlx::query_scalar(sql)
         .bind(i.name)
@@ -139,6 +152,7 @@ async fn save(st: &AppState, id: Option<i64>, i: PersonInput) -> AppResult<Optio
         .bind(i.note)
         .bind(user)
         .bind(for_main)
+        .bind(attributes)
         .bind(id.unwrap_or_else(now))
         .fetch_optional(&mut *tx)
         .await?;
@@ -257,12 +271,13 @@ mod tests {
         };
 
         // Anlegen und prüfen
-        for bad in [json!({ "name": " " }), json!({ "name": "x", "birth_date": "1.2.90" }), json!({ "name": "x", "user_id": 99 })] {
+        for bad in [json!({ "name": " " }), json!({ "name": "x", "birth_date": "1.2.90" }), json!({ "name": "x", "user_id": 99 }), json!({ "name": "x", "attributes": [{ "name": " ", "value": "1" }] })] {
             assert_eq!(admin("POST", "/api/persons".into(), bad).await.0, StatusCode::BAD_REQUEST);
         }
-        let full = json!({ "name": "Anna Schmidt", "birth_date": "1990-02-01", "email": "a@example.org", "note": "Interna", "user_id": anna_id });
+        let full = json!({ "name": "Anna Schmidt", "birth_date": "1990-02-01", "email": "a@example.org", "note": "Interna", "user_id": anna_id,
+            "attributes": [{ "name": " Steuer-ID ", "value": "4711" }, { "name": "", "value": " " }, { "name": "Blutgruppe", "value": "0+" }] });
         let a = admin("POST", "/api/persons".into(), full.clone()).await.1.as_i64().unwrap();
-        let b = admin("POST", "/api/persons".into(), json!({ "name": "Bernd", "phone": "0123", "user_id": -1 })).await.1.as_i64().unwrap();
+        let b = admin("POST", "/api/persons".into(), json!({ "name": "Bernd", "phone": "0123", "user_id": -1, "attributes": [{ "name": "Schuhgröße", "value": "44" }] })).await.1.as_i64().unwrap();
 
         // Dokumente: einzeln und mehrere, filtern, über den Namen finden
         let mut docs = Vec::new();
@@ -292,13 +307,15 @@ mod tests {
         }
         let (_, v) = admin("GET", "/api/persons".into(), Value::Null).await;
         assert_eq!((&v[0]["contracts"], &v[0]["accounts"]), (&json!([{ "id": k, "name": "Strom" }]), &json!([{ "id": 1, "name": "DE1" }])));
+        assert_eq!(v[0]["attributes"], json!([{ "name": "Steuer-ID", "value": "4711" }, { "name": "Blutgruppe", "value": "0+" }]));
         assert_eq!((v[0]["own"].as_bool(), v[1]["own"].as_bool(), v[1]["user_id"].as_i64()), (Some(false), Some(true), Some(-1)));
 
         // Benutzer: Namen aller, Angaben nur zur eigenen Person, keine Verträge; zählt nur Sichtbares
         let (_, v) = user("GET", "/api/persons".into(), Value::Null).await;
         assert_eq!((v[0]["own"].as_bool(), v[0]["email"].as_str(), v[0]["document_count"].as_i64()), (Some(true), Some("a@example.org"), Some(1)));
+        assert_eq!(v[0]["attributes"][0]["value"], "4711");
         let text = v.to_string();
-        for no in ["Interna", "Strom", "DE1", "0123", "-1"] {
+        for no in ["Interna", "Strom", "DE1", "0123", "Schuhgröße", "-1"] {
             assert!(!text.contains(no), "{no}: {text}");
         }
         assert_eq!(total(user("GET", format!("/api/documents?persons={a}"), Value::Null).await), 1);
@@ -329,10 +346,10 @@ mod tests {
         assert_eq!(admin("GET", "/api/contracts".into(), Value::Null).await.1.as_array().unwrap().len(), 1);
         let (_, v) = admin("GET", "/api/history?kind=person".into(), Value::Null).await;
         let fields: Vec<&str> = v["items"].as_array().unwrap().iter().map(|c| c["field"].as_str().unwrap()).collect();
-        for f in ["created", "user", "contract", "account", "email", "deleted"] {
+        for f in ["created", "user", "contract", "account", "email", "attributes", "deleted"] {
             assert!(fields.contains(&f), "{f}: {fields:?}");
         }
-        assert!(!v.to_string().contains("example.org"));
+        assert!(!v.to_string().contains("example.org") && !v.to_string().contains("4711"));
         cleanup_test_state(&st);
     }
 }

@@ -54,7 +54,7 @@ pub enum Kind {
 }
 
 /// Felder, deren Inhalt nicht in den Verlauf kommt
-const SECRET: [&str; 6] = ["note", "steps", "password", "email", "phone", "address"];
+const SECRET: [&str; 7] = ["note", "steps", "password", "email", "phone", "address", "attributes"];
 
 /// Längere Namen kürzen
 const MAX_LEN: usize = 300;
@@ -157,6 +157,7 @@ impl Kind {
                  UNION ALL SELECT id, 'phone', NULL, phone FROM persons WHERE id IN ids AND phone <> '' \
                  UNION ALL SELECT id, 'address', NULL, address FROM persons WHERE id IN ids AND address <> '' \
                  UNION ALL SELECT id, 'note', NULL, note FROM persons WHERE id IN ids AND note <> '' \
+                 UNION ALL SELECT id, 'attributes', NULL, attributes FROM persons WHERE id IN ids AND attributes <> '[]' \
                  UNION ALL SELECT p.id, 'user', NULL, u.name FROM persons p JOIN users u ON u.id = p.user_id WHERE p.id IN ids \
                  UNION ALL SELECT id, 'user', NULL, 'Hauptanmeldung' FROM persons WHERE id IN ids AND for_main \
                  UNION ALL SELECT x.person_id, 'contract', c.id, c.name FROM contract_persons x JOIN contracts c ON c.id = x.contract_id WHERE x.person_id IN ids \

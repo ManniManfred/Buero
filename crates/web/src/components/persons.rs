@@ -7,7 +7,7 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::{BankOverview, BulkUpdate, Contract, DocumentDetail, DocumentUpdate, Person, PersonInput, PersonLink, MAIN_ASSIGNEE};
+use shared::{BankOverview, BulkUpdate, Contract, DocumentDetail, DocumentUpdate, Person, PersonAttribute, PersonInput, PersonLink, MAIN_ASSIGNEE};
 
 use crate::dialog;
 use crate::icons::Icon;
@@ -300,7 +300,12 @@ pub fn PersonsView() -> impl IntoView {
     });
     let ids = Memo::new(move |_| {
         let q = query.get().to_lowercase();
-        let hit = |p: &Person| q.split_whitespace().all(|w| [&p.data.name, &p.data.email, &p.data.phone, &p.data.address, &p.data.note].iter().any(|s| s.to_lowercase().contains(w)));
+        let hit = |p: &Person| {
+            let d = &p.data;
+            let fields = [&d.name, &d.email, &d.phone, &d.address, &d.note].into_iter().chain(d.attributes.iter().flat_map(|a| [&a.name, &a.value]));
+            let fields: Vec<String> = fields.map(|s| s.to_lowercase()).collect();
+            q.split_whitespace().all(|w| fields.iter().any(|s| s.contains(w)))
+        };
         c.persons.with(|v| v.iter().filter(|p| hit(p)).map(|p| p.id).collect::<Vec<_>>())
     });
     view! {
@@ -409,6 +414,9 @@ fn PersonDetail(id: i64, item: Memo<Person>, editing: RwSignal<Option<Edit>>, op
             })}
             {line("Telefon", |d| d.phone.clone())}
             {line("Anschrift", |d| d.address.clone())}
+            {move || item.with(|p| p.data.attributes.clone()).into_iter().map(|a| view! {
+                <p class="contract-note small"><span class="muted">{a.name}": "</span>{if a.value.is_empty() { "–".into() } else { a.value }}</p>
+            }).collect_view()}
             {line("Notiz", |d| d.note.clone())}
             <div class="button-row">
                 <button on:click=show_documents disabled=move || item.with(|p| p.document_count == 0)>
@@ -478,6 +486,56 @@ fn Linked(person: i64, item: Memo<Person>, kind: &'static str, options: RwSignal
                     options.get().into_iter().filter(|o| !has.iter().any(|l| l.id == o.id)).map(|o| view! { <option value=o.id.to_string()>{o.name}</option> }).collect_view()
                 }}
             </select>
+        </div>
+    }
+}
+
+/// Weitere Angaben mit frei gewählter Bezeichnung; leere Zeilen lässt der Server weg
+#[component]
+fn AttributeEditor(form: RwSignal<PersonInput>) -> impl IntoView {
+    let c = ctx();
+    let count = Memo::new(move |_| form.with(|f| f.attributes.len()));
+    // Schon verwendete Bezeichnungen, damit sie bei allen Personen gleich heißen
+    let names = Memo::new(move |_| {
+        let mut v: Vec<String> = c.persons.with(|v| v.iter().flat_map(|p| p.data.attributes.iter().map(|a| a.name.clone())).collect());
+        v.sort_by_key(|n| n.to_lowercase());
+        v.dedup();
+        v
+    });
+    let list = NodeRef::<leptos::html::Div>::new();
+    let add = move |_| {
+        form.update(|f| f.attributes.push(PersonAttribute::default()));
+        // Die neue Zeile steht erst danach im Dokument
+        request_animation_frame(move || {
+            let input = list.try_get_untracked().flatten().and_then(|l| l.query_selector(".person-attribute:last-of-type input").ok().flatten());
+            if let Some(i) = input {
+                use wasm_bindgen::JsCast;
+                let _ = i.unchecked_into::<web_sys::HtmlElement>().focus();
+            }
+        });
+    };
+    let input = move |i: usize, label: &'static str, names: Option<&'static str>, get: fn(&mut PersonAttribute) -> &mut String| {
+        view! {
+            <input type="text" autocomplete="off" placeholder=label aria-label=label list=names
+                prop:value=move || form.get().attributes.get_mut(i).map(|a| get(a).clone()).unwrap_or_default()
+                on:input=move |ev| form.update(|f| if let Some(a) = f.attributes.get_mut(i) { *get(a) = event_target_value(&ev) }) />
+        }
+    };
+    view! {
+        <div class="person-attributes" node_ref=list>
+            <div class="field-label">"Weitere Angaben"</div>
+            <For each=move || 0..count.get() key=|i| *i let:i>
+                <div class="person-attribute">
+                    {input(i, "Bezeichnung", Some("person-attribute-names"), |a| &mut a.name)}
+                    {input(i, "Wert", None, |a| &mut a.value)}
+                    <button type="button" class="icon" title="Angabe entfernen" aria-label="Angabe entfernen"
+                        on:click=move |_| form.update(|f| if i < f.attributes.len() { f.attributes.remove(i); })><Icon name="x" class="sm" /></button>
+                </div>
+            </For>
+            <datalist id="person-attribute-names">
+                {move || names.get().into_iter().map(|n| view! { <option value=n></option> }).collect_view()}
+            </datalist>
+            <button type="button" class="small" on:click=add><Icon name="plus" class="sm" />"Angabe hinzufügen"</button>
         </div>
     }
 }
@@ -560,6 +618,7 @@ fn Editor(editing: RwSignal<Option<Edit>>, edit: Edit) -> impl IntoView {
                     {input("Telefon", "tel", |f| &mut f.phone)}
                 </div>
                 {area("Anschrift", |f| &mut f.address)}
+                <AttributeEditor form=form />
                 {area("Notiz (nur für Verwalter sichtbar)", |f| &mut f.note)}
                 <label>"Gekoppelter Benutzer"
                     <select on:change=move |ev| form.update(|f| f.user_id = event_target_value(&ev).parse().ok())>

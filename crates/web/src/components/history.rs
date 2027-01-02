@@ -113,6 +113,7 @@ fn text(c: &Change) -> String {
         "email" => ("E-Mail", false),
         "phone" => ("Telefon", false),
         "address" => ("Anschrift", false),
+        "attributes" => ("Weitere Angaben", false),
         "document" => ("Dokument", true),
         "related" => ("Verweis auf", true),
         "parent" => ("Übergeordnetes Dokument", true),

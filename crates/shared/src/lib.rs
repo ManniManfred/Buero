@@ -2658,8 +2658,18 @@ pub struct PersonInput {
     pub phone: String,
     pub address: String,
     pub note: String,
+    /// Weitere Angaben mit frei gewähltem Namen, in dieser Reihenfolge
+    pub attributes: Vec<PersonAttribute>,
     /// Gekoppelter Benutzer oder [`MAIN_ASSIGNEE`]
     pub user_id: Option<i64>,
+}
+
+/// Frei benannte Angabe zu einer Person, z. B. „Steuer-ID“
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PersonAttribute {
+    pub name: String,
+    pub value: String,
 }
 
 /// Statt eines Benutzers: die Arbeitszeiten aller (nur Verwalter)
