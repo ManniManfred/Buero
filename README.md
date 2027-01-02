@@ -735,6 +735,8 @@ Eine Sammelabbuchung für mehrere Verträge lässt sich nicht aufteilen.
 Der Bereich „Personen“ (`#/personen`) führt Personen mit Geburtsdatum, E-Mail, Telefon, Anschrift und Notiz.
 Dazu kommen beliebige **weitere Angaben** mit frei gewählter Bezeichnung, z. B. „Steuer-ID“ oder „Krankenkasse“
 (beim Bearbeiten „Angabe hinzufügen“). Schon verwendete Bezeichnungen schlägt Büro vor; die Suche im Bereich „Personen“ findet sie ebenfalls.
+Angaben, die es **bei allen Personen** geben soll, legen Verwalter unter „Felder“ (oben im Bereich) fest: Sie stehen dann bei
+jeder Person zum Ausfüllen bereit. Umbenennen gilt für alle; wird ein Feld entfernt, bleiben ausgefüllte Werte als einzelne Angaben stehen.
 Zuordnen lassen sich, jeweils auch mehreren Personen:
 
 - **Dokumente** in der Detailansicht oder mehrere auf einmal über die Auswahl in der Liste. Ein Klick auf
@@ -1316,6 +1318,7 @@ Alle Endpunkte (außer Anmeldung/Status und Desktop-Download) erwarten `Authoriz
 | `PUT/DELETE` | `/api/contracts/{id}/documents/{doc}` · `DELETE /api/contracts/{id}/rules/{rule}` | Dokument verknüpfen, lösen · Merkmal für die Erkennung löschen |
 | `POST` | `/api/bank/transactions/{id}/contract` | Buchung zuordnen: `{ "contract_id", "remember", "same_amount" }` (`null` = keinem Vertrag, `"automatic": true` = der Erkennung überlassen) |
 | `GET/POST` | `/api/persons` · `PUT/DELETE /api/persons/{id}` | Personen · anlegen, ändern (immer alle Felder), löschen (nur Verwalter). `attributes`: weitere Angaben (`[{ "name": "Steuer-ID", "value": "…" }]`). `user_id`: gekoppelter Benutzer, `-1` = Hauptanmeldung |
+| `GET/POST` | `/api/person-fields` · `PUT/DELETE /api/person-fields/{id}` | Felder aller Personen (`{ "name": "Steuer-ID" }`), nur Verwalter. Die Werte stehen unter demselben Namen in `attributes` |
 | `PUT/DELETE` | `/api/persons/{id}/contracts/{vertrag}` · `/api/persons/{id}/accounts/{konto}` | Vertrag bzw. Bankkonto zuordnen, lösen |
 | `GET/POST` | `/api/work-times?month=JJJJ-MM&user=` · `PUT/DELETE /api/work-times/{id}` | Arbeitszeiten eines Monats mit Summen (`user=0`: Hauptanmeldung, `-1`: alle; fremde nur für Verwalter) · eintragen, ändern (immer alle Felder: `{ "date", "start", "end", "pause", "note", "project_id" }`, Uhrzeiten in Minuten ab Mitternacht), löschen |
 | `GET` | `/api/work-times/running` · `POST /api/work-times/start` · `…/stop` | Eigene laufende Zeit · kommen (`{ "project_id" }` oder `null`) · gehen |

@@ -2672,6 +2672,14 @@ pub struct PersonAttribute {
     pub value: String,
 }
 
+/// Angabe, die es bei allen Personen gibt; die Werte stehen in [`PersonInput::attributes`]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PersonField {
+    pub id: i64,
+    pub name: String,
+}
+
 /// Statt eines Benutzers: die Arbeitszeiten aller (nur Verwalter)
 pub const WORK_ALL: i64 = -1;
 

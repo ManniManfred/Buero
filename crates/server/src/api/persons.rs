@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
-use shared::{assignee_of, Person, PersonInput, PersonLink, MAIN_ASSIGNEE};
+use shared::{assignee_of, Person, PersonAttribute, PersonField, PersonInput, PersonLink, MAIN_ASSIGNEE};
 
 use crate::auth::CurrentUser;
 use crate::db;
@@ -72,12 +72,15 @@ pub async fn list(State(st): State<AppState>, rights: Rights, Extension(me): Ext
         )
         .await?;
     }
+    let fields: Vec<String> = load_fields(&st).await?.into_iter().map(|f| f.name.to_lowercase()).collect();
     let persons = rows.into_iter().map(|r| {
         let user_id = if r.for_main { Some(MAIN_ASSIGNEE) } else { r.user_id };
         let own = user_id == Some(assignee_of(me.id));
         let mut data = PersonInput { name: r.name, ..Default::default() };
         if me.admin || own {
-            let attributes = serde_json::from_str(&r.attributes).unwrap_or_default();
+            let mut attributes: Vec<PersonAttribute> = serde_json::from_str(&r.attributes).unwrap_or_default();
+            // Felder aller Personen zuerst, in gleicher Reihenfolge
+            attributes.sort_by_key(|a| fields.iter().position(|f| *f == a.name.to_lowercase()).unwrap_or(usize::MAX));
             data = PersonInput { birth_date: r.birth_date, email: r.email, phone: r.phone, address: r.address, attributes, user_id, ..data };
         }
         if me.admin {
@@ -205,6 +208,74 @@ pub async fn delete(State(st): State<AppState>, Path(id): Path<i64>) -> AppResul
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn load_fields(st: &AppState) -> AppResult<Vec<PersonField>> {
+    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM person_fields ORDER BY id").fetch_all(&st.pool).await?;
+    Ok(rows.into_iter().map(|(id, name)| PersonField { id, name }).collect())
+}
+
+/// Angaben, die es bei allen Personen gibt
+pub async fn fields(State(st): State<AppState>) -> AppResult<Json<Vec<PersonField>>> {
+    Ok(Json(load_fields(&st).await?))
+}
+
+/// Feld anlegen bzw. umbenennen. Vorhandene Angaben, die (ohne Rücksicht auf Groß-/Kleinschreibung)
+/// wie das Feld heißen oder bisher hießen, bekommen seinen Namen.
+async fn save_field(st: &AppState, id: Option<i64>, name: &str) -> AppResult<i64> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::bad_request("Das Feld braucht eine Bezeichnung"));
+    }
+    let persons: Vec<i64> = sqlx::query_scalar("SELECT id FROM persons").fetch_all(&st.pool).await?;
+    let before = history::take(&st.pool, Kind::Person, &persons).await;
+    let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let all: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM person_fields").fetch_all(&mut *tx).await?;
+    if all.iter().any(|f| Some(f.0) != id && f.1.to_lowercase() == name.to_lowercase()) {
+        return Err(AppError::bad_request(format!("Das Feld „{name}“ gibt es schon")));
+    }
+    let mut names = vec![name.to_lowercase()];
+    let id = match id {
+        Some(id) => {
+            let old = all.into_iter().find(|f| f.0 == id).ok_or_else(AppError::not_found)?;
+            names.push(old.1.to_lowercase());
+            sqlx::query("UPDATE person_fields SET name = ? WHERE id = ?").bind(name).bind(id).execute(&mut *tx).await?;
+            id
+        }
+        None => sqlx::query_scalar("INSERT INTO person_fields (name) VALUES (?) RETURNING id").bind(name).fetch_one(&mut *tx).await?,
+    };
+    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, attributes FROM persons WHERE attributes <> '[]'").fetch_all(&mut *tx).await?;
+    for (person, json) in rows {
+        let mut list: Vec<PersonAttribute> = serde_json::from_str(&json).map_err(anyhow::Error::from)?;
+        for a in list.iter_mut().filter(|a| names.contains(&a.name.to_lowercase())) {
+            a.name = name.to_string();
+        }
+        let new = serde_json::to_string(&list).map_err(anyhow::Error::from)?;
+        if new != json {
+            sqlx::query("UPDATE persons SET attributes = ? WHERE id = ?").bind(new).bind(person).execute(&mut *tx).await?;
+        }
+    }
+    tx.commit().await?;
+    before.record(&st.pool).await;
+    Ok(id)
+}
+
+pub async fn create_field(State(st): State<AppState>, Json(f): Json<PersonField>) -> AppResult<Json<i64>> {
+    Ok(Json(save_field(&st, None, &f.name).await?))
+}
+
+pub async fn rename_field(State(st): State<AppState>, Path(id): Path<i64>, Json(f): Json<PersonField>) -> AppResult<StatusCode> {
+    save_field(&st, Some(id), &f.name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Schon ausgefüllte Werte bleiben als einzelne Angaben der Personen
+pub async fn delete_field(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<StatusCode> {
+    let n = sqlx::query("DELETE FROM person_fields WHERE id = ?").bind(id).execute(&st.pool).await?.rows_affected();
+    if n == 0 {
+        return Err(AppError::not_found());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Zuordnungstabelle, ihre Spalte und die Tabelle der Verträge bzw. Konten
 fn link_table(kind: &str) -> AppResult<(&'static str, &'static str, &'static str)> {
     match kind {
@@ -248,6 +319,44 @@ mod tests {
 
     const OK: StatusCode = StatusCode::OK;
     const NO_CONTENT: StatusCode = StatusCode::NO_CONTENT;
+
+    #[tokio::test]
+    async fn fields_for_all() {
+        let (st, _rx) = test_state_with_password().await;
+        let app = crate::api::router(st.clone());
+        let main = login(&app, "", "haupt").await.unwrap();
+        let admin = |m: &'static str, p: String, v: Value| {
+            let (app, main) = (app.clone(), main.clone());
+            async move { call(&app, m, &p, &main, v).await }
+        };
+        let attributes = json!([{ "name": "Hobby", "value": "Chor" }, { "name": "größe", "value": "44" }]);
+        admin("POST", "/api/persons".into(), json!({ "name": "Anna", "attributes": attributes })).await;
+        let shown = || async { admin("GET", "/api/persons".into(), Value::Null).await.1[0]["attributes"].clone() };
+
+        // Gleichnamige Angaben gehören zum neuen Feld und stehen vorn
+        let id = admin("POST", "/api/person-fields".into(), json!({ "name": " Größe " })).await.1.as_i64().unwrap();
+        assert_eq!(shown().await, json!([{ "name": "Größe", "value": "44" }, { "name": "Hobby", "value": "Chor" }]));
+        for bad in ["", "GRÖSSE", "GRÖßE"] {
+            let status = admin("POST", "/api/person-fields".into(), json!({ "name": bad })).await.0;
+            assert_eq!(status, if bad == "GRÖSSE" { OK } else { StatusCode::BAD_REQUEST }, "{bad}");
+        }
+        // Umbenennen gilt für alle, Löschen lässt die Werte stehen
+        assert_eq!(admin("PUT", format!("/api/person-fields/{id}"), json!({ "name": "Schuhgröße" })).await.0, NO_CONTENT);
+        assert_eq!(shown().await[0], json!({ "name": "Schuhgröße", "value": "44" }));
+        assert_eq!(admin("PUT", "/api/person-fields/99".into(), json!({ "name": "x" })).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(admin("DELETE", format!("/api/person-fields/{id}"), Value::Null).await.0, NO_CONTENT);
+        assert_eq!(admin("DELETE", format!("/api/person-fields/{id}"), Value::Null).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(shown().await.as_array().unwrap().len(), 2);
+        assert_eq!(admin("GET", "/api/person-fields".into(), Value::Null).await.1.as_array().unwrap().len(), 1);
+
+        // Nur Verwalter
+        admin("POST", "/api/users".into(), json!({ "name": "anna", "password": "geheim-anna" })).await;
+        let anna = login(&app, "anna", "geheim-anna").await.unwrap();
+        for m in ["GET", "POST"] {
+            assert_eq!(call(&app, m, "/api/person-fields", &anna, json!({ "name": "x" })).await.0, StatusCode::FORBIDDEN);
+        }
+        cleanup_test_state(&st);
+    }
 
     #[tokio::test]
     async fn assign_couple_and_rights() {

@@ -7,7 +7,7 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use shared::{BankOverview, BulkUpdate, Contract, DocumentDetail, DocumentUpdate, Person, PersonAttribute, PersonInput, PersonLink, MAIN_ASSIGNEE};
+use shared::{BankOverview, BulkUpdate, Contract, DocumentDetail, DocumentUpdate, Person, PersonAttribute, PersonField, PersonInput, PersonLink, MAIN_ASSIGNEE};
 
 use crate::dialog;
 use crate::icons::Icon;
@@ -263,11 +263,21 @@ fn Chips(assigned: Memo<Vec<i64>>, add: Callback<i64>, remove: Callback<i64>) ->
 // ---------------------------------------------------------------------------
 // Bereich „Personen“
 
-/// Verträge und Konten zur Auswahl (nur Verwalter)
+/// Verträge und Konten zur Auswahl, Felder aller Personen (nur Verwalter)
 #[derive(Clone, Copy)]
 struct Options {
     contracts: RwSignal<Vec<PersonLink>>,
     accounts: RwSignal<Vec<PersonLink>>,
+    fields: RwSignal<Vec<PersonField>>,
+}
+
+async fn load_fields(c: Ctx, fields: RwSignal<Vec<PersonField>>) {
+    match c.api.get("/api/person-fields").await {
+        Ok(v) => {
+            let _ = fields.try_set(v);
+        }
+        Err(e) => c.notify(e, true),
+    }
 }
 
 /// Person in Bearbeitung; ohne Nummer eine neue
@@ -278,12 +288,14 @@ pub fn PersonsView() -> impl IntoView {
     let c = ctx();
     let query = RwSignal::new(String::new());
     let editing = RwSignal::new(None::<Edit>);
-    let options = Options { contracts: RwSignal::new(Vec::new()), accounts: RwSignal::new(Vec::new()) };
+    let options = Options { contracts: RwSignal::new(Vec::new()), accounts: RwSignal::new(Vec::new()), fields: RwSignal::new(Vec::new()) };
+    let show_fields = RwSignal::new(false);
     spawn_local(async move {
         c.load_persons().await;
         if !c.is_admin() {
             return;
         }
+        load_fields(c, options.fields).await;
         match c.api.get::<Vec<Contract>>("/api/contracts").await {
             Ok(v) => {
                 let _ = options.contracts.try_set(v.into_iter().map(|x| PersonLink { id: x.id, name: x.data.name }).collect());
@@ -315,7 +327,8 @@ pub fn PersonsView() -> impl IntoView {
                     on:click=move |_| c.sidebar_open.set(true)><Icon name="menu" /></button>
                 <h2>"Personen"</h2>
                 {c.is_admin().then(|| view! {
-                    <button class="primary contract-new" on:click=move |_| editing.set(Some(Default::default()))><Icon name="plus" />"Neue Person"</button>
+                    <button class="contract-new" title="Felder für alle Personen" aria-label="Felder für alle Personen" on:click=move |_| show_fields.set(true)><Icon name="settings" /><span class="btn-text">"Felder"</span></button>
+                    <button class="primary" on:click=move |_| editing.set(Some(Default::default()))><Icon name="plus" />"Neue Person"</button>
                 })}
             </div>
             <Show when=move || !c.persons.with(Vec::is_empty) fallback=move || view! {
@@ -334,7 +347,8 @@ pub fn PersonsView() -> impl IntoView {
                     </ul>
                 </div>
             </Show>
-            {move || editing.get().map(|edit| view! { <Editor editing=editing edit=edit /> })}
+            {move || editing.get().map(|edit| view! { <Editor editing=editing edit=edit fields=options.fields.get_untracked() /> })}
+            <Show when=move || show_fields.get()><FieldsDialog open=show_fields fields=options.fields /></Show>
         </div>
     }
 }
@@ -490,9 +504,71 @@ fn Linked(person: i64, item: Memo<Person>, kind: &'static str, options: RwSignal
     }
 }
 
-/// Weitere Angaben mit frei gewählter Bezeichnung; leere Zeilen lässt der Server weg
+/// Felder, die es bei allen Personen gibt: anlegen, umbenennen, entfernen
 #[component]
-fn AttributeEditor(form: RwSignal<PersonInput>) -> impl IntoView {
+fn FieldsDialog(open: RwSignal<bool>, fields: RwSignal<Vec<PersonField>>) -> impl IntoView {
+    let c = ctx();
+    let change = move |method: &'static str, path: String, name: String| async move {
+        let body = (method != "DELETE").then_some(PersonField { name, ..Default::default() });
+        if let Err(e) = c.api.send_empty(method, &path, body.as_ref()).await {
+            c.notify(e, true);
+        }
+        load_fields(c, fields).await;
+        c.load_persons().await;
+    };
+    let add = move |_| spawn_local(async move {
+        if let Some(name) = dialog::prompt("Neues Feld für alle Personen", "").placeholder("z. B. Steuer-ID").ok("Anlegen").ask_text().await {
+            change("POST", "/api/person-fields".into(), name).await;
+        }
+    });
+    let rename = move |f: PersonField| spawn_local(async move {
+        if let Some(name) = dialog::prompt("Feld umbenennen", "Gilt für alle Personen.").value(f.name).ok("Umbenennen").ask_text().await {
+            change("PUT", format!("/api/person-fields/{}", f.id), name).await;
+        }
+    });
+    let remove = move |f: PersonField| dialog::confirm_then(
+        dialog::confirm(format!("Feld „{}“ entfernen?", f.name), "Schon ausgefüllte Werte bleiben als einzelne Angaben bei den Personen stehen.").ok("Entfernen").danger(),
+        move || spawn_local(change("DELETE", format!("/api/person-fields/{}", f.id), String::new())),
+    );
+    let handle = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" && !dialog::is_open() {
+            ev.prevent_default();
+            open.set(false);
+        }
+    });
+    on_cleanup(move || handle.remove());
+    view! {
+        <div class="modal-bg dialog-bg person-fields" on:click=move |_| open.set(false)>
+            <div class="card modal dialog" role="dialog" aria-modal="true" on:click=|ev| ev.stop_propagation()>
+                <div class="dialog-head">
+                    <h3>"Felder für alle Personen"</h3>
+                    <button type="button" class="icon" title="Schließen" aria-label="Schließen" on:click=move |_| open.set(false)><Icon name="x" /></button>
+                </div>
+                <p class="muted small">"Diese Felder stehen bei jeder Person zum Ausfüllen bereit. Angaben, die schon so heißen, gehören dann dazu."</p>
+                <ul class="contract-rules">
+                    {move || fields.get().into_iter().map(|f| {
+                        let (to_rename, to_remove) = (f.clone(), f.clone());
+                        view! {
+                            <li>
+                                <span class="grow">{f.name}</span>
+                                <button type="button" class="icon" title="Umbenennen" aria-label="Umbenennen" on:click=move |_| rename(to_rename.clone())><Icon name="pencil" class="sm" /></button>
+                                <button type="button" class="icon" title="Entfernen" aria-label="Entfernen" on:click=move |_| remove(to_remove.clone())><Icon name="x" class="sm" /></button>
+                            </li>
+                        }
+                    }).collect_view()}
+                </ul>
+                <div class="dialog-actions">
+                    <button type="button" class="primary" on:click=add><Icon name="plus" class="sm" />"Feld hinzufügen"</button>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+/// Weitere Angaben: zuerst die Felder aller Personen (`shared` Stück, Bezeichnung fest),
+/// dann eigene mit frei gewählter Bezeichnung; leere Zeilen lässt der Server weg
+#[component]
+fn AttributeEditor(form: RwSignal<PersonInput>, shared: usize) -> impl IntoView {
     let c = ctx();
     let count = Memo::new(move |_| form.with(|f| f.attributes.len()));
     // Schon verwendete Bezeichnungen, damit sie bei allen Personen gleich heißen
@@ -516,7 +592,7 @@ fn AttributeEditor(form: RwSignal<PersonInput>) -> impl IntoView {
     };
     let input = move |i: usize, label: &'static str, names: Option<&'static str>, get: fn(&mut PersonAttribute) -> &mut String| {
         view! {
-            <input type="text" autocomplete="off" placeholder=label aria-label=label list=names
+            <input type="text" autocomplete="off" placeholder=label aria-label=Some(label).filter(|l| !l.is_empty()) list=names
                 prop:value=move || form.get().attributes.get_mut(i).map(|a| get(a).clone()).unwrap_or_default()
                 on:input=move |ev| form.update(|f| if let Some(a) = f.attributes.get_mut(i) { *get(a) = event_target_value(&ev) }) />
         }
@@ -524,7 +600,10 @@ fn AttributeEditor(form: RwSignal<PersonInput>) -> impl IntoView {
     view! {
         <div class="person-attributes" node_ref=list>
             <div class="field-label">"Weitere Angaben"</div>
-            <For each=move || 0..count.get() key=|i| *i let:i>
+            {(0..shared).map(|i| view! {
+                <label>{form.with_untracked(|f| f.attributes[i].name.clone())}{input(i, "", None, |a| &mut a.value)}</label>
+            }).collect_view()}
+            <For each=move || shared..count.get() key=|i| *i let:i>
                 <div class="person-attribute">
                     {input(i, "Bezeichnung", Some("person-attribute-names"), |a| &mut a.name)}
                     {input(i, "Wert", None, |a| &mut a.value)}
@@ -541,9 +620,16 @@ fn AttributeEditor(form: RwSignal<PersonInput>) -> impl IntoView {
 }
 
 #[component]
-fn Editor(editing: RwSignal<Option<Edit>>, edit: Edit) -> impl IntoView {
+fn Editor(editing: RwSignal<Option<Edit>>, edit: Edit, fields: Vec<PersonField>) -> impl IntoView {
     let c = ctx();
-    let (id, data) = edit;
+    let (id, mut data) = edit;
+    // Felder aller Personen vorn, auch noch leere
+    let shared = fields.len();
+    for (i, f) in fields.into_iter().enumerate() {
+        let found = data.attributes.iter().skip(i).position(|a| a.name.to_lowercase() == f.name.to_lowercase());
+        let value = found.map(|n| data.attributes.remove(i + n).value).unwrap_or_default();
+        data.attributes.insert(i, PersonAttribute { name: f.name, value });
+    }
     let user = data.user_id;
     let form = RwSignal::new(data);
     let busy = RwSignal::new(false);
@@ -552,7 +638,13 @@ fn Editor(editing: RwSignal<Option<Edit>>, edit: Edit) -> impl IntoView {
         ev.prevent_default();
         busy.set(true);
         spawn_local(async move {
-            let data = form.get_untracked();
+            let mut data = form.get_untracked();
+            // Nicht ausgefüllte Felder aller Personen
+            let mut n = 0;
+            data.attributes.retain(|a| {
+                n += 1;
+                n > shared || !a.value.trim().is_empty()
+            });
             let r = match id {
                 Some(id) => c.api.send_empty("PUT", &format!("/api/persons/{id}"), Some(&data)).await.map(|_| id),
                 None => c.api.send::<_, i64>("POST", "/api/persons", &data).await,
@@ -618,7 +710,7 @@ fn Editor(editing: RwSignal<Option<Edit>>, edit: Edit) -> impl IntoView {
                     {input("Telefon", "tel", |f| &mut f.phone)}
                 </div>
                 {area("Anschrift", |f| &mut f.address)}
-                <AttributeEditor form=form />
+                <AttributeEditor form=form shared=shared />
                 {area("Notiz (nur für Verwalter sichtbar)", |f| &mut f.note)}
                 <label>"Gekoppelter Benutzer"
                     <select on:change=move |ev| form.update(|f| f.user_id = event_target_value(&ev).parse().ok())>
