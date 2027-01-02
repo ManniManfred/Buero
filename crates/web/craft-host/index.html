@@ -9,5 +9,17 @@
 </head>
 <body>
   <div id="status">Wird geladen …</div>
+  <dialog id="save-as" aria-labelledby="save-as-title">
+    <form>
+      <h1 id="save-as-title">Speichern unter</h1>
+      <label for="save-as-name">Name des neuen Dokuments</label>
+      <div class="name"><input id="save-as-name" autocomplete="off" spellcheck="false" maxlength="200"><span id="save-as-ext"></span></div>
+      <p id="save-as-note" role="status"></p>
+      <div class="buttons">
+        <button type="button" id="save-as-cancel">Abbrechen</button>
+        <button type="submit" id="save-as-ok" class="primary">Speichern</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

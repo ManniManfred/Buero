@@ -10,11 +10,12 @@
 //
 // Ablauf: Dokument und Datei über die API laden, dem Editor geben (`<app>:open`). Speichert der
 // Editor (`<app>:save`), wird daraus eine neue Version des Dokuments – oder ein neues Dokument in
-// denselben Sammlungen (Speichern unter, Export als PDF …). Ohne Verbindung wird die Speicherung
-// vorgemerkt (pending.js) und später hochgeladen.
+// denselben Sammlungen (Speichern unter, Export als PDF …). Nach dem Namen für „Speichern unter“
+// fragt diese Seite: Im Browser schicken die Editoren dabei nur den bisherigen Namen. Ohne
+// Verbindung wird die Speicherung vorgemerkt (pending.js) und später hochgeladen.
 //
 // Meldungen an die Oberfläche: {quelle: "craft", art, text, geaendert}
-//   art: "bereit" | "gespeichert" | "vorgemerkt" | "konflikt" | "fehler" | "status"
+//   art: "bereit" | "titel" | "gespeichert" | "vorgemerkt" | "konflikt" | "fehler" | "status"
 // Von der Oberfläche: {quelle: "buero", art: "geaendert?"}
 
 import * as pending from "./pending.js";
@@ -29,8 +30,11 @@ const statusEl = document.getElementById("status");
 let frame = null;
 let app = "";
 let doc = null; // Details des Dokuments
-let currentName = ""; // Dateiname, unter dem der Editor „Speichern“ meldet
-let currentDoc = docId;
+let editorName = ""; // Dateiname, unter dem der Editor „Speichern“ meldet – von „Speichern unter“ hier erfährt er nichts
+let currentName = ""; // Dateiname, unter dem das Dokument in Büro liegt
+let currentTitle = ""; // Titel dazu, wie ihn die Oberfläche zeigt
+let currentDoc = docId; // null: ohne Verbindung unter neuem Namen gespeichert, Nummer noch unbekannt
+let cancelledName = ""; // abgebrochenes oder gescheitertes „Speichern unter“, das der Editor für erledigt hält
 let basis = null; // Version, auf der die Bearbeitung beruht
 let dirty = false;
 let unsaved = false; // Speichern ist fehlgeschlagen – der Editor hält das Dokument trotzdem für gespeichert
@@ -39,7 +43,7 @@ let saving = Promise.resolve(); // Speicherungen nacheinander: jede braucht die 
 const APPS = {
   wordcraft: ["docx", "docm", "dotx", "dotm", "doc", "odt", "rtf"],
   gridcraft: ["xlsx", "xlsm", "xltx"],
-  deckcraft: ["pptx", "potx", "ppsx", "ppt", "pot", "pps"],
+  deckcraft: ["pptx", "potx", "ppsx", "ppt", "pot", "pps", "deckcraft"],
 };
 
 function tell(art, text, extra) {
@@ -97,7 +101,8 @@ async function start() {
     app = params.get("app") || appFor(doc.original_filename);
     const version = (features.webapps || {})[app];
     if (!app || !version) return fail("Für diesen Dateityp ist kein Editor eingerichtet");
-    currentName = doc.original_filename;
+    currentName = editorName = doc.original_filename;
+    currentTitle = doc.title || stem(currentName);
     basis = doc.version;
     frame = document.createElement("iframe");
     frame.title = doc.title;
@@ -117,7 +122,7 @@ async function openInEditor() {
     const r = await fetch(`/api/documents/${docId}/file?v=${doc.version}`, { headers: headers() });
     if (!r.ok) throw new Error(r.status === 503 ? "Datei ist nicht offline gespeichert" : `Datei nicht ladbar (Fehler ${r.status})`);
     const bytes = await r.arrayBuffer();
-    frame.contentWindow.postMessage({ type: `${app}:open`, name: currentName, bytes }, location.origin, [bytes]);
+    frame.contentWindow.postMessage({ type: `${app}:open`, name: editorName, bytes }, location.origin, [bytes]);
     show("");
     tell("bereit", app);
   } catch (e) {
@@ -148,6 +153,27 @@ function saveOpenCell() {
   }, true);
 }
 
+// GridCraft (0.20.0) meldet „Speichern unter“ wie „Speichern“, ohne `saveAs`. Gemeint ist es bei F12 und
+// Strg+Umschalt+S sowie bei einem Klick auf der Seite „File › Save As“ – die nennt uiInspect().
+let saveAsMeant = Promise.resolve(false);
+
+function watchSaveAs() {
+  const w = frame.contentWindow;
+  const onPage = () => {
+    const api = w.gridcraft;
+    if (!api || !api.uiInspect) return Promise.resolve(false);
+    const late = new Promise((resolve) => setTimeout(resolve, 3000, false));
+    return Promise.race([api.uiInspect().then((ui) => ui.backstage === "saveAs", () => false), late]);
+  };
+  w.addEventListener("pointerdown", () => { saveAsMeant = onPage(); }, true);
+  w.addEventListener("keydown", (e) => {
+    const cmd = e.ctrlKey || e.metaKey;
+    if (e.key === "F12" && !cmd && !e.shiftKey && !e.altKey) saveAsMeant = Promise.resolve(true);
+    else if (cmd && !e.altKey && e.key.toLowerCase() === "s") saveAsMeant = Promise.resolve(e.shiftKey);
+    else if (e.key === "Enter" || e.key === " ") saveAsMeant = onPage();
+  }, true);
+}
+
 function sameName(a, b) {
   return a.localeCompare(b, undefined, { sensitivity: "accent" }) === 0;
 }
@@ -155,15 +181,120 @@ function sameName(a, b) {
 // Auf welcher Version die Bearbeitung beruht, nachdem Vorgemerktes hochgeladen wurde (hier oder von der Oberfläche)
 function uploaded(versions) {
   const v = versions[currentDoc];
-  if (v && basis !== null) basis = Math.max(basis, v);
+  if (currentDoc && v && basis !== null) basis = Math.max(basis, v);
 }
 
 if ("BroadcastChannel" in window) {
   new BroadcastChannel("buero-pending").addEventListener("message", (e) => uploaded(e.data || {}));
 }
 
-async function save({ name, saveAs, bytes, export: isExport }) {
+function stem(name) {
+  const ext = extension(name);
+  return ext ? name.slice(0, -ext.length - 1) : name;
+}
+
+// Gleichnamiges Dokument in den Sammlungen, in denen das neue landet (sonst im Eingang)
+async function findSameName(filename) {
+  const collections = (doc.collection_ids || []).length ? doc.collection_ids : [null];
+  const r = await fetch("/api/documents/same-name", {
+    method: "POST",
+    headers: { ...headers(), "Content-Type": "application/json" },
+    body: JSON.stringify(collections.map((collection_id) => ({ filename, collection_id }))),
+  });
+  if (!r.ok) throw new Error(`Fehler ${r.status}`);
+  const found = (await r.json()).filter(Boolean);
+  return found.find((d) => d.id === currentDoc) || found[0] || null;
+}
+
+// Tastatur zurück an den Editor: an das Element, das sie vorher hatte, sonst an die Zeichenfläche
+// (den Rahmen allein zu fokussieren genügt nicht, GridCraft bekäme dann keine Tasten)
+function focusEditor(element) {
+  const d = frame.contentDocument;
+  frame.focus();
+  const target = element && element !== d.body && element.isConnected ? element : d.querySelector("canvas");
+  if (target) target.focus({ preventScroll: true });
+}
+
+// Fragt nach dem Namen für „Speichern unter“. Ergebnis: {name, existing} oder null (abgebrochen);
+// existing: gleichnamiges Dokument, das nach Rückfrage eine neue Version bekommt.
+function askName(suggested, ext) {
+  const dialog = document.getElementById("save-as");
+  const input = document.getElementById("save-as-name");
+  const note = document.getElementById("save-as-note");
+  const ok = document.getElementById("save-as-ok");
+  const suffix = ext ? "." + ext : "";
+  let found = null; // {name, existing}: Rückfrage steht im Dialog
+  const own = ext.toLowerCase() === "deckcraft" ? " Für PowerPoint im Menü „File › Save As“ den Typ .pptx wählen." : "";
+  const reset = () => {
+    found = null;
+    ok.disabled = false;
+    ok.textContent = "Speichern";
+    note.className = "";
+    note.textContent = ((doc.collection_ids || []).length
+      ? "Das neue Dokument kommt in dieselben Sammlungen."
+      : "Das neue Dokument kommt in den Eingang.") + own;
+  };
+  document.getElementById("save-as-ext").textContent = suffix;
+  input.value = suggested;
+  reset();
+  const focused = frame.contentDocument.activeElement;
+  return new Promise((resolve) => {
+    const done = (result) => {
+      dialog.onclose = null;
+      dialog.close();
+      focusEditor(focused);
+      resolve(result);
+    };
+    dialog.onclose = () => done(null); // Esc
+    document.getElementById("save-as-cancel").onclick = () => done(null);
+    input.oninput = reset;
+    dialog.querySelector("form").onsubmit = async (e) => {
+      e.preventDefault();
+      if (ok.disabled) return;
+      if (found) return done(found);
+      let base = input.value.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-").trim();
+      if (suffix && base.toLowerCase().endsWith(suffix.toLowerCase())) base = base.slice(0, -suffix.length).trim();
+      if (!base) {
+        note.className = "warn";
+        note.textContent = "Bitte einen Namen eingeben.";
+        return;
+      }
+      const name = base + suffix;
+      const typed = input.value;
+      ok.disabled = true;
+      // Ohne Verbindung nicht prüfbar: dann wird vorgemerkt
+      const existing = await findSameName(name).catch(() => null);
+      if (!dialog.open || input.value !== typed) return;
+      if (!existing) return done({ name, existing: null });
+      found = { name, existing };
+      ok.disabled = false;
+      ok.textContent = "Als neue Version speichern";
+      note.className = "warn";
+      note.textContent = `„${name}“ gibt es hier schon. Als neue Version davon speichern oder einen anderen Namen eingeben?`;
+    };
+    dialog.showModal();
+    input.focus();
+    input.select();
+  });
+}
+
+async function save({ name, saveAs, bytes, export: isExport, id, wasDirty }) {
   name = String(name || "Dokument");
+  const sentName = name;
+  let existing = null;
+  if (!isExport && cancelledName && sameName(name, cancelledName)) saveAs = true;
+  if (saveAs) {
+    // Der Editor hält das Dokument schon für gespeichert, auch wenn hier noch abgebrochen wird
+    unsaved = unsaved || wasDirty;
+    const suggested = sameName(name, editorName) ? `${currentTitle} (Kopie)` : stem(name);
+    const answer = await askName(suggested, extension(name));
+    if (!answer) {
+      if (!sameName(name, editorName)) cancelledName = name;
+      return;
+    }
+    name = answer.name;
+    existing = answer.existing;
+  }
   const blob = new Blob([bytes]);
   // Früher Vorgemerktes zuerst, sonst würde die ältere Fassung später zur neuesten Version
   const earlier = (await pending.count().catch(() => 0)) ? await pending.flush("", token).catch(() => null) : null;
@@ -172,12 +303,32 @@ async function save({ name, saveAs, bytes, export: isExport }) {
     earlier.notes.forEach((n) => tell("konflikt", n));
   }
   // Speichern des geöffneten Dokuments: neue Version; alles andere: neues Dokument
-  const asVersion = !saveAs && !isExport && sameName(name, currentName);
+  const isCurrent = !saveAs && !isExport && sameName(name, editorName);
+  if (isCurrent) name = currentName;
+  const asVersion = !!currentDoc && (saveAs ? !!existing && existing.id === currentDoc : isCurrent);
   const meta = asVersion
     ? { doc: currentDoc, name, kind: "version", basis }
-    : { doc: currentDoc, name, kind: "new", collections: doc.collection_ids || [] };
+    : { doc: currentDoc || docId, name, kind: "new", collections: doc.collection_ids || [] };
+  // Der Editor führt das Dokument jetzt unter `sentName`, in Büro heißt es `name`
+  const switchTo = (newId, version) => {
+    currentDoc = newId;
+    basis = version;
+    currentName = name;
+    if (saveAs) {
+      currentTitle = stem(name);
+      editorName = sentName;
+      cancelledName = "";
+      tell("titel", currentTitle);
+    }
+  };
+  const stored = () => {
+    if (!isExport) unsaved = false;
+    if (id !== undefined && id !== null) frame.contentWindow.postMessage({ type: `${app}:saved`, id }, location.origin);
+    show("");
+  };
   const failed = (text) => {
     if (!isExport) unsaved = true;
+    if (saveAs && !sameName(sentName, editorName)) cancelledName = sentName;
     fail(`Speichern fehlgeschlagen: ${text}`);
   };
   try {
@@ -196,20 +347,15 @@ async function save({ name, saveAs, bytes, export: isExport }) {
       return failed(msg);
     }
     const res = await r.json();
-    if (!isExport) unsaved = false;
-    show("");
+    stored();
     if (asVersion) {
-      basis = res.version;
+      switchTo(currentDoc, res.version);
       tell("gespeichert", conflict
         ? "Als neue Version gespeichert – eine inzwischen neuere bleibt unter „Versionen“ erhalten"
         : "Als neue Version gespeichert");
     } else {
       const d = Array.isArray(res) ? res[0] && res[0].document : res;
-      if (saveAs && d) {
-        currentDoc = d.id;
-        currentName = name;
-        basis = d.version;
-      }
+      if ((saveAs || isCurrent) && d) switchTo(d.id, d.version);
       tell("gespeichert", Array.isArray(res) && res[0] && res[0].new_version
         ? `„${name}“ als neue Version gespeichert`
         : `„${name}“ als neues Dokument gespeichert`);
@@ -219,8 +365,8 @@ async function save({ name, saveAs, bytes, export: isExport }) {
     // Keine Verbindung: vormerken
     try {
       await pending.queue(meta, bytes);
-      if (!isExport) unsaved = false;
-      show("");
+      stored();
+      if (saveAs && !asVersion) switchTo(null, null);
       tell("vorgemerkt", `Keine Verbindung – „${name}“ wird hochgeladen, sobald der Server wieder erreichbar ist`);
     } catch (err) {
       failed(`keine Verbindung, und vormerken ging nicht: ${err.message || err}`);
@@ -234,13 +380,26 @@ window.addEventListener("message", (e) => {
     const [from, what] = d.type.split(":");
     if (from !== app) return;
     if (what === "ready") {
-      if (app === "gridcraft") saveOpenCell();
+      if (app === "gridcraft") {
+        saveOpenCell();
+        watchSaveAs();
+      }
       openInEditor();
-    } else if (what === "save" && d.bytes) saving = saving.then(() => save(d));
-    else if (what === "dirty") {
+    } else if (what === "save" && d.bytes) {
+      const meant = saveAsMeant;
+      saveAsMeant = Promise.resolve(false);
+      const wasDirty = dirty; // „nicht mehr geändert“ meldet der Editor erst nach der Datei
+      saving = saving.then(async () => {
+        const saveAs = d.saveAs === true || (!d.export && sameName(String(d.name || ""), editorName) && await meant);
+        await save({ ...d, saveAs, wasDirty });
+      }).catch((err) => {
+        unsaved = true;
+        fail(`Speichern fehlgeschlagen: ${err.message || err}`);
+      });
+    } else if (what === "dirty") {
       dirty = d.dirty === true;
       tell("geaendert", "", { geaendert: dirty });
-    } else if (what === "failed") fail(`Der Editor startet nicht: ${d.error || "unbekannter Fehler"}`);
+    } else if (what === "failed" && d.id === undefined) fail(`Der Editor startet nicht: ${d.error || "unbekannter Fehler"}`);
     return;
   }
   if (e.source === window.parent && d.quelle === "buero" && d.art === "geaendert?") {

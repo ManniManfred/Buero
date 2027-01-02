@@ -26,6 +26,7 @@ pub fn CraftEditor(id: i64, title: String, app: &'static str) -> impl IntoView {
     let c = ctx();
     let saved = RwSignal::new(false);
     let asking = RwSignal::new(0u32);
+    let title = RwSignal::new(title);
     let name = RwSignal::new(if app.is_empty() { "Editor" } else { shared::craft_name(app) });
 
     let mut src = c.api.url(&format!("/craft-host/?doc={id}"));
@@ -74,6 +75,8 @@ pub fn CraftEditor(id: i64, title: String, app: &'static str) -> impl IntoView {
                     name.set(n);
                 }
             }
+            // „Speichern unter“: Der Editor bearbeitet jetzt das neue Dokument
+            "titel" => title.set(text),
             "gespeichert" => {
                 saved.set(true);
                 c.notify(text, false);
@@ -110,7 +113,7 @@ pub fn CraftEditor(id: i64, title: String, app: &'static str) -> impl IntoView {
         <div class="office-overlay">
             <div class="office-bar">
                 <Icon name="file-pen" />
-                <span class="grow ellipsis"><b>{title}</b></span>
+                <span class="grow ellipsis"><b>{move || title.get()}</b></span>
                 <span class="muted small">{move || format!("{} – „Speichern“ legt eine neue Version an", name.get())}</span>
                 <button class="primary" on:click=move |_| close()><Icon name="x" />"Schließen"</button>
             </div>

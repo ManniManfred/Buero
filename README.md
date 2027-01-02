@@ -901,7 +901,7 @@ lädt der Server selbst nach, siehe [Editoren aktuell halten](#editoren-aktuell-
 [WordCraft](https://github.com/storytold/wordcraft) (Word: `.docx`, `.doc`,
 `.odt`, `.rtf`), [GridCraft](https://github.com/storytold/gridcraft) (Excel:
 `.xlsx`, `.xlsm`) und [DeckCraft](https://github.com/storytold/deckcraft)
-(PowerPoint: `.pptx`, `.ppt`) laufen als WebAssembly ganz im Browser – ohne
+(PowerPoint: `.pptx`, `.ppt`, eigenes Format `.deckcraft`) laufen als WebAssembly ganz im Browser – ohne
 Document Server. Ihre Web-Versionen lädt der Server selbst nach
 (siehe [Editoren aktuell halten](#editoren-aktuell-halten)). Im Detailbereich heißt der Knopf
 „Bearbeiten“, ist auch Euro-Office eingerichtet, „WordCraft“ usw. neben dessen
@@ -909,9 +909,11 @@ Document Server. Ihre Web-Versionen lädt der Server selbst nach
 
 - **Speichern**: „Speichern“ im Editor legt eine neue Version an. Hat inzwischen
   jemand anderes gespeichert, wird es trotzdem die neueste Version, die andere
-  bleibt unter „Versionen“ erhalten. „Speichern unter“ und Exporte (PDF, …)
-  werden neue Dokumente in denselben Sammlungen (bzw. neue Versionen eines
-  gleichnamigen Dokuments dort).
+  bleibt unter „Versionen“ erhalten. „Speichern unter“ fragt nach
+  einem Namen und legt ein neues Dokument in denselben Sammlungen an, das danach
+  weiterbearbeitet wird; gibt es den Namen dort schon, wird auf Rückfrage dessen
+  neue Version daraus. Exporte (PDF, …) werden ebenso neue Dokumente (bzw. neue
+  Versionen eines gleichnamigen Dokuments dort).
 - **Offline**: Der Service Worker speichert einen Editor beim ersten Öffnen
   (mit Verbindung) und startet ihn danach auch offline; vorgeladen wird nichts
   (WordCraft allein sind rund 31 MB Download). Ohne Verbindung wird

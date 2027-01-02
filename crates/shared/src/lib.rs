@@ -889,7 +889,7 @@ pub fn craft_app(extension: &str) -> Option<&'static str> {
     Some(match extension.to_ascii_lowercase().as_str() {
         "docx" | "docm" | "dotx" | "dotm" | "doc" | "odt" | "rtf" => "wordcraft",
         "xlsx" | "xlsm" | "xltx" => "gridcraft",
-        "pptx" | "potx" | "ppsx" | "ppt" | "pot" | "pps" => "deckcraft",
+        "pptx" | "potx" | "ppsx" | "ppt" | "pot" | "pps" | "deckcraft" => "deckcraft",
         _ => return None,
     })
 }

@@ -158,7 +158,8 @@ pub(crate) struct UploadForm {
 /// (`1`/`true`: gleichen Inhalt nicht als Duplikat erkennen, sondern ein
 /// eigenes Dokument anlegen; die Datei selbst liegt trotzdem nur einmal vor)
 /// sowie `same_name` (`version`: gleichnamiges Dokument der Zielsammlung
-/// bekommt eine neue Version, siehe [`UploadForm::same_name_version`]).
+/// bekommt eine neue Version, siehe [`UploadForm::same_name_version`]; zusammen
+/// mit `always_new` gilt das zuerst, nur sonst entsteht ein eigenes Dokument).
 /// `max_bytes`: Höchstgröße pro Datei. `allow_chunked`: statt `file` auch
 /// `upload_id` (in Teilstücken hochgeladene Datei, siehe `api::uploads`).
 pub(crate) async fn read_upload_form(
@@ -273,7 +274,7 @@ pub(crate) async fn store_uploads(st: &AppState, form: UploadForm) -> AppResult<
     for u in uploads {
         let doc_title = if single { title.clone() } else { None }.unwrap_or_else(|| util::title_from_filename(&u.filename));
         // Gleichnamiges Dokument in der Zielsammlung: neue Version davon
-        let same = if same_name_version && !always_new {
+        let same = if same_name_version {
             same_name_doc(&st.pool, &collections, &shared::drive_file_name(&doc_title, &u.filename)).await?
         } else {
             None
@@ -1105,6 +1106,15 @@ mod tests {
         assert!(!pdf[0].new_version);
         let elsewhere = store_uploads(&st, versioned(staged(&st, b"anders", "Fasan tot.mscz").await, vec![other])).await.unwrap();
         assert_ne!(elsewhere[0].document.id, id);
+
+        // mit `always_new`: gleichnamiges zuerst, sonst eigenes Dokument trotz gleichen Inhalts
+        let both = |u: Upload| UploadForm { same_name_version: true, ..form(u, vec![other], true) };
+        let copy = store_uploads(&st, both(staged(&st, b"anders", "Kopie.mscz").await)).await.unwrap();
+        assert_ne!(copy[0].document.id, elsewhere[0].document.id);
+        assert!(!copy[0].new_version && !copy[0].duplicate);
+        let again = store_uploads(&st, both(staged(&st, b"geaendert", "Kopie.mscz").await)).await.unwrap();
+        assert_eq!(again[0].document.id, copy[0].document.id);
+        assert!(again[0].new_version);
 
         // ohne die Option (bisheriges Verhalten): zweites gleichnamiges Dokument
         let twin = store_uploads(&st, form(staged(&st, b"zwilling", "Fasan tot.mscz").await, vec![band], false)).await.unwrap();

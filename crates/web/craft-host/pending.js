@@ -145,7 +145,8 @@ async function message(res) {
 }
 
 // Speichern über die API: neue Version eines Dokuments oder neues Dokument in dessen Sammlungen
-// (gibt es dort schon eines mit diesem Namen, wird es dessen neue Version).
+// (gibt es dort schon eines mit diesem Namen, wird es dessen neue Version; sonst ein eigenes, auch wenn
+// ein anderes denselben Inhalt hat – „Speichern unter“ ohne Änderungen).
 // Mit `basis` antwortet der Server mit 409, wenn es inzwischen eine neuere Version gibt. Ohne: Eine inzwischen neuere Version auf dem Server bleibt in den Versionen erhalten.
 export function upload(base, token, { doc, name, kind, collections, basis }, blob) {
   const form = new FormData();
@@ -159,5 +160,6 @@ export function upload(base, token, { doc, name, kind, collections, basis }, blo
   const ids = Array.isArray(collections) ? collections.join(",") : collections || "";
   if (ids) form.append("collection_ids", ids);
   form.append("same_name", "version");
+  form.append("always_new", "1");
   return fetch(`${base}/api/documents`, { method: "POST", body: form, headers });
 }
